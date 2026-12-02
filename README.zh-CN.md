@@ -7,6 +7,8 @@
   <img src="https://img.shields.io/badge/python-3.12-blue.svg" alt="Python 3.12">
   <img src="https://img.shields.io/badge/platform-linux-blue.svg" alt="平台: Linux">
   <img src="https://img.shields.io/badge/requires-Claude%20Code-blue.svg" alt="依赖: Claude Code">
+  <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/"><img src="https://img.shields.io/badge/Bilibili-%E4%B8%AD%E6%96%87%E6%95%99%E7%A8%8B-00A1D6.svg?logo=bilibili&logoColor=white" alt="Bilibili 中文教程"></a>
+  <a href="https://youtu.be/fG3u_aYFIkQ"><img src="https://img.shields.io/badge/YouTube-Tutorial-FF0000.svg?logo=youtube&logoColor=white" alt="YouTube Tutorial"></a>
 </p>
 
 <p align="center">
@@ -67,6 +69,20 @@ init 明确选择检验模型，Host 发起独立代码检查、执行有界探�
   GPU。已启动任务在原卡完成，后续任务使用更新后的选择。
 
 使用方式与兼容性说明见 [GPU 资源指南](docs/guides/gpu-resource-planning.zh-CN.md)。
+
+## 🎬 视频教程
+
+观看完整教程视频，了解 Hypoloom 的环境配置、课题准备与自主研究运行流程。
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/">
+    <img src="docs/assets/tutorial-video-zh.jpg" alt="在 Bilibili 观看 Hypoloom 中文教程视频" width="760">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/">在 Bilibili 观看（中文）</a> · <a href="https://youtu.be/fG3u_aYFIkQ">Watch on YouTube (English)</a>
+</p>
 
 ## 🚀 快速开始
 

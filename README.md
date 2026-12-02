@@ -7,6 +7,8 @@
   <img src="https://img.shields.io/badge/python-3.12-blue.svg" alt="Python 3.12">
   <img src="https://img.shields.io/badge/platform-linux-blue.svg" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/requires-Claude%20Code-blue.svg" alt="Requires: Claude Code">
+  <a href="https://youtu.be/fG3u_aYFIkQ"><img src="https://img.shields.io/badge/YouTube-Tutorial-FF0000.svg?logo=youtube&logoColor=white" alt="YouTube Tutorial"></a>
+  <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/"><img src="https://img.shields.io/badge/Bilibili-%E4%B8%AD%E6%96%87%E6%95%99%E7%A8%8B-00A1D6.svg?logo=bilibili&logoColor=white" alt="Bilibili 中文教程"></a>
 </p>
 
 <p align="center">
@@ -78,6 +80,20 @@ remain separately configurable. See [expert configuration](config/README.md#expe
   assigned cards; subsequent work uses the updated selection.
 
 See [GPU resources](docs/guides/gpu-resource-planning.md) for usage and compatibility.
+
+## 🎬 Video tutorial
+
+Watch the walkthrough video to see Hypoloom's setup, configuration and research workflow in action.
+
+<p align="center">
+  <a href="https://youtu.be/fG3u_aYFIkQ">
+    <img src="docs/assets/tutorial-video-en.jpg" alt="Watch the Hypoloom English video tutorial on YouTube" width="760">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://youtu.be/fG3u_aYFIkQ">Watch on YouTube (English)</a> · <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/">在 Bilibili 观看中文教程</a>
+</p>
 
 ## 🚀 Quick start
 
