@@ -293,7 +293,10 @@ def research_efficiency(agents, experiments, elapsed):
         group["comparable_per_hour"] = group["comparable"] * 3600 / elapsed if elapsed else None
     count = sum(g["comparable"] for g in scopes.values())
     fresh = wire["uncached_input_tokens"] + wire["output_tokens"]
-    return {"measured_usage": dict(wire), "by_stage": dict(by_stage), "by_role": dict(by_role), "by_requested_model": dict(by_model),
+    return {"measured_usage": dict(wire),
+            "by_stage": {stage: dict(counts) for stage, counts in by_stage.items()},
+            "by_role": {role: dict(counts) for role, counts in by_role.items()},
+            "by_requested_model": {model: dict(counts) for model, counts in by_model.items()},
             "design_repeated_failures": shadow, "outcomes": scopes, "elapsed_seconds": elapsed,
             "measured_uncached_input_plus_output_per_comparable": fresh / count if count and wire["completed_requests"] else None}
 
