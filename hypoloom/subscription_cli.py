@@ -102,7 +102,7 @@ def check_account(adapter, env):
         command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False
     )
     if result.returncode:
-        raise ValueError("subscription sign-in unavailable or expired")
+        raise ValueError("subscription sign-in unavailable. Check the CLI login and provider network access")
     if adapter == "codex" and b"chatgpt" not in (result.stdout + result.stderr).lower():
         raise ValueError("Codex requires Sign in with ChatGPT")
     if adapter == "claude":

@@ -26,6 +26,14 @@ Edit the ignored local copy of the [example](../../config/agent-runtimes.example
 - For Codex and Antigravity API access, replace the `usd_per_million` placeholders with decimal strings for uncached input, cached input and output. Claude API retains native accounting. Subscription access needs no prices.
 - Use your local secret manager for API keys. For subscriptions, sign in with the official CLI first. An optional absolute `login_file` can identify a different official file store. It must be a private regular file owned by the current user. Symlinks and keyring-only accounts are unsupported. Keep keys, tokens and login contents out of the registry, command line, chat and Git.
 
+### Optional local proxy for subscriptions
+
+If the signed-in CLI relies on a local HTTP CONNECT proxy, set `subscription_proxy_url` in the appropriate provider entry in the private JSON registry. For example, set `providers.antigravity.subscription_proxy_url` to `http://127.0.0.1:7891` if that is the proxy listening on the Host. Only `127.0.0.1` and `[::1]` with an explicit port are accepted. Omit the setting for a direct connection.
+
+The Host checks the provider's domain list and public DNS addresses before requesting a tunnel to a numeric address on port 443. The official CLI verifies TLS. The proxy must support CONNECT to IP addresses. A failed tunnel stops the request. Shell proxy variables, notification proxies and API billing are independent of this setting.
+
+An offline inspection checks the login file. A sign-in error during a run can also indicate blocked OAuth traffic. Check the official CLI login and the proxy on the Host. Use a new run ID after changing the registry.
+
 ## 2. Save choices in a personal Profile
 
 Add this optional top-level block next to `runtime` in `profiles/local/<profile>/methodology.yaml`. This example uses the Claude API for verification and subscriptions for the other providers. Unassigned stages in mixed mode follow `experts.yaml` or the provider of the registry's `default_model`.

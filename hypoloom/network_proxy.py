@@ -113,6 +113,8 @@ class _ThreadedTCP(socketserver.ThreadingMixIn, socketserver.TCPServer):
 class AttemptNetworkProxy:
     """Public HTTP:80 and opaque CONNECT:443, with shared finite limits."""
 
+    max_dns_answers = 8
+
     def __init__(self, socket_path: Path, *, max_connections: int, max_total_bytes: int,
                  deadline_at: float, connect_timeout_seconds: float = 15,
                  idle_timeout_seconds: float = 15, transport=None):
@@ -265,26 +267,36 @@ class AttemptNetworkProxy:
             if isinstance(values, (str, bytes)):
                 raise ValueError("invalid resolver result")
             addresses = tuple(sorted({_public_address(value, "network DNS address") for value in values}))
-            if not 1 <= len(addresses) <= 8:
-                raise ValueError("public DNS needs 1..8 addresses")
+            if not 1 <= len(addresses) <= self.max_dns_answers:
+                raise ValueError("public DNS answer count out of bounds")
         except ValueError as exc:
             raise _Rejected(403, "network proxy DNS destination is not public") from exc
         self._check()
+        deadline = min(self.deadline_at, time.monotonic() + self.connect_timeout_seconds)
+        # Validate every answer, while keeping the original dial budget.
+        stream = self._open_approved(host, port, addresses[:8], deadline)
+        try:
+            with self._lock:
+                self._check()
+                self._sockets.add(stream)
+            return stream
+        except _Rejected:
+            _close_socket(stream)
+            raise
+
+    def _open_approved(self, host, port, addresses, deadline):
+        from .literature import _public_address
+
         result = self.transport.connect(host, port, approved_addresses=addresses,
-            timeout_seconds=min(self.connect_timeout_seconds, self.deadline_at - time.monotonic()))
+            timeout_seconds=deadline - time.monotonic())
         if not isinstance(result, ConnectedStream):
             raise ValueError("invalid network transport connection")
         try:
             if _public_address(result.peer_address, "network peer") not in addresses:
                 raise ValueError("connected peer was not approved")
-            with self._lock:
-                self._check()
-                self._sockets.add(result.socket)
             return result.socket
-        except (ValueError, _Rejected) as exc:
+        except ValueError as exc:
             _close_socket(result.socket)
-            if isinstance(exc, _Rejected):
-                raise
             raise _Rejected(403, "network proxy connected peer is not DNS-approved") from exc
 
     def _expire(self):

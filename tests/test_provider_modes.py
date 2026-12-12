@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
 import time
+from contextlib import closing
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from test_agent_runtimes import ANSWER, MODELS, prepare, route
@@ -208,8 +213,6 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter):
     [("codex", "chatgpt.com"), ("claude", "api.anthropic.com"), ("antigravity", "oauth2.googleapis.com")],
 )
 def test_subscription_network_accepts_only_this_provider_tls(tmp_path, adapter, domain):
-    from types import SimpleNamespace
-
     from hypoloom.network_proxy import _Rejected
     from hypoloom.subscription_runtime import SubscriptionNetwork
 
@@ -230,6 +233,99 @@ def test_subscription_network_accepts_only_this_provider_tls(tmp_path, adapter, 
             network._destination("GET", "http://" + domain)
     finally:
         network.close()
+
+
+@pytest.mark.parametrize("invalid", [
+    None, 7891, "https://127.0.0.1:7891", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+    "http://private@127.0.0.1:7891", "http://localhost:7891", "http://192.168.0.1:7891",
+    "http://127.0.0.1:7891/?private", "http://[::1]:443/path", "http://127.0.0.1:80\n",
+])
+def test_subscription_proxy_requires_an_explicit_loopback_origin(tmp_path, invalid):
+    path = registry(tmp_path)
+    spec = json.loads(path.read_text())
+    spec["providers"]["antigravity"] = {"subscription_proxy_url": invalid}
+    path.write_text(json.dumps(spec))
+    with pytest.raises(ValueError, match="subscription_proxy_url") as exc:
+        RoutingPlan(path)
+    assert "private" not in str(exc.value)
+
+
+def test_subscription_proxy_is_scoped_to_provider_and_sign_in_mode(tmp_path, monkeypatch):
+    path = registry(tmp_path)
+    spec = json.loads(path.read_text())
+    spec["providers"]["antigravity"] = {"subscription_proxy_url": "http://[::1]:7891/"}
+    path.write_text(json.dumps(spec))
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:80")
+    for mode in ("api", "subscription"):
+        runtime = RoutedRuntime(path, auth_mode=mode)
+        try:
+            expected = ("::1", 7891) if mode == "subscription" else None
+            assert runtime.route(MODELS["antigravity"]).subscription_proxy == expected
+            assert runtime.route(MODELS["codex"]).subscription_proxy is None
+            assert runtime.route(runtime.default_model).subscription_proxy is None
+        finally:
+            runtime.close_diagnostics()
+
+
+def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_path, monkeypatch):
+    from hypoloom.network_proxy import _Rejected
+    from hypoloom.subscription_runtime import SubscriptionNetwork
+
+    requests = []
+
+    class Relay(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_CONNECT(self):
+            requests.append((self.path, dict(self.headers)))
+            status = self.server.status
+            self.send_response_only(status)
+            self.end_headers()
+            if status == 200 and self.rfile.read(4) == b"ping":
+                self.wfile.write(b"ok")
+
+    domain = "daily-cloudcode-pa.googleapis.com"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+        relay.status = 200
+        thread = threading.Thread(target=relay.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        route = SimpleNamespace(adapter="antigravity", subscription_proxy=relay.server_address)
+        network = SubscriptionNetwork(tmp_path / "account.sock", route, SimpleNamespace(max_turns=3),
+                                      time.monotonic() + 10, None)
+        try:
+            addresses = [f"142.250.1.{i}" for i in range(1, 9)]
+            addresses.extend(f"2607:f8b0:4000::{i}" for i in range(1, 9))
+            monkeypatch.setattr(network.transport, "resolve", lambda *a: addresses)
+            monkeypatch.setattr(network.transport, "connect", lambda *a, **kw: pytest.fail("direct dial"))
+            assert network._destination("CONNECT", domain + ":443")[:2] == (domain, 443)
+            with pytest.raises(_Rejected):
+                network._destination("CONNECT", "other.googleapis.com:443")
+            with closing(socket.socket(socket.AF_UNIX)) as client:
+                client.settimeout(3)
+                client.connect(str(network.socket_path))
+                client.sendall(f"CONNECT {domain}:443 HTTP/1.1\r\nProxy-Authorization: test\r\n\r\n".encode())
+                with client.makefile("rb") as stream:
+                    assert stream.readline().startswith(b"HTTP/1.1 200 ")
+                    assert stream.readline() == b"\r\n"
+                    client.sendall(b"ping")
+                    assert stream.read(2) == b"ok"
+            assert requests == [("142.250.1.1:443", {"Host": "142.250.1.1:443"})]
+            # A private address outside the first eight results must still fail.
+            addresses[-1] = "127.0.0.1"
+            with pytest.raises(_Rejected) as rejected:
+                network._connect(domain, 443)
+            assert rejected.value.status == 403 and len(requests) == 1
+            addresses[-1] = "2607:f8b0:4000::8"
+            relay.status = 407
+            with pytest.raises(_Rejected) as rejected:
+                network._connect(domain, 443)
+            assert rejected.value.status == 502
+            assert len(requests[1:]) == 8
+        finally:
+            network.close()
+            relay.shutdown()
+            thread.join(timeout=2)
 
 
 @pytest.mark.parametrize("adapter", ["codex", "claude", "antigravity"])

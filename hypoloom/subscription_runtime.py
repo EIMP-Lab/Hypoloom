@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .agent_routing import LOGIN_FILES
@@ -16,6 +18,7 @@ _DESTINATIONS = {
     "antigravity": {
         "oauth2.googleapis.com",
         "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
         "daily-cloudcode-pa.sandbox.googleapis.com",
         "antigravity.googleapis.com",
         "antigravity-pa.googleapis.com",
@@ -32,6 +35,9 @@ class SubscriptionNetwork(AttemptNetworkProxy):
 
     def __init__(self, path, route, budget, deadline, traffic_binding):
         self.route = route
+        if route.adapter == "antigravity":
+            # Google's model endpoint can return eight A and eight AAAA records.
+            self.max_dns_answers = 16
         self.traffic = traffic_binding
         self.permit = None
         self.gate = threading.Lock()
@@ -53,6 +59,31 @@ class SubscriptionNetwork(AttemptNetworkProxy):
         if method != "CONNECT" or host not in _DESTINATIONS[self.route.adapter]:
             raise _Rejected(403, "domain outside the selected subscription provider")
         return host, port, path
+
+    def _open_approved(self, host, port, addresses, deadline):
+        proxy = getattr(self.route, "subscription_proxy", None)
+        if proxy is None:
+            return super()._open_approved(host, port, addresses, deadline)
+        # Only the Host sees the loopback relay. Pin CONNECT to the already
+        # approved public address. The CLI retains the hostname for TLS.
+        if port != 443 or host not in _DESTINATIONS[self.route.adapter]:
+            raise _Rejected(403, "domain outside the selected subscription provider")
+        for address in addresses:
+            self._check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            connection = http.client.HTTPConnection(*proxy, timeout=remaining)
+            try:
+                connection.set_tunnel(address, port)
+                connection.connect()
+                stream, connection.sock = connection.sock, None
+                return stream
+            except (OSError, http.client.HTTPException):
+                continue
+            finally:
+                connection.close()
+        raise _Rejected(502, "subscription proxy tunnel unavailable")
 
     def _connect(self, host, port):
         if self.traffic:
