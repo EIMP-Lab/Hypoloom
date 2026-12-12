@@ -405,7 +405,11 @@ def test_withdrawal_releases_the_real_batch_for_adjudication(tmp_path, monkeypat
         audit = Oracle(host.store.database_path, host.publisher.root).audit("run-fake")
         assert audit.ok, audit
         from hypoloom.monitor import build_monitor_snapshot
-        component, = build_monitor_snapshot(host.state_root, "run-fake", _oracle={}).components
+        snapshot = build_monitor_snapshot(host.state_root, "run-fake", _oracle={})
+        efficiency = json.loads(snapshot.to_json())["overview"]["research_efficiency"]
+        for group in ("by_stage", "by_role", "by_requested_model"):
+            assert sum(row.get("unmetered_attempts", 0) for row in efficiency[group].values()) == efficiency["measured_usage"]["unmetered_attempts"] > 0
+        component, = snapshot.components
         assert component.research_progress["lineage_terminated"]
         assert component.research_progress["last_evidence"]["experiment_id"] in {row["experiment_id"] for row in outcomes}
     finally:
