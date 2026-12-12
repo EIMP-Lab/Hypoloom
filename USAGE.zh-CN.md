@@ -50,8 +50,8 @@ Host 的六项调用预算来自 `create_run_payload.research_contract.budget.ag
 
 ## TUI、Web 与人工决策
 
-在本仓库目录启动的 Claude Code 中输入 `/autoresearch-monitor`，即可从斜杠命令
-补全中选择该入口；重开 CC 后也能发现已有运行。更新后若新入口尚未加载，请重启
+在本仓库目录启动 Claude Code 或 Antigravity CLI，从斜杠命令补全中选择
+`/autoresearch-monitor`。重开 CC 后也能发现已有运行。更新后若新入口尚未加载，请重启
 CC 会话。原来的 `/autoresearch monitor` 仍可使用。
 
 ```text
@@ -59,6 +59,16 @@ CC 会话。原来的 `/autoresearch monitor` 仍可使用。
 /autoresearch-monitor RUN_ID
 /autoresearch-monitor RUN_ID --state-root /absolute/state/run
 ```
+
+Antigravity CLI 中如未显示该指令，可执行 `/skills reload`。也可以在空白输入框按
+`!` 进入 Bash 模式，从仓库根目录直接执行以下命令，替换为实际运行 ID。此方式无需调用模型。
+
+```bash
+./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
+```
+
+如果 tmux 返回窗口编号 `@7`，可用 `tmux select-window -t @7` 切换。
+Host 已退出的运行仍可查看。
 
 无参数时，只读取 `state/*/state.sqlite` 中的直接子目录。完整扫描后只有一个有效
 匹配时可自动选中；多个匹配时由你选择。外部状态目录或重复的 run ID 需显式指定

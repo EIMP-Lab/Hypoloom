@@ -179,13 +179,15 @@ do not make a paid model call.
 
 ### 5. Monitor progress
 
-In Claude Code, enter:
+In Claude Code or Antigravity CLI, enter the monitor shortcut.
 
 ```text
 /autoresearch-monitor
 ```
 
 Select your run, or use the terminal/Web commands returned by initialization.
+For a known run ID, the [direct TUI command](USAGE.md#tui-web-and-human-decisions)
+also works in Antigravity CLI's Bash mode without a model call.
 **q / Leave monitor** keeps research running. **x / End run** requests cancellation
 and waits for cleanup. See [Usage](USAGE.md) for human answers and recovery.
 

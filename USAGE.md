@@ -64,8 +64,8 @@ source.
 
 ## TUI, Web and human decisions
 
-In Claude Code opened in this repository, type `/autoresearch-monitor` and
-select the skill from slash-command completion. It finds existing runs even
+In Claude Code or Antigravity CLI, open this repository and select
+`/autoresearch-monitor` from slash-command completion. It finds existing runs even
 after CC restarts. Restart the CC session after updating if the new entry has
 not loaded yet. The original `/autoresearch monitor` entry remains supported.
 
@@ -74,6 +74,17 @@ not loaded yet. The original `/autoresearch monitor` entry remains supported.
 /autoresearch-monitor RUN_ID
 /autoresearch-monitor RUN_ID --state-root /absolute/state/run
 ```
+
+In Antigravity CLI, use `/skills reload` if the shortcut is missing. To bypass the
+model, type `!` in an empty prompt to enter Bash mode, then run this from the
+repository root with the exact run ID.
+
+```bash
+./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
+```
+
+If tmux reports window `@7`, use `tmux select-window -t @7` to switch to it.
+Finished runs remain viewable after the Host exits.
 
 With no arguments it reads immediate `state/*/state.sqlite` stores. One valid
 match from a complete scan can be selected automatically; multiple matches

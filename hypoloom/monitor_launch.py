@@ -1,4 +1,4 @@
-"""Launch the existing read-only Textual monitor outside Claude's captured PTY.
+"""Launch the existing read-only Textual monitor outside a captured agent shell.
 
 The helper owns no run state.  Inside tmux it places the existing monitor CLI
 in a new window; otherwise it prints one complete command for an external
@@ -412,7 +412,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--working-directory", default=str(Path.cwd()))
     parser.add_argument("--state-root")
-    parser.add_argument("--run-id")
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument("--run-id")
+    identity.add_argument(
+        "--open",
+        metavar="RUN_ID",
+        dest="open_id",
+        help="discover one exact run and launch its TUI in tmux or print the external command",
+    )
     parser.add_argument(
         "--inspect",
         action="store_true",
@@ -440,29 +447,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments = build_parser().parse_args(argv)
         if os.environ.get("HYPOLOOM_RUNTIME_FAMILY") not in (None, "", "hypoloom"):
             raise MonitorLaunchError("conflicting_runtime_family")
-        if (
-            arguments.inspect
-            or arguments.run_id is None
-            or arguments.state_root is None
-        ):
+        opening = arguments.open_id is not None
+        if opening and arguments.inspect:
+            raise MonitorLaunchError("invalid_arguments")
+        run_id = arguments.open_id if opening else arguments.run_id
+        state_root = arguments.state_root
+        if opening or arguments.inspect or run_id is None or state_root is None:
             result = inspect_runs(
                 python=arguments.python,
                 working_directory=arguments.working_directory,
-                state_root=arguments.state_root,
-                run_id=arguments.run_id,
+                state_root=state_root,
+                run_id=run_id,
                 interval=arguments.interval,
                 web_port=arguments.web_port,
                 web_enabled=arguments.web_enabled,
                 limit=arguments.limit,
                 offset=arguments.offset,
             )
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-            return 0
+            if not opening or result["status"] != "ready":
+                print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+                return 2 if opening else 0
+            state_root = result["selected"]["state_root"]
+            run_id = result["selected"]["run_id"]
         return launch(
             python=arguments.python,
             working_directory=arguments.working_directory,
-            state_root=arguments.state_root,
-            run_id=arguments.run_id,
+            state_root=state_root,
+            run_id=run_id,
             interval=arguments.interval,
             web_port=arguments.web_port,
             web_enabled=arguments.web_enabled,

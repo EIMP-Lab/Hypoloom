@@ -157,13 +157,14 @@ claude
 
 ### 5. 查看进展
 
-在 Claude Code 中输入：
+在 Claude Code 或 Antigravity CLI 中输入监控指令。
 
 ```text
 /autoresearch-monitor
 ```
 
 选择要查看的研究运行，也可使用初始化返回的终端或 Web 命令。
+已知运行 ID 时，可在 Antigravity CLI 的 Bash 模式中[直接打开 TUI](USAGE.zh-CN.md#tuiweb-与人工决策)，无需调用模型。
 **q / Leave monitor** 只退出监控，研究继续；**x / End run** 请求取消并等待清理。
 人工答复与恢复操作见[使用指南](USAGE.zh-CN.md)。
 
