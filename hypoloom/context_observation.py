@@ -258,9 +258,10 @@ def recovery_totals(stages):
 
 def exchange_context_metrics(exchanges):
     """Failures are request observations, not inferred compaction attempts."""
+    from .provider_observation import is_generation
     local = upstream = incomplete = 0
     for row in exchanges:
-        if row.get("request_path") != "/v1/messages": continue
+        if not is_generation(row): continue
         if row.get("failure_reason") == "context_capacity" and row.get("request_bytes_forwarded") == 0:
             local += 1
         elif row.get("provider_error_code") in {"input_too_long", "compaction_failed"}:

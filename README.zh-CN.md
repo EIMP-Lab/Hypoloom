@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="许可证: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.12-blue.svg" alt="Python 3.12">
   <img src="https://img.shields.io/badge/platform-linux-blue.svg" alt="平台: Linux">
-  <img src="https://img.shields.io/badge/requires-Claude%20Code-blue.svg" alt="依赖: Claude Code">
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-blue.svg" alt="Claude Code、Codex 与 Antigravity">
   <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/"><img src="https://img.shields.io/badge/Bilibili-%E4%B8%AD%E6%96%87%E6%95%99%E7%A8%8B-00A1D6.svg?logo=bilibili&logoColor=white" alt="Bilibili 中文教程"></a>
   <a href="https://youtu.be/fG3u_aYFIkQ"><img src="https://img.shields.io/badge/YouTube-Tutorial-FF0000.svg?logo=youtube&logoColor=white" alt="YouTube Tutorial"></a>
 </p>
@@ -86,7 +86,7 @@ init 明确选择检验模型，Host 发起独立代码检查、执行有界探�
 
 ## 🚀 快速开始
 
-需要 Linux、Conda、Git、bubblewrap、可用的用户命名空间和 Claude Code。
+需要 Linux、Conda、Git、bubblewrap、可用的用户命名空间，以及至少一种智能体 CLI。
 后台运行还需要 user-systemd。依赖说明见[安装指南](SETUP.zh-CN.md)。
 
 ### 1. 安装 Hypoloom
@@ -102,7 +102,9 @@ conda run --prefix ./.conda/envs/hypoloom python -m pip install -e '.[dev,monito
 
 ### 2. 配置项目与模型访问
 
-按[安装指南](SETUP.zh-CN.md)启用项目配置并设置模型 API 认证。
+[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)覆盖 **Claude Code、Codex 和 Google Antigravity**。用 `--provider codex` 全程选用一家，或加上 `--stage-provider verifier=claude` 单独指定检验阶段。各家可分别选择 API 或订阅登录，只需安装所选的 CLI。可在 `methodology.yaml` 的 `agent_runtime` 中保存分工，独立检验模型也在同一处的 `stage_providers.verifier` 设置。
+
+以下交互示例使用 Claude Code。沿用其原有 API 工作流时，按[安装指南](SETUP.zh-CN.md)启用项目配置并设置模型认证。
 文献与通知凭据在下一步填写到本地 Profile 中。
 
 ### 3. 准备课题配置
@@ -229,6 +231,7 @@ Web 与终端命令、只读访问分享及操作方式见[使用指南](USAGE.z
 | 指南 | 内容 |
 | --- | --- |
 | [安装与配置](SETUP.zh-CN.md) | 准备依赖、模型认证与首次启动 |
+| [多运行时与认证](docs/guides/agent-runtimes.zh-CN.md) | 选择厂商、按阶段分配模型、配置 API 或订阅登录 |
 | [使用指南](USAGE.zh-CN.md) | 监控、人工答复、停止与恢复 |
 | [操作员指南](docs/operator-guide.zh-CN.md) | 启动审阅、预算、资源与结果解读 |
 | [课题配置](config/README.zh-CN.md) | 六个 Profile 文件、字段说明与中文示例 |
@@ -260,8 +263,7 @@ Web 与终端命令、只读访问分享及操作方式见[使用指南](USAGE.z
 
 当前方向，不分先后——是计划而非承诺；具体安排取决于实现与资格检验结果。
 
-- **更多智能体运行时**：在现有 Claude Code 支持的基础上，计划接入 Codex、
-  Kimi Code、OpenCode 等运行时，继续由 Host 调度研究任务，并分别验证兼容性。
+- **跨运行时验证**。使用小规模在线课题验证 Codex 与 Antigravity 的研究产出、恢复行为和费用估算。
 - **研究基准评测**：探索将 Hypoloom 适配 AutoResearch 相关基准任务，并设计比较
   实验，评估研究过程与产出质量。
 

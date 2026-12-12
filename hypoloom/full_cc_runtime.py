@@ -125,10 +125,14 @@ def _profile_mounts(workspace: PreparedSessionWorkspace, runtime_prefix: Path | 
     # when a Profile adds paths; a read-only mount would still disclose secrets.
     project = Path(__file__).resolve().parents[1]
     protected = (workspace.state_root.resolve(), project / ".claude",
-        Path.home() / ".claude", Path.home() / ".ssh", *protected_paths)
+        Path.home() / ".claude", Path.home() / ".ssh", Path.home() / ".codex", Path.home() / ".gemini", *protected_paths)
+    if any(path.resolve().is_relative_to(root.resolve())
+           for path in protected_paths
+           for root in (workspace.worktree_root, workspace.input_root, workspace.session_root)):
+        raise ValueError("Host login or settings file overlaps research files")
     reserved = tuple(Path(value) for value in (
-        "/workspace", "/inputs", "/runtime", "/home/agent", "/dev", "/proc",
-        "/sys", "/provider.sock", "/host-tools.sock", "/network.sock", "/output-validation.sock",
+        "/workspace", "/inputs", "/runtime", "/home/agent", "/sessions", "/dev", "/proc",
+        "/sys", "/bridge", "/account.sock", "/provider.sock", "/host-tools.sock", "/network.sock", "/output-validation.sock",
         "/expert-plugin", "/memory", "/peer-memory", "/report", "/research", "/papers", "/git", "/acceptance",
         "/acceptance-smoke", "/input", "/raw", "/parsed"))
     roots = (*(() if runtime_prefix is None else (runtime_prefix,)), *read_roots)
@@ -192,7 +196,7 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
                  runtime_prefix: Path | None = None, read_roots: tuple[Path, ...] = (),
                  protected_paths: tuple[Path, ...] = (), network_socket: Path | None = None,
                  output_socket: Path | None = None,
-                 output_schema_path: Path | None = None) -> tuple[str, ...]:
+                 output_schema_path: Path | None = None, protocol=None) -> tuple[str, ...]:
     profile_mounts = _profile_mounts(workspace, runtime_prefix, read_roots, protected_paths)
     protected_mounts = _protected_worktree_mounts(request, workspace)
     from .profile_v4 import request_node_runtime
@@ -204,13 +208,16 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
         raise ValueError("Bash deny_patterns must be nonempty regular-expression strings")
     for pattern in patterns: re.compile(pattern)
     settings = {}
+    subscription = protocol is not None and protocol.route.auth == "subscription"
+    executable_path = "/runtime/claude" if protocol is None else (
+        "/runtime/codex" if protocol.codex else "/runtime/agy")
     argv = [str(bwrap), "--unshare-all", "--proc", "/proc", "--dev", "/dev",
         "--tmpfs", "/tmp", "--tmpfs", "/home", "--dir", "/home/agent/.claude/projects",
         "--dir", "/runtime", "--dir", "/bin", "--dir", "/usr/bin", "--dir", "/usr/lib",
-        "--ro-bind", str(executable), "/runtime/claude",
+        *(() if subscription else ("--ro-bind", str(executable), executable_path,
         "--ro-bind", str(Path(provider_bridge.__file__).resolve()), "/runtime/provider_bridge.py",
-        "--ro-bind", str(provider_socket), "/provider.sock",
-        "--bind", str(workspace.session_root), "/home/agent/.claude/projects/-workspace",
+        "--ro-bind", str(provider_socket), "/provider.sock")),
+        "--bind", str(workspace.session_root), "/home/agent/.claude/projects/-workspace" if protocol is None else "/sessions",
         "--bind" if workspace.writable else "--ro-bind", str(workspace.worktree_root), "/workspace",
         "--ro-bind", str(workspace.worktree_root / ".git"), "/workspace/.git",
         "--ro-bind", str(workspace.input_root), "/inputs"]
@@ -319,6 +326,34 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
         allowed.extend("mcp__host-tools__" + tool["name"] for tool in host_tools_server.scoped_tools(scope, tools))
     for source, destination in (*runtime_mounts(extra_paths), *profile_mounts):
         argv.extend(("--ro-bind", str(source), destination))
+    if protocol is not None:
+        from . import portable_cli, profile_permissions, engineering_budget
+        from .verification_contract import system_instructions
+        if "host-tools" in config["mcpServers"]:
+            config["mcpServers"]["host-tools"]["args"].extend(["--archive-session", workspace.binding["session_id"]])
+        route = protocol.route
+        options = dict(adapter=route.adapter, path=protocol.path, selector=route.selector(protocol.effort),
+            named_selector=bool(route.selectors), effort=protocol.effort, mcp=config["mcpServers"],
+            session=workspace.binding["session_id"], wall=request.budget.wall_seconds,
+            deadline=request.deadline,
+            instructions=system_instructions(request) if request.command.value == "VERIFY_IMPLEMENTATION" else "",
+            max_bytes=max(4 * 1024 * 1024, request.budget.max_output_bytes * 2),
+            corrections=structured_output_validation_cap(request), deny_patterns=patterns,
+            read_only=request.command.value in {"PAPER_READ", "VERIFY_IMPLEMENTATION"},
+            read_roots=["/workspace", "/inputs", "/papers", "/research", "/peer-memory", "/memory",
+                "/acceptance", "/expert-plugin", "/plugin-update", "/report", "/runtime/output-schema.json", *map(str, read_roots)])
+        for module in (portable_cli, profile_permissions, host_tools_server, engineering_budget):
+            path = Path(module.__file__).resolve()
+            argv.extend(("--ro-bind", str(path), "/runtime/" + path.name))
+        if subscription:
+            from .subscription_runtime import launch_pair
+            options.update(subscription=True, model=route.model, max_turns=request.budget.max_turns,
+                max_tokens=request.budget.max_tokens,enforce_tokens=request.budget.token_enforcement_mode=="enforce")
+            return launch_pair(bwrap=bwrap,worker=argv,options=options,route=route,
+                network_socket=provider_socket,output_socket=output_socket,session_root=workspace.session_root,extra_paths=extra_paths)
+        argv.extend(("--symlink", "/bin/bash", "/bin/sh", "--chdir", "/workspace", "--",
+            "/usr/bin/python3", "/runtime/portable_cli.py", json.dumps(options, separators=(",", ":"))))
+        return tuple(argv)
     argv.extend(("--symlink", "/bin/bash", "/bin/sh", "--chdir", "/workspace", "--",
         "/usr/bin/python3", "/runtime/provider_bridge.py", "--socket", "/provider.sock",
         *(("--network-socket", "/network.sock") if network_socket is not None else ()), "--",

@@ -2,9 +2,7 @@
 
 English · [简体中文](initialization.zh-CN.md)
 
-New runs also select an independent [implementation verifier](implementation-verification.md)
-by exact model ID. `--verifier-model` and optional `--verifier-effort` override
-`experts.yaml.verifier` in memory; the reviewed selection is preserved through launch.
+[Single-provider routing](agent-runtimes.md) covers [independent verification](implementation-verification.md). In mixed mode, keep the verifier provider and model together in `methodology.yaml` under `agent_runtime.stage_providers.verifier`. Older Profiles can continue using `experts.yaml.verifier`. Preview the effective choice before launch.
 
 See [runtime recovery](runtime-recovery.md) for ACI 28 pool preflight, node-scoped GPU recovery and context/progress observations.
 

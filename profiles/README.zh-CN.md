@@ -3,7 +3,7 @@
 [English](README.md) · 简体中文
 
 一个 Profile 用六个 YAML 文件描述一个研究课题。先将模板复制到 `profiles/local/`，
-配置私有副本，再通过 `/autoresearch init` 选择它。公开模板使用 `schema_version: 4`。
+配置私有副本，再进行启动预检。公开模板使用 `schema_version: 4`。
 复制命令与完整字段说明见[个人配置指南](../config/README.zh-CN.md)。
 
 | 模板 | 语言 | 专家视角 |
@@ -17,13 +17,20 @@
 | --- | --- |
 | `goal.yaml` | 研究目标、约束与完成标准 |
 | `experts.yaml` | 专家职责、模型覆盖与分支上限 |
-| `methodology.yaml` | 运行环境、文献、研究策略与预算 |
+| `methodology.yaml` | 厂商、阶段模型、认证方式、运行环境、文献、研究策略与预算 |
 | `language.yaml` | 提示、报告与代码注释语言 |
 | `notify.yaml` | 通知渠道、接收者与凭据 |
 | `safety.yaml` | 数据访问、GPU 选择与沙箱设置 |
 
 目录只保留这六个普通、非符号链接的 UTF-8 文件。未知字段、重复 YAML 键及未填写的
 运行路径无法通过检查，说明文档应放在其他目录。
+
+## 选择厂商和模型
+
+在 `methodology.yaml` 的可选配置块 `agent_runtime` 中，可以全程指定一家厂商，也可以选择
+`mixed` 按阶段分配。独立检验与其他模型一起写在 `stage_providers.verifier`，优先于
+`experts.yaml` 的旧设置。CLI 路径和价格保存在本地运行时配置中。
+示例和登录方式见[多运行时指南](../docs/guides/agent-runtimes.zh-CN.md)。
 
 ## 创建本地课题
 
@@ -42,9 +49,9 @@
 比较基线与改进方案时，应保持评测协议一致。初始化前，提交需要使用的源码修改，
 确保 Git 工作区没有未提交的改动。
 
-然后在 `/autoresearch init` 中选择准备好的 Profile。init 也支持引导创建新的本地配置，
+通过 [bootstrap](../USAGE.zh-CN.md) 预检准备好的 Profile，或在 Claude Code 中用 `/autoresearch init` 选择它。init 也支持引导创建新的本地配置，
 不会覆盖已有文件。实验使用私有工作树，原始仓库和获准数据保持只读。
-两份模板均继承初始化选择的 Host 模型；需要覆盖时才设置 `experts.defaults.model`
+两份模板默认继承初始化选择的 Host 模型；需要覆盖时才设置 `experts.defaults.model`
 或角色模型。交互会话的 `/model` 选择须明确传给 Host。
 详见[初始化指南](../docs/guides/initialization.zh-CN.md)。
 

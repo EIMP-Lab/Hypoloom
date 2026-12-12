@@ -2,7 +2,11 @@
 
 English · [简体中文](SETUP.zh-CN.md)
 
-After preparing a local Profile, use `/autoresearch init` in Claude Code. It runs
+For per-stage routing or API and subscription access with Claude Code, Codex or Google Antigravity, complete step 1 and continue
+with the [runtime guide](docs/guides/agent-runtimes.md).
+
+For the original Claude Code workflow, prepare a local Profile and use
+`/autoresearch init`. It runs
 read-only checks first, presents the complete launch plan, and finally lets
 you choose `Start now` or `Prepare only`. Project interaction settings are
 sourced from [settings.example.json](.claude/settings.example.json); existing
@@ -17,7 +21,7 @@ Profile's `methodology.yaml` and `notify.yaml` (mode 0600). No separate env is
 required; public Profile templates contain empty credential fields. Use
 `python -B -m hypoloom.bootstrap paths --profile <name>` with the control Python
 to see defaults and Profile-declared paths, existence and permissions, without
-showing values. Model authentication continues to use the selected CC settings.
+showing values. Configure model authentication separately for each selected provider.
 
 Init uses `hypoloom.bootstrap prepare` to validate filled template values in
 memory, with zero writes. Only the explicit `--write` preparation creates a
@@ -47,12 +51,12 @@ against the configured remote branch. Run `hypoloom version-check` manually or
 use `bootstrap paths --offline` to skip remote lookup. Updates and failed checks
 are advisory; no automatic code update or run migration occurs.
 
-## 1. Control environment
+## 1. Install the control environment
 
-The runtime topology targets Linux: Git, bubblewrap (`bwrap`), working user
-namespaces and the Claude Code CLI are required. Managed start also needs an
-accessible user-systemd. Control processes use Python 3.12 with SQLite at
-least 3.51.3; the SQLite bundled with a system Python may not qualify.
+The server needs Linux, Conda, Git, bubblewrap (`bwrap`), working user namespaces
+and the selected agent CLI. Managed background runs also require user-systemd.
+The supplied environment provides Python 3.12 and SQLite compatible with the
+runtime requirement of 3.51.3 or later.
 
 ```bash
 conda env create --prefix ./.conda/envs/hypoloom --file environment.yml
@@ -99,7 +103,11 @@ configure research tools; model API authentication is configured separately belo
 
 ## 2. Model and literature authentication
 
-Use a pinned exact selector actually supported by the provider; a marketing
+For API or subscription access through a runtime registry, follow the
+[runtime guide](docs/guides/agent-runtimes.md). The following authentication
+options apply to the original Claude Code API workflow.
+
+Use a pinned exact selector actually supported by the provider. A marketing
 alias cannot replace a validated model. Init resolves model options from the
 currently selected auth source and displays the model identity, never the
 key.

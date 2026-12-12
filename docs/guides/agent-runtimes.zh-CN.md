@@ -1,0 +1,117 @@
+# 为研究阶段选择厂商与登录方式
+
+[English](agent-runtimes.md) · 简体中文 · [安装](../../SETUP.zh-CN.md) · [Profile](../../config/README.zh-CN.md)
+
+v4 专家流程支持 Claude Code、Codex 和 Google Antigravity。原来的 Claude Code 启动命令继续有效。使用下方配置后，可以用一个参数指定全程使用哪家，也可以按阶段分工。外层交互客户端与研究节点的选择彼此独立。
+
+## 1. 准备本地配置
+
+完成[控制环境安装](../../SETUP.zh-CN.md#1-安装控制环境)，在仓库根目录操作。后台运行需要 Linux、bubblewrap、用户命名空间和 user-systemd。准备好 [Profile](../../config/README.zh-CN.md) 的六份 YAML、目标仓库、实验环境、OpenAlex 和预算。只需安装所用的 CLI，选择可以在隔离环境内独立运行的 Linux 二进制文件。依赖外部 Node 环境的脚本可能无法运行。
+
+```bash
+mkdir -p .local
+cp -n config/agent-runtimes.example.json .local/agent-runtimes.json
+```
+
+按[示例](../../config/agent-runtimes.example.json)修改本地 JSON。当 Profile 包含 `agent_runtime` 或命令行指定路由时，程序依次查找显式的 `--agent-config PATH`、`.local/agent-runtimes/<课题名>.json` 和 `.local/agent-runtimes.json`。也可以单独传入配置路径来使用其中的默认值。旧 Profile 省略路径和全部路由参数时沿用原有流程。
+
+| 参数值 | API 模式的 Host 环境变量 | 订阅模式使用的官方登录和默认文件 |
+| --- | --- | --- |
+| `claude` | `ANTHROPIC_API_KEY`，可选 `ANTHROPIC_BASE_URL` | [Claude Code](https://code.claude.com/docs/en/authentication) 的 `claude auth login`，`~/.claude/.credentials.json` |
+| `codex` | `OPENAI_API_KEY` | [Codex](https://developers.openai.com/codex/auth/) 的 `codex login`，选择 ChatGPT，`~/.codex/auth.json` |
+| `antigravity` | `GEMINI_API_KEY` | [Antigravity](https://antigravity.google/docs/install/) 的 `agy login`，`~/.gemini/antigravity-cli/antigravity-oauth-token` |
+
+- 在 `models` 中用确切模型 ID 作唯一键，填写 CLI 绝对路径。Antigravity 可用 `selectors` 将 `default` 和各档 effort 映射到本机 CLI 的模型显示名。提供映射后，缺少所用档位会阻止启动。按实际模型调整 `context_tokens`。
+- 在 `providers` 中为各家设置 `auth`、`api_model` 和 `subscription_model`。模型必须属于对应的适配器。Claude 兼容网关可用 `ANTHROPIC_AUTH_TOKEN` 加 `ANTHROPIC_BASE_URL`，同时设置时 API Key 优先。网关模型与官方账号可用的模型可能不同，请分别填写。选用网关时，`claude` 指 Claude Code 客户端，数据会发给配置的网关。
+- Codex 和 Antigravity 的 API 模式需要用十进制字符串填写 `usd_per_million` 的未缓存输入、缓存输入、输出三项美元费率。订阅模式无需费率。Claude API 沿用原有计量。
+- 通过本机密钥管理方式为 Host 提供 API 密钥。订阅模式请在本机先用官方 CLI 登录。可用 `login_file` 指定另一处官方登录文件绝对路径。文件须归当前用户所有、仅本人可访问，且不能是符号链接。仅存储在系统密钥环中的登录暂不支持。不要把密钥、登录文件内容或令牌放在 JSON、命令行、聊天或 Git 中。
+
+## 2. 在个人 Profile 中保存分工
+
+在 `profiles/local/<课题名>/methodology.yaml` 顶层添加以下可选字段，与 `runtime` 同级。这个例子让 Claude 使用 API 做独立检验，另外两家用订阅。未指定厂商的阶段沿用 `experts.yaml` 的模型或本地配置的 `default_model` 所属厂商。
+
+```yaml
+agent_runtime:
+  provider: mixed
+  auth_mode: subscription
+  providers:
+    claude:
+      auth: api
+      model: claude-sonnet-4-6
+    codex:
+      model: gpt-5.4
+    antigravity:
+      model: gemini-3.1-pro-preview
+  stage_providers:
+    grounding: antigravity
+    literature_review: antigravity
+    inner_loop.code: codex
+    inner_loop.run: codex
+    verifier:
+      provider: claude
+      api_model: claude-sonnet-4-6
+```
+
+- **只改一家**。把 `provider` 改成 `codex`，所有阶段和独立检验就会一起切换。保存的阶段分工仍在文件里，切回 `mixed` 即可恢复。命令行可用 `--stage-provider` 临时增加例外。
+- **切换认证**。每一项按命令行、个人 Profile、本地 JSON、框架默认值的顺序选取。同一层内每家单独的设置优先于全局设置。例如 `--auth-mode subscription` 会覆盖上例的 `claude.auth`，再加 `--provider-auth claude=api` 可以保留 Claude 的 API 模式。
+- **切换模型**。`providers.<厂商>.model` 指定该厂商的主模型。两种登录方式使用不同模型时，可分别指定 `api_model` 和 `subscription_model`，优先于同层的 `model`。每个模型 ID 都要在本地 JSON 中注册并归属该厂商。混合模式下，`verifier: claude` 沿用 Claude 主模型。上例的展开写法可为检验单独指定已注册的 API 模型，切换订阅时继承该厂商的订阅主模型。
+- **只改一个阶段**。任何阶段都可在 `stage_providers` 下填写 `provider`，再按需添加 `model`、`api_model`、`subscription_model`。程序先选该阶段当前认证方式的模型，再选阶段 `model`，最后选厂商主模型。认证方式仍按厂商统一设置。临时指定 `--stage-provider verifier=codex` 会整体替换保存的检验配置。
+- **检查生效值**。配置好后直接运行下方的 `inspect_topic`，无需附加参数。检查 `effective_configuration.models.selection` 中的厂商、模型、认证和阶段。审阅后更改 `agent_runtime` 需重新预检。程序会拒绝在这里填写密钥、登录文件、CLI 路径或价格。
+
+## 3. 临时选择厂商并预检
+
+下面的例子用 Codex 订阅处理全部阶段，包括独立检验。将 `my-topic` 换为实际课题名。示例使用 CPU 并关闭机构浏览器。
+
+```bash
+export HYPOLOOM_RUNTIME_FAMILY=hypoloom
+PYTHON="$PWD/.conda/envs/hypoloom/bin/python"
+inspect_topic() {
+  "$PYTHON" -B -m hypoloom.bootstrap inspect my-topic \
+    --cpu-only --institutional-browser-mode off --ui-language zh-CN --offline "$@"
+}
+inspect_topic --provider codex --auth-mode subscription
+```
+
+下列命令各自独立。第一条全程使用 Claude 的配置默认值。第二条让 Codex 用订阅编写代码，让 Antigravity 用 API 检验，其余阶段用 Claude API。第三条沿用 Profile 分工，只有 Codex 使用订阅。
+
+```bash
+inspect_topic --provider claude
+inspect_topic --provider claude --auth-mode api \
+  --stage-provider inner_loop.code=codex --provider-auth codex=subscription \
+  --stage-provider verifier=antigravity
+inspect_topic --provider mixed --auth-mode api --provider-auth codex=subscription
+```
+
+| 选择 | 生效规则 |
+| --- | --- |
+| `--provider claude\|codex\|antigravity` | 全部角色和检验使用这一家的所选模型。忽略配置文件里的阶段分工，仅检查选中的厂商和显式例外。保留专家的 effort。 |
+| `--stage-provider 阶段=厂商` | 可重复，给本次运行添加明确例外。同一阶段重复设置报错。 |
+| `--provider mixed` | 按 `experts.yaml` 的专家与阶段模型选择适配器，再应用配置中的 `stage_providers` 和命令行例外。会检查已注册的全部厂商。订阅模式默认使用该厂商的订阅主模型，允许单独指定阶段模型。 |
+| `--auth-mode api\|subscription` | 设置本次所选厂商的默认认证方式。省略时沿用 Profile 和本地配置，未配置时为 API。 |
+| `--provider-auth 厂商=方式` | 可重复，优先于全局认证选项。一个厂商在同一次运行中只用一种认证方式。 |
+
+Profile 中的 `provider` 优先于 JSON 的 `default_provider`。示例设为 `codex`，旧配置缺省为 `mixed`。希望为多个课题提供共同的默认分工时，可在 JSON 中设置 `default_provider` 为 `mixed`，并填写例如 `"stage_providers": {"literature_review": "antigravity", "inner_loop.code": "codex"}`。混合模式下需要指定独立检验模型时，优先在 `agent_runtime.stage_providers.verifier` 设置。未配置这一阶段时，仍支持 `experts.yaml` 的 `verifier.model`。可临时使用 `--verifier-model`。未指定模型的普通阶段使用 `default_model`。
+
+可选阶段包括 `grounding`、`literature_review`（`.query_plan`、`.main`）、`hypothesis_proposal`（`.forward`、`.backward`、`.synthesis`）、`inner_loop.code`、`inner_loop.run`、`inner_loop.analysis`、`verifier`、`hypothesis_update`、`cycle_report`、`self_evolve`、`observer`、`debate`、`leader`、`adjudicate`、`graph_evolve`、`debate_judge` 和 `final_report`。更细的子阶段优先。也可以在 `experts.yaml` 的顶层 `stage_models` 中为普通阶段直接填写模型 ID。旧 Profile 的 `grounding.model` 与 `verifier.model` 继续生效，显式阶段分工优先。命令行选择只影响新运行的内存配置。
+
+## 4. 审阅与启动
+
+检查 `status`、`blockers`、`effective_configuration.models.selection`、`overrides`、预算、路径、数据授权与资源。预检只检查本地登录文件的可用性。实际调用时由官方 CLI 检查账号。登录、权限、剩余额度和模型可用性仍需由服务商确认。`--offline` 只跳过版本检查，Claude API 路径可能查询模型元数据。
+
+达到 `ready_for_review` 后，使用返回的 `launch_argv` 参数数组预览。确认启动后才追加 `--start`。受管启动中的 `--auth-transport environment` 表示 Host 接收环境变量的方式，订阅客户端不会获得 API 密钥。变更分工请使用新的运行 ID。监控和停止方法见[使用指南](../../USAGE.zh-CN.md)。也可以通过 [Codex 技能](https://developers.openai.com/codex/skills/)或 [Antigravity 技能](https://antigravity.google/docs/skills/)调用 `autoresearch` 和 `autoresearch-monitor`。
+
+## 隔离与计费
+
+- API 模式由 Host 中继请求。Codex 和 Antigravity 从完整流式响应统计用量，按配置费率估算金额。定价分档、折扣和附加费请核对厂商账单。
+- 订阅模式只把该家的登录文件只读挂载给官方 CLI。客户端通过限定域名的 HTTPS 隧道访问服务，研究命令在独立沙箱执行，使用限定的 MCP 工具。不会自动切换厂商或改用 API。登录过期、需要写回刷新信息或域名变化时可能失败，请在沙箱外用官方 CLI 更新登录。
+- 订阅用量来自 CLI 终态，缺少用量或终态时拒绝成功。按一次 CLI 调用限制并发，终态检查 token 预算。Codex 以 MCP 调用次数加一估算轮数。API 增量成本记为零，月费、套餐额度、自动加购和超额计费均不在美元预算内。请在服务商账户内检查实际计费限制。
+- Host 仍负责实验调度、输出校验、工作区与重试。Codex、Antigravity 及订阅模式每次尝试开启新会话。保留研究上下文与工件，订阅客户端只归档整理后的用量和最终输出。
+
+## 离线测试
+
+```bash
+"$PYTHON" -B -m pytest -q tests/test_provider_modes.py tests/test_agent_runtimes.py tests/test_bootstrap_gpu_defaults.py
+HYPOLOOM_TEST_AGENT_BINARIES=1 "$PYTHON" -B -m pytest -q tests/test_agent_runtimes.py
+```
+
+订阅测试使用虚构登录与模拟客户端。第二条命令还会运行已安装的 Codex 和 Antigravity，用回环测试服务验证 API 流程。两者都不会验证真实订阅权益。

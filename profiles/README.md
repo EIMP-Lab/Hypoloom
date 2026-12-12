@@ -3,7 +3,7 @@
 English · [简体中文](README.zh-CN.md)
 
 A Profile defines a research topic in six YAML files. Copy a template into
-`profiles/local/`, configure that private copy, then select it in `/autoresearch init`.
+`profiles/local/`, configure that private copy, then inspect it before launch.
 The public templates use `schema_version: 4`. See the
 [personal configuration guide](../config/README.md) for copy commands and every field.
 
@@ -18,7 +18,7 @@ The public templates use `schema_version: 4`. See the
 | --- | --- |
 | `goal.yaml` | Research goal, constraints and completion criteria |
 | `experts.yaml` | Expert roles, model overrides and branching limits |
-| `methodology.yaml` | Runtime paths, literature, research controls and budgets |
+| `methodology.yaml` | Providers, stage models, sign-in modes, runtime paths, literature, research controls and budgets |
 | `language.yaml` | Prompt, report and code-comment languages |
 | `notify.yaml` | Notification channels, recipients and credentials |
 | `safety.yaml` | Allowed data paths, GPU selection and sandbox settings |
@@ -26,6 +26,15 @@ The public templates use `schema_version: 4`. See the
 Keep exactly these six regular, non-symlink UTF-8 files in the Profile directory.
 Unknown fields, duplicate YAML keys and unresolved runtime paths fail validation.
 Store explanatory documents elsewhere.
+
+## Choose providers and models
+
+In `methodology.yaml`, use the optional `agent_runtime` block to select a single
+provider or assign stages in `mixed` mode. Set `stage_providers.verifier` there
+to keep verification alongside the other models. A verifier configured here
+takes precedence over the older `experts.yaml` setting. Keep CLI paths and
+prices in the local registry. See [agent runtimes](../docs/guides/agent-runtimes.md)
+for examples and sign-in options.
 
 ## Create a local topic
 
@@ -46,10 +55,10 @@ reduces preparation work; keep the evaluation protocol consistent when comparing
 baseline and revised results. Commit the intended source changes and leave the
 Git working tree clean before initialization.
 
-Then select the prepared Profile in `/autoresearch init`. Init can also guide
-creation of a new local Profile; it does not overwrite an existing one.
+Inspect the prepared Profile with [bootstrap](../USAGE.md) or select it
+in Claude Code with `/autoresearch init`. Init can also create a new local Profile.
 Experiments use private worktrees; the original repository and approved data remain
-read-only. Both templates inherit the Host model chosen during init. Set
+read-only. By default both templates inherit the Host model chosen during init. Set
 `experts.defaults.model` or a role-specific model only when you intend an override.
 The interactive session's `/model` selection must be passed to the Host explicitly.
 See [initialization](../docs/guides/initialization.md).

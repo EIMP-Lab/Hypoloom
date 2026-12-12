@@ -226,7 +226,15 @@ __marimo__/
 /.claude/settings.local.json
 /.claude/profile-agents/
 /.codex/
-/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/autoresearch/
+!/.agents/skills/autoresearch-monitor/
+/.agents/skills/autoresearch/*
+/.agents/skills/autoresearch-monitor/*
+!/.agents/skills/autoresearch/SKILL.md
+!/.agents/skills/autoresearch-monitor/SKILL.md
 /tmp/
 /workspace/
 /inbox/

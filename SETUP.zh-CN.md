@@ -2,7 +2,9 @@
 
 [English](SETUP.md) · 简体中文
 
-准备好本地 Profile 后，在 Claude Code 中执行 `/autoresearch init`。它先做只读检查，展示完整启动方案，
+为 Claude Code、Codex 或 Google Antigravity 分配阶段、选择 API 或订阅登录时，请先完成第 1 步，再按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)配置。
+
+沿用 Claude Code 原有流程时，准备好本地 Profile 后执行 `/autoresearch init`。它先做只读检查，展示完整启动方案，
 最后由用户选择 `Start now` 或 `Prepare only`。项目交互配置以
 [settings.example.json](.claude/settings.example.json) 为来源；已有配置需要人工合并，
 不能覆盖。正常 `Start now` 不需要先 export 四组变量、退出 Claude Code 或重开会话，
@@ -37,11 +39,11 @@ init 同时显示针对已配置远端分支的[版本提醒](docs/guides/versio
 可用 `hypoloom version-check` 手动检查，或 `bootstrap paths --offline` 跳过远端查询。
 发现更新、超时或检查失败均只提醒，不自动更新代码或迁移运行。
 
-## 1. 控制环境
+## 1. 安装控制环境
 
-运行拓扑面向 Linux：需要 Git、bubblewrap（`bwrap`）、可用的用户命名空间和 Claude
-Code CLI。托管启动还需要可访问的 user-systemd。控制进程使用 Python 3.12，SQLite
-至少 3.51.3；系统自带 Python 的 SQLite 可能不满足要求。
+服务器需要 Linux、Conda、Git、bubblewrap（`bwrap`）、可用的用户命名空间和
+所选的智能体 CLI。托管后台运行还需要 user-systemd。项目环境提供 Python 3.12
+及兼容的 SQLite。运行时要求 SQLite 3.51.3 或更高版本。
 
 ```bash
 conda env create --prefix ./.conda/envs/hypoloom --file environment.yml
@@ -81,6 +83,9 @@ conda activate ./.conda/envs/hypoloom
 模型 API 认证按下一节单独设置。
 
 ## 2. 模型与文献认证
+
+通过运行时配置使用 API 或订阅时，按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)设置。
+以下模型认证选项适用于原有的 Claude Code API 流程。
 
 使用 provider 实际支持的 pinned exact selector，不能以营销别名代替已经验证的模型。
 init 使用当前选定认证来源解析模型选项，展示模型标识，不显示密钥。

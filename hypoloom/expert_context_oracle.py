@@ -407,7 +407,7 @@ def audit_expert_context(
                 raise ValueError("accepted report Git lineage or file bytes differ from its response")
             # Real CC reports share the existing Agent transcript publication.
             # Fake Agents have explicit adapter identity and no CC archive.
-            if re.fullmatch(r"claude-code-bwrap/[0-9]+", str(request.get("required_adapter_version"))):
+            if re.fullmatch(r"(?:claude-code-bwrap/[0-9]+|(?:codex|antigravity)-bwrap/1|(?:claude|codex|antigravity)-subscription-bwrap/1)", str(request.get("required_adapter_version"))):
                 archive = state_root / "artifacts" / run_id / "agent" / _component(attempt_id) / "transcript"
                 for name, content in report_files.items():
                     path = archive / "memory" / name

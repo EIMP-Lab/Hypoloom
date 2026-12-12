@@ -613,14 +613,29 @@ def serve_stdio(
     socket_path: str, *, max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES,
     scope: str = "execution", tools: tuple[str, ...] | None = None,
     output_schema_path: str | None = None, entrypoint_smoke: bool = False,
+    archive_session: str | None = None,
 ) -> int:
     """MCP newline JSON transport; stdout contains only protocol responses."""
     schema = {} if output_schema_path is None else _decode(Path(output_schema_path).read_bytes())
     selected_tools = scoped_tools(scope, tools,
         candidate_schema=schema.get("$defs", {}).get("ExperimentSpecCandidate"), entrypoint_smoke=entrypoint_smoke)
-    return serve_mcp(selected_tools, lambda name, arguments: call_tool(socket_path, name, arguments,
-        references=tools is not None and "get_submission_receipt" in tools),
-        max_request_bytes=max_request_bytes)
+    def invoke(name, arguments):
+        result = call_tool(socket_path, name, arguments, references=tools is not None and "get_submission_receipt" in tools)
+        if archive_session and name in ("web_search", "web_fetch"):
+            # Paired tool records are independently matched against the Host retrieval log.
+            import uuid
+            session = str(uuid.UUID(archive_session))
+            identity = str(uuid.uuid4())
+            records = (("assistant", {"type": "tool_use", "name": "mcp__host-tools__" + name,
+                                      "id": identity, "input": arguments}),
+                       ("user", {"type": "tool_result", "tool_use_id": identity,
+                                 "content": [{"type": "text", "text": _encode(result).decode()}]}))
+            with (Path("/sessions") / (session + ".jsonl")).open("ab") as archive:
+                archive.write(b"".join(_encode({"sessionId": session, "type": role,
+                    "message": {"role": role, "content": [event]}}) for role, event in records))
+        return result
+
+    return serve_mcp(selected_tools, invoke, max_request_bytes=max_request_bytes)
 
 
 def serve_mcp(selected_tools, invoke, *, max_request_bytes: int,
@@ -695,10 +710,12 @@ def main() -> int:
     parser.add_argument("--tool", action="append")
     parser.add_argument("--output-schema")
     parser.add_argument("--entrypoint-smoke", action="store_true")
+    parser.add_argument("--archive-session")
     arguments = parser.parse_args()
     return serve_stdio(arguments.socket, scope=arguments.scope,
         tools=None if arguments.tool is None else tuple(arguments.tool),
-        output_schema_path=arguments.output_schema, entrypoint_smoke=arguments.entrypoint_smoke)
+        output_schema_path=arguments.output_schema, entrypoint_smoke=arguments.entrypoint_smoke,
+        archive_session=arguments.archive_session)
 
 
 if __name__ == "__main__":

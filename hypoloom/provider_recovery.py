@@ -55,6 +55,8 @@ def retry_control(host, request, *, scheduled=False):
             if "settings_path" in payload:
                 if not isinstance(payload["settings_path"], str): raise ValueError("settings_path must be an absolute file path")
                 if host.claude_agent_host is None: raise ValueError("API switching requires the provider Agent adapter")
+                if hasattr(host.claude_agent_host, "routes"):
+                    raise ValueError("settings-file API switching is unavailable for routed agents")
                 host._check_agent_runtime()
                 try: read_provider_connection(Path(payload["settings_path"]))
                 except HostConfigurationError as exc: raise ValueError(str(exc)) from None

@@ -189,7 +189,7 @@ class AttemptNetworkProxy:
                         upstream.sendall(header)
                     started = True
                     _pump(self.request, upstream, deadline=proxy.deadline_at,
-                        idle_seconds=proxy.idle_timeout_seconds, consume=proxy._consume)
+                        idle_seconds=proxy.stream_idle_seconds, consume=proxy._consume)
                 except _Rejected as exc:
                     if not started:
                         _error(self.request, exc.status, exc.reason)
@@ -212,6 +212,10 @@ class AttemptNetworkProxy:
         self.thread.start()
         self._timer = threading.Thread(target=self._expire, daemon=True)
         self._timer.start()
+
+    @property
+    def stream_idle_seconds(self):
+        return self.idle_timeout_seconds
 
     def _check(self):
         if self._closed.is_set() or time.monotonic() >= self.deadline_at:

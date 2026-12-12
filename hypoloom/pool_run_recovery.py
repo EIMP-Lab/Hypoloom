@@ -47,7 +47,7 @@ def launch_binding(arguments: list[str]) -> dict | None:
     from .runtime_diagnostics import sanitize_text
     if not arguments or arguments[0] != "serve" or "--cancel-run-id" in arguments:
         return None
-    secrets = tuple(os.environ[k] for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if os.environ.get(k))
+    secrets = tuple(os.environ[k] for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY") if os.environ.get(k))
     if any(sanitize_text(value, secrets) != value for value in arguments):
         return None  # Never store redacted, non-replayable input or a secret.
     return {"python": sys.executable, "arguments": arguments, "working_directory": str(Path.cwd())}
@@ -116,7 +116,7 @@ def recovery_launch(target: dict) -> tuple[list[str], str, str]:
     if (Path(args.state_root).resolve() != root.resolve() or args.cancel_run_id is not None
             or not args.exit_when_terminal or args.fault_point is not None):
         raise ValueError("original_recovery_launch_invalid")
-    if args.agent_adapter == "claude" and not args.claude_settings:
+    if args.agent_adapter != "fake" and not args.claude_settings:
         raise ValueError("original_environment_auth_unavailable")
     python = Path(launch["python"])
     directory = Path(launch["working_directory"])

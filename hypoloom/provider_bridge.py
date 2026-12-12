@@ -25,7 +25,7 @@ _POST_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 class ProviderBridge:
     """Serve the CLI's local HTTP requests through one fixed Unix endpoint."""
 
-    def __init__(self, socket_path: str, *, timeout_seconds: float = 600) -> None:
+    def __init__(self, socket_path: str, *, timeout_seconds: float = 600, path: str | None = None) -> None:
         self.socket_path = socket_path
         self.timeout_seconds = timeout_seconds
         bridge = self
@@ -36,7 +36,7 @@ class ProviderBridge:
 
             def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
                 parsed = urlsplit(self.path)
-                if parsed.scheme or parsed.netloc or parsed.path not in _POST_PATHS:
+                if parsed.scheme or parsed.netloc or (parsed.path not in _POST_PATHS if path is None else self.path != path):
                     self.send_error(404, "unsupported provider operation")
                     return
                 try:

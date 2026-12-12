@@ -10,8 +10,10 @@ recursive-include .claude/skills/autoresearch *.md *.py
 recursive-include .claude/skills/autoresearch-monitor *.md
 recursive-include docs *.md
 include profiles/README.md profiles/README.zh-CN.md
-include config/hypoloom.env.example
-include config/README.md config/README.zh-CN.md config/institutional-browser.compose.yaml
+include config/hypoloom.env.example config/agent-runtimes.example.json
+include .agents/skills/autoresearch/SKILL.md .agents/skills/autoresearch-monitor/SKILL.md
+include config/README.md config/README.zh-CN.md
+include config/institutional-browser.compose.yaml
 recursive-include profiles/templates *.yaml
 recursive-include tests *.py *.yaml *.md *.txt
 include scripts/qualify.py

@@ -1,0 +1,53 @@
+{
+  "default_provider": "codex",
+  "providers": {
+    "codex": {
+      "auth": "api",
+      "api_model": "gpt-5.4",
+      "subscription_model": "gpt-5.4"
+    },
+    "antigravity": {
+      "auth": "api",
+      "api_model": "gemini-3.1-pro-preview",
+      "subscription_model": "gemini-3.1-pro-preview"
+    },
+    "claude": {
+      "auth": "api",
+      "api_model": "claude-sonnet-4-6",
+      "subscription_model": "claude-sonnet-4-6"
+    }
+  },
+  "stage_providers": {},
+  "default_model": "gpt-5.4",
+  "models": {
+    "gpt-5.4": {
+      "adapter": "codex",
+      "executable": "/REPLACE_ME/codex",
+      "context_tokens": 128000,
+      "usd_per_million": {
+        "input": "REPLACE_ME",
+        "cached_input": "REPLACE_ME",
+        "output": "REPLACE_ME"
+      }
+    },
+    "gemini-3.1-pro-preview": {
+      "adapter": "antigravity",
+      "executable": "/REPLACE_ME/agy",
+      "selectors": {
+        "default": "Gemini 3.1 Pro (High)",
+        "high": "Gemini 3.1 Pro (High)",
+        "low": "Gemini 3.1 Pro (Low)"
+      },
+      "context_tokens": 128000,
+      "usd_per_million": {
+        "input": "REPLACE_ME",
+        "cached_input": "REPLACE_ME",
+        "output": "REPLACE_ME"
+      }
+    },
+    "claude-sonnet-4-6": {
+      "adapter": "claude",
+      "executable": "/REPLACE_ME/claude"
+    }
+  }
+}

@@ -1,0 +1,234 @@
+"""Standard-library launch supervisor, isolated MCP stdio bridge and native usage readers."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+_SOCKET = "/bridge/tools.sock"
+
+
+def supervise(ready, size, *args):
+    size = int(size)
+    with subprocess.Popen(args[:size], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL) as worker:
+        try:
+            until = time.monotonic() + 15
+            while not Path(ready).is_socket():
+                if worker.poll() is not None or time.monotonic() >= until:
+                    raise RuntimeError("isolated workspace unavailable")
+                time.sleep(0.02)
+            return subprocess.run(args[size:], check=False).returncode
+        finally:
+            worker.terminate()
+            try:
+                worker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+
+
+def serve(options):
+    from contextlib import ExitStack
+
+    from portable_cli import workspace_server
+
+    servers = options["mcp"]
+    servers["workspace"] = workspace_server(options)
+    env = dict(os.environ)
+
+    class Handler(socketserver.StreamRequestHandler):
+        rbufsize = 0
+
+        def handle(self):
+            key = self.rfile.readline(64).decode().strip()
+            if key in servers:
+                server = servers[key]
+                subprocess.run(
+                    [server["command"], *server["args"]],
+                    env=env,
+                    stdin=self.request,
+                    stdout=self.request,
+                    check=False,
+                    timeout=options["wall"],
+                    cwd="/workspace",
+                )
+
+    with ExitStack() as stack:
+        if os.path.exists("/network.sock"):
+            from network_proxy import NetworkBridge
+
+            bridge = stack.enter_context(NetworkBridge("/network.sock"))
+            env.update(
+                HTTP_PROXY=bridge.proxy_url, HTTPS_PROXY=bridge.proxy_url, NO_PROXY="localhost,127.0.0.1"
+            )
+        server = stack.enter_context(socketserver.ThreadingUnixStreamServer(_SOCKET, Handler))
+        server.daemon_threads = True
+        server.serve_forever()
+
+
+def proxy(name):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.connect(_SOCKET)
+        conn.sendall((name + "\n").encode())
+
+        def write():
+            try:
+                while data := os.read(0, 65536):
+                    conn.sendall(data)
+                conn.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        threading.Thread(target=write, daemon=True).start()
+        while data := conn.recv(65536):
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+
+
+def check_account(adapter, env):
+    """Ask the vendor client. Never parse OAuth files or archive account identifiers."""
+    command = {
+        "codex": ["/runtime/codex", "login", "status"],
+        "antigravity": ["/runtime/agy", "login", "--status"],
+        "claude": ["/runtime/claude", "auth", "status", "--json"],
+    }[adapter]
+    result = subprocess.run(
+        command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False
+    )
+    if result.returncode:
+        raise ValueError("subscription sign-in unavailable or expired")
+    if adapter == "codex" and b"chatgpt" not in (result.stdout + result.stderr).lower():
+        raise ValueError("Codex requires Sign in with ChatGPT")
+    if adapter == "claude":
+        account = json.loads(result.stdout)
+        if account.get("loggedIn") is not True or account.get("authMethod") != "claude.ai":
+            raise ValueError("Claude Code requires a signed-in Claude subscription")
+
+
+def claude_command(options, servers, env):
+    env.update(
+        CLAUDE_CONFIG_DIR="/home/agent/.claude",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+        DISABLE_AUTOUPDATER="1",
+    )
+    tools = ["mcp__" + key for key in servers]
+    return [
+        "/runtime/claude",
+        "--print",
+        "--input-format",
+        "text",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--model",
+        options["selector"],
+        "--tools",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        *tools,
+        "--strict-mcp-config",
+        "--mcp-config",
+        json.dumps({"mcpServers": servers}),
+        "--setting-sources",
+        "",
+        "--max-turns",
+        str(options["max_turns"]),
+        *(["--effort", options["effort"]] if options["effort"] else []),
+    ]
+
+
+def observe(stream, options, meter):
+    """Use terminal CLI totals only. Never sum snapshots or accept model-authored billing."""
+    adapter = options["adapter"]
+    final = None
+    terminal = None
+    calls = 0
+    for line in stream:
+        row = json.loads(line)
+        if not isinstance(row, dict) or terminal is not None:
+            raise ValueError("unexpected CLI event after completion")
+        kind = row.get("type")
+        if adapter == "codex":
+            if kind in {"turn.failed", "error"}:
+                raise ValueError("Codex subscription invocation failed")
+            if kind == "item.completed":
+                item = row["item"]
+                if item.get("type") == "agent_message":
+                    final = item["text"]
+                elif item.get("type") == "mcp_tool_call":
+                    calls += 1
+                elif item.get("type") in {
+                    "command_execution",
+                    "file_change",
+                    "web_search",
+                    "collab_tool_call",
+                }:
+                    raise ValueError("unscoped native tool")
+            if kind == "turn.completed":
+                terminal = row
+        elif adapter == "antigravity" and row.get("event") == "result":
+            terminal = row["result"]
+            if terminal.get("status") != "SUCCESS" or terminal.get("error"):
+                raise ValueError("Antigravity subscription invocation failed")
+            final = terminal["response"]
+        elif adapter == "claude" and kind == "result":
+            if row.get("is_error") or row.get("subtype") != "success":
+                raise ValueError("Claude subscription invocation failed")
+            terminal = row
+            final = row["result"]
+        if row.get("model") and adapter == "codex" and row["model"] != options["model"]:
+            raise ValueError("native model mismatch")
+    if terminal is None or not isinstance(final, str) or not final.strip():
+        raise ValueError("no native CLI completion")
+    usage = terminal["usage"]
+    cached = usage.get(
+        {
+            "codex": "cached_input_tokens",
+            "antigravity": "cache_read_tokens",
+            "claude": "cache_read_input_tokens",
+        }[adapter],
+        0,
+    )
+    input_tokens = usage["input_tokens"]
+    output = usage["output_tokens"]
+    created = usage.get("cache_creation_input_tokens", 0) if adapter == "claude" else 0
+    turns = terminal["num_turns"] if adapter != "codex" else calls + 1
+    if (
+        any(type(n) is not int or n < 0 for n in (cached, input_tokens, output, created, turns))
+        or turns < 1
+        or input_tokens + output + created < 1
+    ):
+        raise ValueError("invalid subscription usage")
+    if adapter != "claude":
+        if (
+            cached > input_tokens
+            or usage.get("total_tokens", input_tokens + output) != input_tokens + output
+        ):
+            raise ValueError("invalid subscription token breakdown")
+        input_tokens -= cached
+    for name, value in zip(
+        ("input", "output", "cached", "created", "turns"), (input_tokens, output, cached, created, turns)
+    ):
+        meter[name] = meter.get(name, 0) + value
+    if meter["turns"] > options["max_turns"]:
+        raise ValueError("subscription turn budget exhausted")
+    return final
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "worker":
+        serve(json.loads(sys.argv[2]))
+    elif sys.argv[1] == "proxy":
+        proxy(sys.argv[2])
+    elif sys.argv[1] == "supervise":
+        sys.exit(supervise(*sys.argv[2:]))

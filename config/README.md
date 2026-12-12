@@ -31,8 +31,8 @@ regular, non-symlink UTF-8 YAML files below; put notes elsewhere.
 | [notify.yaml](#notifyyaml) | Local logs, dashboard and external notifications | Enable external delivery only after reviewing recipients. |
 | [safety.yaml](#safetyyaml) | Data access, GPUs and sandbox restrictions | Replace data paths; keep `gpus: []` for CPU work. |
 
-Replace every `/REPLACE_ME/` path with an existing absolute path. Model API
-authentication is configured separately in [Setup](../SETUP.md). The examples
+Replace every `/REPLACE_ME/` path with an existing absolute path. Configure access separately
+using [Setup](../SETUP.md) and [provider and sign-in choices](../docs/guides/agent-runtimes.md). The examples
 below reproduce the English template; credentials are deliberately blank.
 Numbers are example limits, not recommended spending commitments. Unknown fields,
 duplicate YAML keys and unresolved runtime paths are rejected.
@@ -154,6 +154,7 @@ Use overrides only when you want a different model or effort:
 | `experts[].model`, `experts[].effort` | Override the corresponding default for one expert. |
 | `experts[].max_forks`, `experts[].max_hypotheses_per_round` | Override the corresponding default ceiling for one expert. |
 | `experts[].stage_overrides` | Map from a stage name to `model` and/or `effort`. A stage override takes precedence over expert settings. |
+| `stage_models` | Top-level stage-to-model map for all experts. It overrides individual model choices. Grounding and verification have dedicated fields. A single `--provider` covers all roles, with optional `--stage-provider` exceptions. |
 
 For example, add this fragment inside an existing expert entry to change its
 analysis effort:
@@ -174,6 +175,8 @@ not take effect; use the shared `grounding` block. Init shows effective choices
 and their sources; see [initialization](../docs/guides/initialization.md).
 
 ## methodology.yaml
+
+The optional top-level `agent_runtime` block selects models and API or subscription sign-in per provider. Use `stage_providers` for stage choices or set `agent_runtime.provider` to use one provider throughout. Keep the verification provider and model together under `agent_runtime.stage_providers.verifier` to avoid duplicating the model in `experts.yaml`. See the [personal Profile example](../docs/guides/agent-runtimes.md).
 
 This file owns runtime paths, literature access, research controls and budgets.
 

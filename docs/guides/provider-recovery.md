@@ -2,6 +2,11 @@
 
 English · [简体中文](provider-recovery.zh-CN.md)
 
+Connection file switching applies to the original Claude Code API workflow.
+[Routed runs](agent-runtimes.md) keep their selected providers and sign-in methods.
+Refresh expired subscription logins outside the sandbox with the official CLI.
+To change provider or sign-in method, review and start a new run.
+
 Context capacity affects an individual task and does not trigger shared API
 cooldown. See [context recovery](context-management.md) for fresh-session
 continuation, usage display and the distinction from scientific termination.

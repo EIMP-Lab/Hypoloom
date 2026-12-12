@@ -16,6 +16,20 @@ CPU/GPU, then choose `Start now` or `Prepare only`. The default Run ID is
 
 ## Start and status
 
+For Claude Code, Codex or Google Antigravity, follow the
+[runtime guide](docs/guides/agent-runtimes.md) to prepare a registry and a v4
+Profile. This CPU-only example inspects the saved `agent_runtime` settings for
+`my-topic` from the repository root.
+
+```bash
+HYPOLOOM_RUNTIME_FAMILY=hypoloom python -B -m hypoloom.bootstrap inspect my-topic \
+  --cpu-only --institutional-browser-mode off --offline
+```
+
+Review the providers, sign-in modes and verifier in `effective_configuration.models`.
+Once the status is `ready_for_review`, preview the returned `launch_argv` command.
+Append `--start` only when ready to start the reviewed run.
+
 Managed start uses `.claude/skills/autoresearch/scripts/manage_host.py` with
 user-systemd. It first verifies a read-only STATUS of the fresh root and
 `control.sock`, then sends the explicit create request. If a reply is lost,
@@ -37,8 +51,9 @@ file may retain a historical ACTIVE record; that alone does not prove the
 Host is still running. Diagnose from durable state, Host service state and
 process checks together.
 
-Real-Agent environment auth comes from the approved `ANTHROPIC_API_KEY`;
-only an explicitly selected existing eligible settings file uses
+In the original Claude Code API workflow, environment auth uses the approved
+`ANTHROPIC_API_KEY`.
+Only an explicitly selected existing eligible settings file uses
 `--claude-settings`, and that file must be mode-0600. An `apiKeyHelper`
 cannot pass qualification, and interactive `/login` OAuth does not mean an
 isolated session works; do not switch to `--bare` on your own. The Host's six
@@ -278,15 +293,22 @@ recovery is not supported.
 
 ## API waiting and recovery
 
-API failures now produce a visible cooldown or operator wait in Web/TUI.
-Submitted experiments continue; consecutive connection failures do not exhaust
-individual research nodes. A recovery request admits one pending invocation;
-only an actual API response confirms recovery. Use TUI **p**, or
-`hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID`.
-Add `--settings /absolute/private/connection.json` to select another compatible
-API connection without changing the pinned model or original runtime settings.
-See [API availability and recovery](docs/guides/provider-recovery.md) for the
-private file format, Web operator access, bounded retries and restart behavior.
+Provider failures appear in the Web interface and TUI as a cooldown or an
+operator wait. Submitted experiments can continue. Consecutive connection
+failures do not exhaust individual research nodes. After resolving the cause,
+use TUI **p** or run the following command to admit one pending invocation.
+
+```bash
+hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID
+```
+
+The original Claude Code API workflow supports `--settings /absolute/private/connection.json`
+to switch connections while keeping the pinned model and original settings.
+Routed runs keep the selected providers and sign-in modes. For an expired
+subscription login, sign in again with the official CLI before retrying.
+Check the next actual response to confirm recovery. See
+[API recovery](docs/guides/provider-recovery.md) for the private file format,
+Web operator access, scheduled retries and restart behavior.
 
 ## Issue reporting and module diagnosis
 

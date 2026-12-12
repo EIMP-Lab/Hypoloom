@@ -34,7 +34,9 @@ class LaunchSession:
             from .institutional_options import options
             from .bootstrap_review import render
             current = bootstrap.admit_profile(self.report.profile_path, run_id=self.args.run_id,
-                allow_gpu=self.args.allow_gpu, delay_seconds=self.args.process_delay)
+                allow_gpu=self.args.allow_gpu, delay_seconds=self.args.process_delay,
+                verifier_model=self.args.verifier_model, verifier_effort=self.args.verifier_effort,
+                routing=bootstrap.agent_routing.from_args(self.args))
             if not current.admitted or current.create_run_payload != self.report.create_run_payload:
                 raise ValueError("Profile changed during preparation; review it in a new init")
             modes = {**options(self.args)["provider_modes"], **summary["provider_modes"]}

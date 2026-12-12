@@ -111,7 +111,7 @@ def audit_sessions(artifact_root: Path, attempts: Sequence[Mapping[str, Any]],
             continue
         # Deterministic fake Agents have no CC transcript. This is an explicit
         # adapter identity distinction, not permission to omit real CC sessions.
-        if not re.fullmatch(r"claude-code-bwrap/[0-9]+", str(request.get("required_adapter_version"))):
+        if not re.fullmatch(r"(?:claude-code-bwrap/[0-9]+|(?:codex|antigravity)-bwrap/1|(?:claude|codex|antigravity)-subscription-bwrap/1)", str(request.get("required_adapter_version"))):
             continue
         binding = observation.get("session_binding")
         if not isinstance(binding, Mapping) or set(binding) != _BINDING_KEYS:

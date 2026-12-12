@@ -13,6 +13,18 @@
 
 ## 启动与状态
 
+使用 Claude Code、Codex 或 Google Antigravity 时，按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)
+准备本地配置和 v4 Profile。以下示例在仓库根目录用 CPU 模式预检 `my-topic` 的
+`agent_runtime` 设置，请替换为实际课题名。
+
+```bash
+HYPOLOOM_RUNTIME_FAMILY=hypoloom python -B -m hypoloom.bootstrap inspect my-topic \
+  --cpu-only --institutional-browser-mode off --ui-language zh-CN --offline
+```
+
+在 `effective_configuration.models` 核对厂商、登录方式和独立检验模型。
+状态为 `ready_for_review` 后，使用返回的 `launch_argv` 预览。确定要启动时才追加 `--start`。
+
 托管启动由 `.claude/skills/autoresearch/scripts/manage_host.py` 使用 user-systemd
 完成。它先验证新根和 `control.sock` 的只读 STATUS，再发送明确的创建请求。
 若回复丢失，需要查询并核对原 Request ID；不能用新 ID 重复创建运行。
@@ -30,7 +42,7 @@ hypoloom oracle --state-root /absolute/state/run --run-id RUN_ID
 `status` 查询 Host；`oracle` 是离线只读审计。状态文件可能保留历史 ACTIVE，不能据此
 断言 Host 仍在运行。诊断时结合持久状态、Host 服务状态及进程检查。
 
-真实 Agent 的 environment auth 来自已批准的 `ANTHROPIC_API_KEY`；只有明确选择已有
+在原有 Claude Code API 流程中，environment auth 使用已批准的 `ANTHROPIC_API_KEY`。只有明确选择已有
 合格设置文件时才使用 `--claude-settings`，该文件必须为 mode-0600。`apiKeyHelper`
 不能通过资格检查，交互式 `/login` OAuth 也不等于隔离会话可用；不要自行切换 `--bare`。
 Host 的六项调用预算来自 `create_run_payload.research_contract.budget.agent_invocation`，
@@ -208,13 +220,20 @@ DISPATCH PAUSED 时使用只读诊断确认原因，不能通过重写 SQLite �
 
 ## API 等待与恢复
 
-API 不可用时，Web/TUI 明确显示冷却或等待人工处理。已提交实验继续执行，
-持续连接故障不会逐个耗尽科研节点。恢复操作先放行一个待办调用，实际收到
-API 响应后才确认恢复。TUI 按 **p**，或执行
-`hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID`。
-增加 `--settings /absolute/private/connection.json` 可选择兼容的 API 连接，
-模型和原始运行配置仍固定。文件格式、Web 操作权限、有界重试和重启行为见
-[API 状态与恢复](docs/guides/provider-recovery.zh-CN.md)。
+服务不可用时，Web/TUI 会显示冷却或等待人工处理。已提交实验继续执行，
+持续连接故障不会逐个耗尽科研节点。排除故障后，在 TUI 按 **p** 或运行以下命令，
+放行一个待办调用。
+
+```bash
+hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID
+```
+
+Claude Code 原有 API 工作流可添加 `--settings /absolute/private/connection.json` 切换兼容连接，模型和原始配置仍固定。
+使用运行时路由的任务会保留已选厂商和认证方式。订阅登录过期时，先通过官方 CLI 重新登录再重试。
+发起重试不等于恢复，实际响应才提供恢复证据。私有文件格式、Web 操作权限、定时重试和重启行为见
+[API 恢复](docs/guides/provider-recovery.zh-CN.md)。
+
+文献与 Telegram 重试是独立操作。通知重试不会重新加载代理配置，详见[通知指南](docs/guides/notifications.zh-CN.md)。
 
 ## 故障反馈与模块排障
 

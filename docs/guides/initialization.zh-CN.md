@@ -2,9 +2,7 @@
 
 [English](initialization.md) · 简体中文
 
-新建运行还需按准确模型 ID 选择独立[代码实现检验者](implementation-verification.zh-CN.md)。
-`--verifier-model` 和可选 `--verifier-effort` 在内存覆盖 `experts.yaml.verifier`，
-审阅后的选择会传递到实际启动，不改写私有 Profile。
+在 [运行时配置](agent-runtimes.zh-CN.md) 中，单选一家会同时指定[独立检验](implementation-verification.zh-CN.md)模型。混合模式可将检验厂商和模型一起写在 `methodology.yaml` 的 `agent_runtime.stage_providers.verifier`。旧 Profile 仍可使用 `experts.yaml.verifier`。启动预览会显示最终选择。
 
 ACI 28 的启动预检、节点级 GPU 故障恢复及上下文/进度观测见[运行恢复指南](runtime-recovery.zh-CN.md)。
 

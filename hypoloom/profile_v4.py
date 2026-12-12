@@ -236,15 +236,23 @@ def _notify(v: _Validator, value: Mapping[str, Any]) -> None:
 
 def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], methodology: Mapping[str, Any],
                        language: Mapping[str, Any], notify: Mapping[str, Any], safety: Mapping[str, Any],
-                       profile_dir=None) -> ProfileV4Projection:
+                       profile_dir=None, routing=None, verifier_model=None) -> ProfileV4Projection:
     v = _Validator()
+    if routing is not None or "agent_runtime" in methodology:
+        from .agent_routing import project_profile
+        try:
+            experts = project_profile(profile_dir, methodology, experts, routing, verifier_model)
+        except (ValueError, OSError) as exc:
+            v.error("methodology.yaml.agent_runtime", str(exc))
+        # Only the resolved models belong in the research contract.
+        methodology = {k: value for k, value in methodology.items() if k != "agent_runtime"}
     from .credentials import project_profile_credentials
     methodology, method_issues = project_profile_credentials(methodology, "methodology.yaml", profile_dir)
     notify, notify_issues = project_profile_credentials(notify, "notify.yaml", profile_dir)
     for location, message in (*method_issues, *notify_issues):
         v.error(location, message)
     goal = v.object(goal, _GOAL, "goal.yaml")
-    experts = v.object(experts, {"defaults", "grounding", "verifier", "experts"}, "experts.yaml")
+    experts = v.object(experts, {"defaults", "grounding", "verifier", "experts", "stage_models"}, "experts.yaml")
     methodology = v.object(methodology, _METHOD, "methodology.yaml")
     language = v.object(language, {"prompt_language", "report_language", "code_comment_language"}, "language.yaml")
     notify = v.object(notify, {"sinks", "events", "credentials_file"}, "notify.yaml")
@@ -272,6 +280,11 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
         elif value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
             v.error("goal.yaml.stop_conditions.target_metric", "target must be finite or null")
     defaults = v.object(experts.get("defaults", {}), _DEFAULTS, "experts.yaml.defaults"); _model(v, defaults, "experts.yaml.defaults")
+    if "stage_models" in experts:
+        from .agent_routing import STAGES
+        stages = v.object(experts["stage_models"], STAGES - {"grounding", "verifier"}, "experts.yaml.stage_models")
+        for key, model in stages.items():
+            _model(v, {"model": model}, "experts.yaml.stage_models." + key)
     if "grounding" in experts:
         _model(v, v.object(experts["grounding"], {"model", "effort"}, "experts.yaml.grounding"), "experts.yaml.grounding")
     if "verifier" in experts:
@@ -461,6 +474,15 @@ def resolve_node_runtime(contract: Mapping[str, Any], role: str | None, route: s
     if "memory" in product["methodology"]: selected["memory"] = copy.deepcopy(product["methodology"]["memory"])
     if "literature" in product["methodology"]: selected["literature"] = copy.deepcopy(product["methodology"]["literature"])
     if "output_correction" in product["methodology"]: selected["output_correction"] = copy.deepcopy(product["methodology"]["output_correction"])
+    from .agent_routing import STAGE_NAMES
+    stages = roster.get("stage_models", {})
+    exact = STAGE_NAMES.get(route, route)
+    stage_keys = [exact.partition(".")[0], exact] if "." in exact else [exact]
+    if designated_leader:
+        stage_keys.append("leader")
+    for key in stage_keys:
+        if key in stages:
+            apply({"model": stages[key]}, "experts.yaml.stage_models." + key)
     if any(key in product["safety"] for key in ("filesystem", "bash")):
         selected["safety"] = {key: copy.deepcopy(product["safety"][key]) for key in ("filesystem", "bash") if key in product["safety"]}
     return selected

@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.12-blue.svg" alt="Python 3.12">
   <img src="https://img.shields.io/badge/platform-linux-blue.svg" alt="Platform: Linux">
-  <img src="https://img.shields.io/badge/requires-Claude%20Code-blue.svg" alt="Requires: Claude Code">
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-blue.svg" alt="Claude Code, Codex and Antigravity">
   <a href="https://youtu.be/fG3u_aYFIkQ"><img src="https://img.shields.io/badge/YouTube-Tutorial-FF0000.svg?logo=youtube&logoColor=white" alt="YouTube Tutorial"></a>
   <a href="https://www.bilibili.com/video/BV1qLWq6cEjp/"><img src="https://img.shields.io/badge/Bilibili-%E4%B8%AD%E6%96%87%E6%95%99%E7%A8%8B-00A1D6.svg?logo=bilibili&logoColor=white" alt="Bilibili 中文教程"></a>
 </p>
@@ -97,7 +97,7 @@ Watch the walkthrough video to see Hypoloom's setup, configuration and research 
 
 ## 🚀 Quick start
 
-You need Linux, Conda, Git, bubblewrap, working user namespaces and Claude Code.
+You need Linux, Conda, Git, bubblewrap, working user namespaces and at least one agent CLI.
 Background runs require user-systemd. See [Setup](SETUP.md) for prerequisites.
 
 ### 1. Install Hypoloom
@@ -114,8 +114,14 @@ and development tools. GPU experiments use a separately selected CUDA environmen
 
 ### 2. Configure project and model access
 
-Follow [Setup](SETUP.md) to enable the project settings and configure model API
-authentication. You will add literature and notification credentials to your
+The [runtime guide](docs/guides/agent-runtimes.md) covers **Claude Code, Codex and Google Antigravity**.
+Choose one with `--provider codex`, add exceptions with `--stage-provider verifier=claude`,
+and select API keys or subscription sign-in per provider. Install only the CLIs you use.
+Save these choices in `methodology.yaml` under `agent_runtime`, including the
+independent verifier in `stage_providers.verifier`.
+
+The interactive examples below use Claude Code. For its original API workflow,
+follow [Setup](SETUP.md) to configure project settings and model access. You will add literature and notification credentials to your
 local Profile in the next step.
 
 ### 3. Prepare a research Profile
@@ -257,6 +263,7 @@ and operator controls.
 | Guide | What it covers |
 | --- | --- |
 | [Setup](SETUP.md) | Dependencies, model access and your first launch |
+| [Agent runtimes and sign-in](docs/guides/agent-runtimes.md) | Provider selection, stage models, API keys and subscription sign-in |
 | [Usage](USAGE.md) | Monitoring, human answers, stopping and recovery |
 | [Operator guide](docs/operator-guide.md) | Launch review, budgets, resources and result interpretation |
 | [Profile configuration](config/README.md) | All six Profile files, field descriptions and English examples |
@@ -290,9 +297,8 @@ Read [Contributing](CONTRIBUTING.md) before changing code or running qualificati
 Current directions, in no fixed order — plans, not commitments; sequencing
 depends on implementation and qualification results.
 
-- **More agent runtimes.** Extend the current Claude Code integration to
-  runtimes such as Codex, Kimi Code and OpenCode, keeping the Host responsible
-  for research scheduling and checking compatibility with each runtime.
+- **Cross-runtime verification.** Check research outputs, recovery behavior and
+  cost estimates on small live Codex and Antigravity topics.
 - **Research benchmarks.** Explore adapting Hypoloom to AutoResearch benchmark
   tasks and designing comparative studies of research processes and outcomes.
 

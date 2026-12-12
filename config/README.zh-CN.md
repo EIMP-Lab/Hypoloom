@@ -30,8 +30,8 @@ mkdir -p profiles/local
 | [notify.yaml](#notifyyaml) | 本地日志、看板与外部通知 | 确认接收者后再启用外部通知。 |
 | [safety.yaml](#safetyyaml) | 数据访问、GPU 与沙箱限制 | 替换数据路径；CPU 任务保留 `gpus: []`。 |
 
-将所有 `/REPLACE_ME/` 占位路径替换为已经存在的绝对路径。模型 API 认证单独配置，
-见[安装指南](../SETUP.zh-CN.md)。下方示例来自中文模板，凭据有意留空；数值是示例上限，
+将所有 `/REPLACE_ME/` 占位路径替换为已经存在的绝对路径。模型认证单独配置，
+见[安装指南](../SETUP.zh-CN.md)与[厂商选择和订阅登录](../docs/guides/agent-runtimes.zh-CN.md)。下方示例来自中文模板，凭据有意留空；数值是示例上限，
 不代表建议消费金额。未知字段、重复 YAML 键及未填写的运行路径无法通过检查。
 
 ## goal.yaml
@@ -144,6 +144,7 @@ experts:
 | `experts[].model`、`experts[].effort` | 覆盖某一专家的默认模型或推理强度。 |
 | `experts[].max_forks`、`experts[].max_hypotheses_per_round` | 覆盖某一专家的对应数量上限。 |
 | `experts[].stage_overrides` | 以阶段名称为键、以 `model` 和／或 `effort` 为值的映射；阶段设置优先于专家设置。 |
+| `stage_models` | 顶层映射，为所有专家指定某个阶段的模型 ID，优先于各专家的模型设置。共享调研和独立检验有各自的字段。单选 `--provider` 时全程使用所选厂商，`--stage-provider` 可另设例外。 |
 
 例如，在已有专家条目内部加入以下片段，单独设置分析阶段的推理强度：
 
@@ -162,6 +163,8 @@ stage_overrides:
 `grounding` 块。初始化会展示生效值与来源，详见[初始化指南](../docs/guides/initialization.zh-CN.md)。
 
 ## methodology.yaml
+
+可在本文件顶层设置 `agent_runtime`，按厂商选择模型、API 或订阅登录，并用 `stage_providers` 保存分工。独立检验的厂商和模型也可一起写在 `agent_runtime.stage_providers.verifier`，无需再在 `experts.yaml` 指定检验模型。只用一家时设置 `agent_runtime.provider` 即可。详见[个人 Profile 配置示例](../docs/guides/agent-runtimes.zh-CN.md)。
 
 统一配置运行路径、文献访问、研究策略和预算。
 

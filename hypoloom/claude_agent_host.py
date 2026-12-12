@@ -327,25 +327,38 @@ except ProcessLookupError: pass
 """
 
 
-class ClaudeAgentHost:
+class ProcessAgentHost:
     """Own one isolated invocation; ACI 11 resumes Host-owned chain context."""
 
     def __init__(
         self,
         *,
-        claude_executable: str | os.PathLike[str],
+        executable: str | os.PathLike[str],
+        route=None,
         settings_path: str | os.PathLike[str] | None = None,
         context_environment: Mapping[str, str] | None = None,
         bwrap_path: str | os.PathLike[str] = "/usr/bin/bwrap",
         allowed_environment_names: Sequence[str] = _DEFAULT_ENVIRONMENT_NAMES,
         extra_runtime_paths: Sequence[str | os.PathLike[str]] = (),
+        protected_paths: tuple[Path, ...] = (),
         bare_mode: bool = True,
         terminate_grace_seconds: float = 0.5,
         kill_grace_seconds: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self.claude_executable = Path(claude_executable)
+        self.route = route
+        self.protected_paths = protected_paths
+        self.adapter_version = CLAUDE_AGENT_HOST_VERSION
+        self.permission_profile = FULL_CC_PROFILE
+        if route is not None:
+            from .agent_runtime import PROFILES, VERSIONS
+            self.adapter_version = VERSIONS[route.adapter]
+            self.permission_profile = PROFILES[route.adapter]
+            if route.auth == "subscription":
+                self.adapter_version = route.adapter + "-subscription-bwrap/1"
+                self.permission_profile = "agent-" + route.adapter + "-subscription/1"
+        self.executable = Path(executable)
         self.settings_path = None if settings_path is None else Path(settings_path)
         from .context_window import WindowResolver, context_environment as checked_context_environment
         self.context_environment = checked_context_environment(context_environment or {})
@@ -390,7 +403,7 @@ class ClaudeAgentHost:
         self,
         *,
         model: str,
-        tool_permission_profile: str = CLAUDE_AGENT_TOOL_PERMISSION_PROFILE,
+        tool_permission_profile: str | None = None,
         provider_environment: Mapping[str, str] | None = None,
     ) -> None:
         """Validate the exact launch boundary without spawning a process."""
@@ -398,11 +411,10 @@ class ClaudeAgentHost:
         try:
             validate_claude_model_selector(model)
         except ValueError as exc:
-            raise AgentHostError("model must be a valid non-alias Claude selector") from exc
-        if tool_permission_profile not in {
-            CLAUDE_AGENT_TOOL_PERMISSION_PROFILE,
-            CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE,
-        }:
+            raise AgentHostError("model must be an exact, non-alias selector") from exc
+        if self.route is not None and model != self.route.model:
+            raise AgentHostError("runtime model mismatch")
+        if tool_permission_profile is not None and tool_permission_profile != self.permission_profile:
             raise AgentHostError("request requires a different tool permission profile")
         self._environment(
             {} if provider_environment is None else provider_environment
@@ -448,7 +460,7 @@ class ClaudeAgentHost:
             if diagnostics_root is not None and isinstance(request, AgentRequest):
                 record_host_exception(diagnostics_root, exc, run_id=request.run_id,
                     command_id=request.command_id, attempt_id=request.attempt_id, phase="agent_start",
-                    secrets=tuple(provider_environment.get(name, "") for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"))
+                    secrets=tuple(provider_environment.get(name, "") for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"))
                     if isinstance(provider_environment, Mapping) else ())
             workspace_owned_elsewhere = False
             if isinstance(request, AgentRequest):
@@ -504,13 +516,11 @@ class ClaudeAgentHost:
 
         if not isinstance(request, AgentRequest):
             raise TypeError("request must be an AgentRequest")
-        if request.required_adapter_version != CLAUDE_AGENT_HOST_VERSION:
+        if request.required_adapter_version != self.adapter_version:
             raise AgentHostError("request requires a different Agent adapter version")
-        expected_profile = (
-            CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE
-            if request.command.value == "EXPERIMENT_DESIGN_IMPLEMENT"
-            else CLAUDE_AGENT_TOOL_PERMISSION_PROFILE
-        )
+        if self.route is not None and request.schema_version < 24:
+            raise AgentHostError("portable runtimes require bounded Profile sessions")
+        expected_profile = self.permission_profile
         if request.tool_permission_profile != expected_profile:
             raise AgentHostError(
                 "request command requires a different tool permission profile/capability profile"
@@ -603,27 +613,43 @@ class ClaudeAgentHost:
             self._environment(relay_environment)
             if diagnostics_root is not None:
                 runtime_diagnostics = RuntimeDiagnostics.for_agent(diagnostics_root, request,
-                    secrets=tuple(relay_environment[name] for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+                    secrets=tuple(relay_environment[name] for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY")
                                   if relay_environment.get(name)))
                 runtime_diagnostics.write_json("request.json", request.to_dict())
                 runtime_diagnostics.write_bytes("prompt.txt", prompt)
                 runtime_diagnostics.event("prepared", run_id=request.run_id,
                     command_id=request.command_id, attempt_id=request.attempt_id,
-                    session_id=tool_workspace.binding.get("session_id"), adapter_version=CLAUDE_AGENT_HOST_VERSION)
+                    session_id=tool_workspace.binding.get("session_id"), adapter_version=self.adapter_version)
             from .profile_v4 import request_node_runtime
             from .context_management import context_policy
-            relay = ProviderRelay(endpoint_root / "provider.sock",
-                base_url=relay_environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
-                provider_environment=relay_environment, model=model,
-                expected_effort=request_node_runtime(request.input_artifacts).get("effort"),
-                max_request_bytes=max(4 * 1024 * 1024, request.budget.max_tokens * 16),
-                max_response_bytes=_FULL_CC_TRANSPORT_BYTES,
-                max_requests=request.budget.max_turns * 4 + 4,
-                deadline_at=transport_deadline,
-                token_budget=request.budget.max_tokens if request.budget.token_enforcement_mode == "enforce" else None,
-                diagnostics=runtime_diagnostics, context_policy=context_policy(request), traffic_binding=traffic_binding,
-                diagnostic_writer=self._provider_diagnostics)
-            resources.callback(relay.close)
+            subscription = self.route is not None and self.route.auth == "subscription"
+            if subscription:
+                from .subscription_runtime import SubscriptionNetwork, SubscriptionProtocol
+                protocol = SubscriptionProtocol(self.route, request_node_runtime(request.input_artifacts).get("effort"))
+                account = SubscriptionNetwork(endpoint_root / "account.sock", self.route, request.budget,
+                    transport_deadline, traffic_binding)
+                resources.callback(account.close)
+                provider_socket = account.socket_path
+                environment = {key: val for key, val in environment.items() if not key.startswith("CLAUDE")}
+            else:
+                protocol = None
+                if self.route is not None:
+                    from .portable_provider import PortableProtocol
+                    protocol = PortableProtocol(self.route, request.budget, request_node_runtime(request.input_artifacts).get("effort"))
+                    environment = {key: val for key, val in environment.items() if not key.startswith("CLAUDE")}
+                relay = ProviderRelay(endpoint_root / "provider.sock", protocol=protocol,
+                    base_url=relay_environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+                    provider_environment=relay_environment, model=model,
+                    expected_effort=request_node_runtime(request.input_artifacts).get("effort"),
+                    max_request_bytes=max(4 * 1024 * 1024, request.budget.max_tokens * 16),
+                    max_response_bytes=_FULL_CC_TRANSPORT_BYTES,
+                    max_requests=request.budget.max_turns if protocol else request.budget.max_turns * 4 + 4,
+                    deadline_at=transport_deadline,
+                    token_budget=request.budget.max_tokens if request.budget.token_enforcement_mode == "enforce" else None,
+                    diagnostics=runtime_diagnostics, context_policy=context_policy(request), traffic_binding=traffic_binding,
+                    diagnostic_writer=self._provider_diagnostics)
+                resources.callback(relay.close)
+                provider_socket = relay.socket_path
             network_socket = None
             if request_network_allowed(request):
                 network = AttemptNetworkProxy(endpoint_root / "network.sock",
@@ -657,7 +683,7 @@ class ClaudeAgentHost:
                 max_request_bytes=max(4 * 1024 * 1024, request.budget.max_output_bytes * 2),
                 deadline_at=transport_deadline,
                 diagnostics=runtime_diagnostics,
-                context_notice=relay.context_notice if request.schema_version >= 25 else None,
+                context_notice=relay.context_notice if relay is not None and request.schema_version >= 25 else None,
                 structured_submission=_structured_verifier_output(request),
                 compact_review=compact_review(request),
                 verdict_scoped_review=verdict_scoped_review(request),
@@ -679,13 +705,13 @@ class ClaudeAgentHost:
                 parser_source_root=(tool_workspace.acceptance_root if request.command.value == "GROUNDING"
                     else tool_workspace.worktree_root), parser_smoke_max_bytes=request.budget.max_output_bytes)
             resources.callback(output_validator.close)
-            launch_argv = full_cc_argv(bwrap=self.bwrap_path, executable=self.claude_executable,
+            launch_argv = full_cc_argv(bwrap=self.bwrap_path, executable=self.executable,
                 request=request, model=model, workspace=tool_workspace,
-                provider_socket=relay.socket_path, host_socket=host_socket,
+                provider_socket=provider_socket, host_socket=host_socket,
                 output_schema=output_schema, output_schema_path=output_schema_path, extra_paths=self.runtime_paths,
                 runtime_prefix=runtime_prefix, read_roots=read_roots,
-                network_socket=network_socket, output_socket=output_validator.socket_path,
-                protected_paths=() if self.settings_path is None else (self.settings_path,))
+                network_socket=network_socket, output_socket=output_validator.socket_path, protocol=protocol,
+                protected_paths=self.protected_paths + (() if self.settings_path is None else (self.settings_path,)))
         else:
             launch_argv = self._sandbox_argv(request, model, tool_workspace)
             if diagnostics_root is not None:
@@ -814,7 +840,7 @@ class ClaudeAgentHost:
             _output_validator=output_validator,
             _prompt_manifest=prompt_manifest,
             _session_usage_baseline=(tool_workspace.session_usage_baseline
-                if isinstance(tool_workspace, PreparedSessionWorkspace) else None),
+                if self.route is None and isinstance(tool_workspace, PreparedSessionWorkspace) else None),
         )
         with self._handles_lock:
             self._handles[request.attempt_id] = handle
@@ -1014,6 +1040,21 @@ class ClaudeAgentHost:
             raw_limit=_FULL_CC_TRANSPORT_BYTES if handle.request.schema_version >= 11 else output_limit,
             filter_progress=handle.request.schema_version >= 11)
         diagnostics["stdout_transport"] = stdout_transport
+        if self.route is not None:
+            diagnostics["runtime_adapter"] = self.route.adapter
+            diagnostics["auth_mode"] = self.route.auth
+            diagnostics["cost_source"] = "subscription_excludes_plan_and_overages" if self.route.auth=="subscription" else "configured_usd_per_million"
+            # Never parse a CLI-supplied billing envelope, even on the failure path.
+            try:
+                if output and self.route.auth=="subscription":
+                    from .subscription_runtime import normalize_subscription
+                    output=normalize_subscription(output,self.route)
+                    diagnostics["usage_source"]="native_cli"
+                elif output:
+                    output=handle._provider_relay.protocol.normalize(output, exchanges)
+            except (TypeError, ValueError, KeyError):
+                output = b""
+                diagnostics["provider_accounting_error"] = "missing CLI completion or incomplete provider usage"
         workspace_artifacts: tuple[WorkspaceArtifact, ...] | None = None
         final_text_output = handle._output_validator is not None
         final_candidate = None
@@ -1257,6 +1298,9 @@ class ClaudeAgentHost:
             except (OSError, ValueError, TypeError):
                 diagnostics["served_models"] = []  # Observation cannot block authoritative closure.
             diagnostics["served_model_source"] = "provider_response" if diagnostics["served_models"] else "unknown"
+            if self.route is not None and self.route.auth=="subscription":
+                diagnostics.pop("provider_observed_usage", None)
+                diagnostics["provider_traffic_scope"]="native_invocation"
             capture_summary = recorder.summary()
             capture_summary["capture_errors"] += [
                 {**error, "exchange": exchange.get("exchange")}
@@ -1380,10 +1424,15 @@ class ClaudeAgentHost:
             result[name] = value
         return result
 
+    @property
+    def runtime_files(self) -> tuple[Path, ...]:
+        return tuple(path for path in (self.executable, self.bwrap_path, self.settings_path)
+                     if path is not None)
+
     def _check_sandbox(self) -> None:
         for name, path in (
             ("bubblewrap", self.bwrap_path),
-            ("Claude executable", self.claude_executable),
+            ("Agent executable", self.executable),
         ):
             if not path.is_absolute() or path.is_symlink() or not path.is_file():
                 raise SandboxUnavailable(f"{name} must be an absolute real file")
@@ -1465,7 +1514,7 @@ class ClaudeAgentHost:
                 "--dir",
                 "/runtime",
                 "--ro-bind",
-                str(self.claude_executable),
+                str(self.executable),
                 "/runtime/claude",
             ]
         )
@@ -1755,7 +1804,7 @@ def _provider_response(
                 declared_effects=effects,
                 diagnostics=diagnostics,
                 model_identity=model,
-                adapter_version=CLAUDE_AGENT_HOST_VERSION,
+                adapter_version=request.required_adapter_version,
                 token_usage={
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
@@ -2290,8 +2339,8 @@ def _wire_corroborates_model_usage(
     model: str,
     complete: tuple[int, int, int, int, int, int],
 ) -> bool:
-    from .provider_observation import empty_generation_response, summarize_exchanges
-    generations = [item for item in exchanges or () if item.get("request_path") == "/v1/messages"]
+    from .provider_observation import empty_generation_response, is_generation, summarize_exchanges
+    generations = [item for item in exchanges or () if is_generation(item)]
     if any(empty_generation_response(item) and item["requested_model"] != model for item in generations):
         return False
     generations = [item for item in generations if not empty_generation_response(item)]
@@ -4420,6 +4469,14 @@ def _bounded_wait(process: subprocess.Popen[bytes], timeout: float) -> None:
         raise AgentHostError(
             f"process {process.pid} did not terminate after SIGKILL"
         ) from exc
+
+
+class ClaudeAgentHost(ProcessAgentHost):
+    """Backward compatible Claude-only constructor for legacy settings and runs."""
+
+    def __init__(self, *, claude_executable: str | os.PathLike[str], **kwargs):
+        super().__init__(executable=claude_executable, **kwargs)
+        self.claude_executable = self.executable
 
 
 __all__ = [

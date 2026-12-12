@@ -30,14 +30,9 @@ captured code. It checks correctness, engineering choices and computational effi
 It does not generate hypotheses or judge scientific merit. Checks come from the
 current implementation, without a predefined research-method checklist.
 
-Choose an exact provider model ID during `/autoresearch init`, independently of the
-research models. Using the base model requires an explicit choice. Optional effort:
-`low`, `medium`, `high`, `xhigh`, `max`. You can instead set `verifier.model` and
-`verifier.effort` beside `grounding` in `experts.yaml`, or pass
-`--verifier-model MODEL_ID --verifier-effort high` to bootstrap or direct
-`hypoloom.cli start`. Flags override the Profile in memory through the same compiler;
-init shows the effective model and source. Profile files stay unchanged. The verifier
-is not an `experts[]` member and inherits no author's private memory or model overrides.
+In [mixed mode](agent-runtimes.md), set the verifier’s `provider` and `model` in `methodology.yaml` under `agent_runtime.stage_providers.verifier`. Use `api_model` and `subscription_model` to distinguish sign-in methods. Choosing a single provider also selects its model for verification.
+
+Profiles without a verifier stage can still set `verifier.model` and `verifier.effort` in `experts.yaml`. Use `--verifier-model MODEL_ID` for a temporary mixed-mode override. Optional `--verifier-effort` values are `low`, `medium`, `high`, `xhigh` and `max`. Preview shows the effective choices. The verifier works in a separate session and inherits no author's private memory or model overrides.
 
 Inspection produces sourced findings and a small Python probe when appropriate.
 The Host executes it against read-only candidate code in the normal sandbox, with

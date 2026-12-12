@@ -53,6 +53,8 @@ def _add_client_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_profile_arguments(parser: argparse.ArgumentParser) -> None:
+    from .agent_routing import add_arguments
+    add_arguments(parser)
     parser.add_argument("profile")
     parser.add_argument("--profiles-root")
     parser.add_argument("--run-id", required=True)
@@ -257,7 +259,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve = subparsers.add_parser("serve", help="start the sole resident Workflow Host")
     serve.add_argument("--state-root")
     serve.add_argument("--fault-point", default=None)
-    serve.add_argument("--agent-adapter", choices=("fake", "claude"), default="fake")
+    serve.add_argument("--agent-adapter", choices=("fake", "claude", "codex", "antigravity"), default="fake")
+    from .agent_routing import add_arguments
+    add_arguments(serve)
+    serve.add_argument("--verifier-model", help=argparse.SUPPRESS)
     serve.add_argument("--fake-agent-mode")
     serve.add_argument("--notification-output-root", help="disjoint notification delivery output; default: state-root sibling ending -notifications")
     serve.add_argument("--notification-proxy-env", help="explicit environment variable for the notification HTTP CONNECT proxy")
@@ -637,13 +642,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                     parser.error("--gpu-pool-socket must be a non-empty path without NUL")
                 RequestKey(os.getuid(), args.gpu_pool_namespace, "run", "execution", "attempt")
                 pool_socket = Path(args.gpu_pool_socket).expanduser().absolute()
-            claude = None
+            agent_runtime = None
+            agent_model = args.claude_model
             budget = None
             provider_environment: dict[str, str] = {}
             claude_settings = args.claude_settings or None
             claude_required_values = (args.claude_executable, args.claude_model)
             claude_values = (*claude_required_values, claude_settings)
-            if args.agent_adapter == "claude":
+            from .agent_routing import options
+            if options(args) and not args.agent_config:
+                parser.error("provider selection requires --agent-config")
+            if args.agent_config:
+                from .agent_runtime import RoutedRuntime
+                if any((*claude_values, args.fake_agent_mode)) or args.agent_adapter == "fake":
+                    parser.error("--agent-config cannot be combined with Claude/fake configuration")
+                agent_runtime = RoutedRuntime(args.agent_config, adapter=args.agent_adapter, **options(args),
+                                      bwrap=args.claude_bwrap or "/usr/bin/bwrap")
+                agent_model = agent_runtime.default_model
+                provider_environment = agent_runtime.environment(os.environ)
+            elif args.agent_adapter in ("codex", "antigravity"):
+                parser.error("Codex and Antigravity require --agent-config")
+            elif args.agent_adapter == "claude":
                 if not all(claude_required_values):
                     parser.error("Claude adapter requires executable and a pinned model selector")
                 if args.fake_agent_mode is not None:
@@ -661,10 +680,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 from .claude_agent_host import ClaudeAgentHost, validate_claude_model_selector
                 from .context_window import context_environment
                 validate_claude_model_selector(args.claude_model)
-                claude = ClaudeAgentHost(claude_executable=args.claude_executable,
+                agent_runtime = ClaudeAgentHost(claude_executable=args.claude_executable,
                     settings_path=claude_settings,
                     context_environment=context_environment(os.environ) if claude_settings is None else {},
                     bwrap_path=args.claude_bwrap or "/usr/bin/bwrap")
+            if agent_runtime is not None:
                 budget = AgentBudget(
                     max_turns=(DEFAULT_REAL_AGENT_BUDGET.max_turns
                                if args.agent_max_turns is None else args.agent_max_turns),
@@ -683,7 +703,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     *claude_values, args.claude_bwrap, args.agent_max_output_bytes,
                     args.agent_max_tokens, args.agent_max_turns, args.agent_wall_seconds,
                     args.agent_max_cost_usd)):
-                parser.error("Agent budget options require --agent-adapter claude")
+                parser.error("Agent budget options require a real agent adapter")
             if bool(args.gpu_device_uuid) != bool(args.gpu_runtime_prefix):
                 parser.error("GPU device UUIDs and --gpu-runtime-prefix must be configured together")
             resources = LocalComputeResources(
@@ -708,8 +728,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return serve(
                 _state_root(args.state_root),
                 fault_point=args.fault_point,
-                fake_agent_mode=args.fake_agent_mode or "VALID", claude_agent_host=claude,
-                claude_model=args.claude_model, agent_budget=budget,
+                fake_agent_mode=args.fake_agent_mode or "VALID", agent_runtime=agent_runtime,
+                agent_model=agent_model, agent_budget=budget,
                 compute_resources=resources, provider_environment=provider_environment,
                 gpu_pool_socket=pool_socket, gpu_pool_namespace=args.gpu_pool_namespace,
                 gpu_pool_server_uid=args.gpu_pool_server_uid,
@@ -724,12 +744,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.subcommand in {"profile-check", "start"}:
             from .profile_admission import ProfileBlocker, admit_profile
 
+            from . import agent_routing
+            profile_dir = _profile_path(args.profile, args.profiles_root)
+            agent_routing.prepare(args, agent_routing.repository_for(profile_dir), profile_dir)
             report = admit_profile(
-                _profile_path(args.profile, args.profiles_root),
+                profile_dir,
                 run_id=args.run_id,
                 allow_gpu=args.allow_gpu,
                 delay_seconds=args.process_delay,
-                verifier_model=args.verifier_model, verifier_effort=args.verifier_effort,
+                verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=agent_routing.from_args(args),
             )
             try:
                 _profile_literature_source(args, report)

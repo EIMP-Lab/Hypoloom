@@ -1,0 +1,239 @@
+"""Use unmodified signed-in CLIs. OAuth stays inside a separate client sandbox."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+from .agent_routing import LOGIN_FILES
+from .network_proxy import AttemptNetworkProxy, _Rejected
+
+_DESTINATIONS = {
+    "codex": {"chatgpt.com", "auth.openai.com", "api.openai.com", "ab.chatgpt.com"},
+    "claude": {"api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai"},
+    "antigravity": {
+        "oauth2.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.sandbox.googleapis.com",
+        "antigravity.googleapis.com",
+        "antigravity-pa.googleapis.com",
+        "accounts.google.com",
+        "www.googleapis.com",
+        "antigravity.google",
+        "play.googleapis.com",
+    },
+}
+
+
+class SubscriptionNetwork(AttemptNetworkProxy):
+    """Only CONNECT to the selected service. TLS and authentication belong to its official CLI."""
+
+    def __init__(self, path, route, budget, deadline, traffic_binding):
+        self.route = route
+        self.traffic = traffic_binding
+        self.permit = None
+        self.gate = threading.Lock()
+        super().__init__(
+            path,
+            max_connections=budget.max_turns * 8 + 32,
+            max_total_bytes=512 * 1024 * 1024,
+            deadline_at=deadline,
+        )
+
+    @property
+    def stream_idle_seconds(self):
+        # First-token latency can exceed the proxy header timeout. The attempt
+        # deadline still bounds the whole tunnel.
+        return 600
+
+    def _destination(self, method, value):
+        host, port, path = super()._destination(method, value)
+        if method != "CONNECT" or host not in _DESTINATIONS[self.route.adapter]:
+            raise _Rejected(403, "domain outside the selected subscription provider")
+        return host, port, path
+
+    def _connect(self, host, port):
+        if self.traffic:
+            with self.gate:
+                if self.permit is None:
+                    traffic, owner, connection, attempt = self.traffic
+                    from .provider_traffic import ProviderDeferred
+
+                    try:
+                        self.permit = traffic.acquire(
+                            model=self.route.model,
+                            owner=owner,
+                            connection=connection,
+                            deadline=self.deadline_at,
+                            cancelled=self._closed,
+                            attempt_id=attempt,
+                        )
+                    except ProviderDeferred:
+                        raise _Rejected(429, "provider deferred") from None
+        return super()._connect(host, port)
+
+    def close(self):
+        super().close()
+        with self.gate:
+            if self.permit is not None:
+                self.traffic[0].finish(self.permit, {})
+                self.permit = None
+
+
+class SubscriptionProtocol:
+    path = None
+
+    def __init__(self, route, effort):
+        self.route = route
+        self.codex = route.adapter == "codex"
+        self.effort = effort
+
+
+def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket, session_root, extra_paths):
+    """Launch the filesystem/tool worker and the CLI as siblings under the existing process guardian."""
+    from . import native_output, network_proxy, portable_cli, subscription_cli
+    from .full_cc_runtime import runtime_mounts
+
+    route.check_login()
+    directory = network_socket.parent / "mcp"
+    directory.mkdir(mode=0o700)
+    native = [
+        str(bwrap),
+        "--unshare-all",
+        "--die-with-parent",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/home",
+        "--dir",
+        "/home/agent",
+        "--dir",
+        "/workspace",
+        "--dir",
+        "/bin",
+        "--dir",
+        "/usr/bin",
+        "--dir",
+        "/usr/lib",
+        "--dir",
+        "/runtime",
+    ]
+    # No research paths, project config, personal home, account keyring, or unrelated logins.
+    for source, target in runtime_mounts(extra_paths):
+        native.extend(("--ro-bind", str(source), target))
+    for module in (native_output, network_proxy, portable_cli, subscription_cli):
+        source = Path(module.__file__).resolve()
+        native.extend(("--ro-bind", str(source), "/runtime/" + source.name))
+    name = "agy" if route.adapter == "antigravity" else route.adapter
+    native.extend(
+        (
+            "--ro-bind",
+            str(route.executable),
+            "/runtime/" + name,
+            "--ro-bind",
+            str(route.login_file),
+            "/home/agent/" + LOGIN_FILES[route.adapter],
+            "--ro-bind",
+            str(directory),
+            "/bridge",
+            "--ro-bind",
+            str(network_socket),
+            "/account.sock",
+            "--ro-bind",
+            str(output_socket),
+            "/output-validation.sock",
+            "--bind",
+            str(session_root),
+            "/sessions",
+            "--ro-bind",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "--symlink",
+            "/bin/bash",
+            "/bin/sh",
+            "--chdir",
+            "/workspace",
+            "--",
+            "/usr/bin/python3",
+            "/runtime/portable_cli.py",
+            json.dumps(options, separators=(",", ":")),
+        )
+    )
+    worker.extend(
+        (
+            "--die-with-parent",
+            "--bind",
+            str(directory),
+            "/bridge",
+            "--ro-bind",
+            str(Path(subscription_cli.__file__).resolve()),
+            "/runtime/subscription_cli.py",
+            "--symlink",
+            "/bin/bash",
+            "/bin/sh",
+            "--chdir",
+            "/workspace",
+            "--",
+            "/usr/bin/python3",
+            "/runtime/subscription_cli.py",
+            "worker",
+            json.dumps(options, separators=(",", ":")),
+        )
+    )
+    # Both argv vectors contain paths and configuration only. The supervisor runs
+    # from trusted project code with the same gate, deadline, and process group.
+    return (
+        sys.executable,
+        "-I",
+        "-B",
+        str(Path(subscription_cli.__file__).resolve()),
+        "supervise",
+        str(directory / "tools.sock"),
+        str(len(worker)),
+        *worker,
+        *native,
+    )
+
+
+def normalize_subscription(output, route):
+    """Accept only the native CLI terminal usage captured outside the research sandbox."""
+    packet = json.loads(output)
+    if (
+        not isinstance(packet, dict)
+        or packet.get("adapter") != route.adapter
+        or not isinstance(packet.get("final"), str)
+        or packet.get("model") != route.model
+    ):
+        raise ValueError("invalid native completion")
+    values = packet["meter"]
+    for key in ("turns", "input", "output", "cached", "created"):
+        if type(values[key]) is not int or values[key] < 0:
+            raise ValueError("invalid subscription counts")
+    if (
+        values["turns"] < 1
+        or values["input"] + values["output"] + values["cached"] + values["created"] <= 0
+    ):
+        raise ValueError("missing subscription usage")
+    return json.dumps(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": packet["final"],
+            "num_turns": values["turns"],
+            "modelUsage": {route.model: {}},
+            "usage": {
+                "input_tokens": values["input"],
+                "output_tokens": values["output"],
+                "cache_read_input_tokens": values["cached"],
+                "cache_creation_input_tokens": values["created"],
+            },
+            "total_cost_usd": "0",
+        }
+    ).encode()
