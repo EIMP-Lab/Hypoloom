@@ -161,6 +161,7 @@ def admit_profile(
     source_texts: Mapping[str, str] | None = None,
     verifier_model: str | None = None,
     verifier_effort: str | None = None,
+    routing=None,
 ) -> ProfileAdmissionReport:
     """Admit files or prospective file texts through the same compiler.
 
@@ -248,6 +249,12 @@ def admit_profile(
             if verifier_effort is not None: selected["effort"] = verifier_effort
             experts["verifier"] = selected
             documents["experts.yaml"] = experts
+    methodology = documents.get("methodology.yaml", {})
+    if routing is not None or "agent_runtime" in methodology:
+        if not profile_v3 or methodology.get("schema_version") != PROFILE_V4_VERSION:
+            block("invalid_provider_routing", "methodology.yaml.agent_runtime", "provider routing requires a v4 Profile")
+        elif "agent_runtime" in methodology:
+            mapped.append("methodology.yaml.agent_runtime")
     compilation = None
     v3_projection: ProfileV3Projection | None = None
     v4_projection: ProfileV4Projection | None = None
@@ -266,7 +273,7 @@ def admit_profile(
                             read_credentials_file(str(root.absolute() / name))
                         except CredentialError as exc:
                             block("private_profile_credentials_invalid", name, str(exc))
-                v4_projection = project_profile_v4(profile_dir=root,
+                v4_projection = project_profile_v4(profile_dir=root, routing=routing, verifier_model=verifier_model,
                     **{name.removesuffix(".yaml"): documents[name] for name in PROFILE_V3_FILES})
                 v3_projection = v4_projection.projection
                 documents["notify.yaml"] = v4_projection.notify; documents["safety.yaml"] = v4_projection.safety

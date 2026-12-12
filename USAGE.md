@@ -8,6 +8,20 @@ by initialization.
 
 ## Start and status
 
+For Claude Code, Codex or Google Antigravity, follow the
+[runtime guide](docs/guides/agent-runtimes.md) to prepare a registry and a v4
+Profile. This CPU-only example inspects the saved `agent_runtime` settings for
+`my-topic` from the repository root.
+
+```bash
+HYPOLOOM_RUNTIME_FAMILY=hypoloom python -B -m hypoloom.bootstrap inspect my-topic \
+  --cpu-only --institutional-browser-mode off --offline
+```
+
+Review the providers, sign-in modes and verifier in `effective_configuration.models`.
+Once the status is `ready_for_review`, preview the returned `launch_argv` command.
+Append `--start` only when ready to start the reviewed run.
+
 In Claude Code at the repository root, enter `/autoresearch init`. Review the
 Profile, model, paths, budgets, resources and notification recipients. Choose
 **Prepare only** to save the configuration or **Start now** to launch it.
@@ -178,9 +192,10 @@ can continue while model work waits. After resolving the cause, use TUI **p** or
 hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID
 ```
 
-Add `--settings /absolute/private/connection.json` to select a compatible API
-connection while retaining the run's model. A retry request does not prove
-recovery; an actual response does. See [API recovery](docs/guides/provider-recovery.md)
+The original Claude Code API workflow supports `--settings /absolute/private/connection.json`
+for switching to a compatible connection. Routed runs keep the selected providers
+and sign-in modes. For an expired subscription login, sign in again with the
+official CLI before retrying. Check the next actual response to confirm recovery. See [API recovery](docs/guides/provider-recovery.md)
 for the private file format, scheduled retries and authorization.
 
 Literature and Telegram retries are separate actions. Notification retries do

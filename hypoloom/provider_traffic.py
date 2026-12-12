@@ -5,7 +5,7 @@ from collections import deque
 import threading
 import time
 
-from .provider_observation import PROVIDER_OPERATOR_REQUIRED, PROVIDER_TRANSIENT, PROVIDER_UNAVAILABLE, empty_generation_response, provider_failure, provider_retry_delay
+from .provider_observation import PROVIDER_OPERATOR_REQUIRED, PROVIDER_TRANSIENT, PROVIDER_UNAVAILABLE, empty_generation_response, is_generation, provider_failure, provider_retry_delay
 
 
 class ProviderDeferred(Exception):
@@ -124,7 +124,7 @@ class ProviderTraffic:
                             provider_retry_delay(bucket['failures']))
                         delay = max(delay, (failure.get('retry_at') or 0) - self.wall_clock())
                         bucket['until'] = max(bucket['until'], now + delay)
-                elif (exchange.get('request_path') == '/v1/messages'
+                elif (is_generation(exchange)
                         and exchange.get('upstream_status') == 200
                         and exchange.get('message_complete') is True
                         and exchange.get('response_body_complete') is True

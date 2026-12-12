@@ -2,13 +2,15 @@
 
 English · [简体中文](SETUP.zh-CN.md)
 
-Use `/autoresearch init` in Claude Code to prepare a topic and review its launch.
+For per-stage routing or API and subscription access with Claude Code, Codex or Google Antigravity, complete step 1 and continue
+with the [runtime guide](docs/guides/agent-runtimes.md). For Claude Code alone,
+use `/autoresearch init` to prepare a topic and review its launch.
 Complete the following setup before your first run.
 
 ## 1. Install the control environment
 
 The server needs Linux, Conda, Git, bubblewrap (`bwrap`), working user namespaces
-and the Claude Code CLI. Managed background runs also require user-systemd.
+and the selected agent CLI. Managed background runs also require user-systemd.
 The supplied environment provides Python 3.12 and SQLite compatible with the
 runtime requirement of 3.51.3 or later.
 

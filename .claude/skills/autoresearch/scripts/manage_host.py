@@ -56,8 +56,9 @@ _READINESS_REQUEST = ControlRequest.from_mapping(
 _SHELL_NAMES = frozenset(
     {"ash", "bash", "csh", "dash", "env", "fish", "ksh", "sh", "tcsh", "zsh"}
 )
-_CLAUDE_ONLY_OPTIONS = frozenset(
+_REAL_AGENT_OPTIONS = frozenset(
     {
+        "--agent-config",
         "--claude-executable",
         "--claude-settings",
         "--claude-model",
@@ -226,6 +227,13 @@ def _validate_host_argv(
         raise ManagedHostError("invalid_host_argv")
     adapter = values[adapter_index + 1]
 
+    if "--agent-config" in values:
+        if (auth_transport != "environment" or values.count("--agent-config") != 1
+                or values.index("--agent-config") + 1 >= len(values)
+                or not Path(values[values.index("--agent-config") + 1]).is_absolute()):
+            raise ManagedHostError("invalid_host_argv")
+    elif adapter in ("codex", "antigravity"):
+        raise ManagedHostError("invalid_host_argv")
     settings_count = values.count("--claude-settings")
     if any(value.startswith("--claude-settings=") for value in values):
         raise ManagedHostError("invalid_host_argv")
@@ -233,8 +241,8 @@ def _validate_host_argv(
         if adapter != "fake" or settings_count:
             raise ManagedHostError("invalid_host_argv")
         if any(
-            value in _CLAUDE_ONLY_OPTIONS
-            or any(value.startswith(f"{option}=") for option in _CLAUDE_ONLY_OPTIONS)
+            value in _REAL_AGENT_OPTIONS
+            or any(value.startswith(f"{option}=") for option in _REAL_AGENT_OPTIONS)
             for value in values
         ):
             raise ManagedHostError("invalid_host_argv")
@@ -249,7 +257,7 @@ def _validate_host_argv(
         ).is_absolute():
             raise ManagedHostError("invalid_host_argv")
     else:
-        if adapter != "claude" or settings_count:
+        if adapter not in ("claude", "codex", "antigravity") or settings_count:
             raise ManagedHostError("invalid_host_argv")
     return values
 
@@ -674,7 +682,19 @@ def start(args: argparse.Namespace, raw_arguments: Sequence[str]) -> Context:
 
         scope_environment = None
         if context.auth_transport == "environment":
-            scope_environment = _minimal_environment(include_api_key=True)
+            if "--agent-config" in host_argv:
+                from hypoloom.agent_runtime import RoutedRuntime
+                from hypoloom.agent_routing import options
+                from hypoloom.cli import build_parser
+                parsed = build_parser().parse_args(host_argv[3:])
+                runtime = RoutedRuntime(parsed.agent_config, adapter=parsed.agent_adapter,
+                    bwrap=parsed.claude_bwrap or "/usr/bin/bwrap", **options(parsed))
+                try:
+                    scope_environment = {**supervisor_environment, **runtime.environment(os.environ)}
+                finally:
+                    runtime.close_diagnostics()
+            else:
+                scope_environment = _minimal_environment(include_api_key=True)
         _prepare_state_parent(context)
         _create_fresh_state_root(context)
 

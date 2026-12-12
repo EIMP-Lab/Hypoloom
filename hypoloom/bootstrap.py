@@ -17,6 +17,7 @@ import time
 
 import yaml
 
+from . import agent_routing
 from .cli import _SAFE_PROFILE_NAME, _add_profile_arguments, _literature_preflight
 from .profile_admission import ProfileBlocker, _UniqueKeyLoader, admit_profile
 from .profile_v3 import PROFILE_V3_FILES
@@ -131,6 +132,12 @@ def candidate(repository: Path, profile: str, template: str | None, overrides: l
         field, separator, raw = override.partition("=")
         parts = field.split(".")
         name = parts.pop(0) + ".yaml"
+        if name == "methodology.yaml" and parts[:2] == ["agent_runtime", "stage_providers"] and len(parts) > 3:
+            # A dotted stage name is one YAML key, optionally followed by a model field.
+            if ".".join(parts[2:]) in agent_routing.STAGES:
+                parts = [*parts[:2], ".".join(parts[2:])]
+            elif ".".join(parts[2:-1]) in agent_routing.STAGES:
+                parts = [*parts[:2], ".".join(parts[2:-1]), parts[-1]]
         if not separator or not parts or any(not part for part in parts) or name not in texts or field in seen:
             raise ValueError("--set requires a unique section.field=YAML-value")
         seen.add(field)
@@ -352,7 +359,47 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
             review["institutional_client_entry"] = client_entry(repository, python,
                 target={"state_root": str(state), "run_id": args.run_id, "request_id": request_id})
     real = args.auth_transport != "none"
-    if real:
+    if getattr(args, "agent_config", None):
+        from .agent_runtime import RoutedRuntime, AgentHostError
+        from .context_window import window_policy
+        if args.auth_transport != "environment" or args.literature_adapter != "openalex":
+            raise ValueError("agent-config requires environment authentication and OpenAlex")
+        if args.claude_model or args.claude_executable or args.claude_settings:
+            raise ValueError("agent-config replaces Claude-specific model, executable and settings")
+        adapter = RoutedRuntime(args.agent_config, bwrap=args.claude_bwrap, **agent_routing.options(args))
+        try:
+            args.agent_config = str(adapter.path)
+            args.agent_adapter = adapter.adapter
+            environment = adapter.environment(os.environ)
+            adapter.preflight(model=adapter.default_model, provider_environment=environment)
+            review["models"] = model_review(contract, adapter.default_model)
+            if not review["models"]["routes"]:
+                raise ValueError("routed agents require a v4 expert-loop Profile")
+            for row in review["models"]["routes"]:
+                route = adapter.route(row["model"])
+                row["adapter"] = route.adapter
+                row["auth"] = route.auth
+                row["selector"] = route.selector(row.get("effort"))
+                if row["sources"]["model"] == "Host --claude-model":
+                    row["sources"]["model"] = "agent-config default_model"
+            review["models"]["selection"] = adapter.selection
+            if "subscription" in adapter.selection["auth"].values():
+                review["models"]["subscription"] = {
+                    "preflight": "login_file_only",
+                    "access_check": "official_cli_at_invocation",
+                    "usage_source": "native_cli",
+                    "excluded_from_usd_budget": ["plan_fees", "overages", "automatic_purchases"],
+                    "api_fallback": False,
+                }
+            review["models"]["runtimes"] = {name: route.adapter for name, route in adapter.routes.items()}
+            memory = contract.get("methodology", {}).get("controls", {}).get("product", {}).get("methodology", {}).get("memory", {})
+            review["context_windows"] = {name: window_policy(memory,
+                adapter.resolve_context_window(name, memory, environment)) for name in adapter.routes}
+        except AgentHostError as exc:
+            raise ValueError(str(exc)) from exc
+        finally:
+            adapter.close_diagnostics()
+    elif real:
         if not args.claude_model or not args.claude_executable or args.literature_adapter != "openalex":
             raise ValueError("real launch requires an exact model, Claude executable and OpenAlex")
         if (args.auth_transport == "settings") != (args.claude_settings is not None):
@@ -442,11 +489,14 @@ def _launch_commands(args, repository, report, review, python, state, request_id
     # manage_host validates the established Python -m hypoloom.cli serve shape;
     # bytecode suppression is carried in the subprocess environment below.
     serve = [str(python), "-m", "hypoloom.cli", "serve", "--state-root", str(state),
-             "--exit-when-terminal", "--agent-adapter", "claude" if real else "fake", *literature]
+             "--exit-when-terminal", "--agent-adapter", getattr(args, "agent_adapter", "claude") if real else "fake", *literature]
     if real:
         budget = report.create_run_payload["research_contract"]["budget"]["agent_invocation"]
-        serve += ["--claude-executable", args.claude_executable, "--claude-model", args.claude_model,
-                  "--claude-bwrap", args.claude_bwrap]
+        if getattr(args, "agent_config", None):
+            serve += ["--agent-config", args.agent_config, *agent_routing.flags(args, host=True)]
+        else:
+            serve += ["--claude-executable", args.claude_executable, "--claude-model", args.claude_model]
+        serve += ["--claude-bwrap", args.claude_bwrap]
         for key, flag in (("max_turns", "--agent-max-turns"), ("max_tokens", "--agent-max-tokens"),
                           ("max_output_bytes", "--agent-max-output-bytes"), ("wall_seconds", "--agent-wall-seconds"),
                           ("max_cost", "--agent-max-cost-usd")):
@@ -461,6 +511,8 @@ def _launch_commands(args, repository, report, review, python, state, request_id
         serve += ["--gpu-device-uuid", uuid]
     common = [args.profile, "--profiles-root", str(repository / "profiles/local"), "--run-id", args.run_id,
               "--process-delay", str(args.process_delay), "--allow-gpu" if args.allow_gpu else "--cpu-only", *literature]
+    if getattr(args, "agent_config", None):
+        common += ["--agent-config", args.agent_config, *agent_routing.flags(args)]
     for field in ("verifier_model", "verifier_effort"):
         if getattr(args, field, None) is not None: common += ["--" + field.replace("_", "-"), getattr(args, field)]
     helper = [str(python), "-B", str(repository / ".claude/skills/autoresearch/scripts/manage_host.py")]
@@ -592,6 +644,9 @@ def compact_result(result: dict) -> dict:
         "budget": review.get("budget", contract.get("budget")),
         "execution": payload.get("execution"),
         "models": {"host_default_model": models.get("host_default_model"),
+            **({"selection": models["selection"]} if "selection" in models else {}),
+            **({"subscription": models["subscription"]} if "subscription" in models else {}),
+            **({"runtimes": models["runtimes"]} if "runtimes" in models else {}),
             "profile_models_overriding_host_default": models.get("profile_models_overriding_host_default", []),
             "overrides": [r for r in routes if r.get("route") == "verifier" or r.get("model") != models.get("host_default_model") or r.get("effort") is not None]},
         **{key: review[key] for key in ("gpu", "notifications", "context_windows", "provider_metadata_queries", "institutional_access",
@@ -637,7 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--request-id")
             command.add_argument("--control-python", default=sys.executable)
             command.add_argument("--ready-timeout", type=float, default=30)
-            command.add_argument("--auth-transport", choices=("none", "settings", "environment"), required=action in {"launch", "session"})
+            command.add_argument("--auth-transport", choices=("none", "settings", "environment"), required=False)
             for name in ("claude-executable", "claude-model", "claude-settings", "gpu-runtime-prefix",
                          "gpu-pool-socket", "gpu-pool-namespace", "notification-output-root", "notification-proxy-env",
                          "notification-credentials-file"):
@@ -682,6 +737,13 @@ def main(argv=None) -> int:
         if os.environ.get("HYPOLOOM_RUNTIME_FAMILY") not in (None, "", "hypoloom"):
             raise ValueError("conflicting runtime family")
         repository = _repository(args.repository)
+        if args.action in ("launch", "session", "prepare"):
+            destination, texts = candidate(repository, args.profile, args.template, args.overrides)
+            agent_routing.prepare(args, repository, destination, texts)
+            if args.action in ("launch","session") and not args.auth_transport:
+                raise ValueError("provide --auth-transport or a provider registry")
+            if args.agent_config:
+                args.literature_adapter = "openalex"
         if args.action == "session" and (args.start or args.template or args.overrides):
             raise ValueError("session requires an existing Profile; Start now is a separate live reply")
         if args.action == "inventory":
@@ -709,10 +771,9 @@ def main(argv=None) -> int:
         else:
             if args.profiles_root is not None and Path(args.profiles_root).resolve() != repository / "profiles/local":
                 raise ValueError("bootstrap profiles root must be repository/profiles/local")
-            destination, texts = candidate(repository, args.profile, args.template, args.overrides)
             report = admit_profile(destination, run_id=args.run_id, allow_gpu=args.allow_gpu,
                                    delay_seconds=args.process_delay, source_texts=texts,
-                                   verifier_model=args.verifier_model, verifier_effort=args.verifier_effort)
+                                   verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=agent_routing.from_args(args))
             result = {"admission": report.to_dict(), "profile_written": False,
                       "provider_probe_performed": False, "paths": locations(repository)}
             try:

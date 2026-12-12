@@ -47,6 +47,18 @@ def supervisor_check() -> dict:
 
 
 def _auth(args, repository: Path) -> dict:
+    if getattr(args, "agent_config", None):
+        from .agent_runtime import RoutedRuntime
+        if args.auth_transport not in (None, "environment") or args.claude_settings:
+            raise ValueError("agent-config requires environment authentication")
+        from . import agent_routing
+        runtime = RoutedRuntime(args.agent_config, **agent_routing.options(args))
+        try:
+            runtime.environment(os.environ)
+            return {"status": "qualified", "auth_source": "environment",
+                    "configured_default": {"model": runtime.default_model, "adapter": runtime.adapter}}
+        finally:
+            runtime.close_diagnostics()
     if args.auth_transport == "none":
         return {"status": "fake", "auth_source": "none"}
     source = args.auth_transport or ("settings" if args.claude_settings else
@@ -80,8 +92,10 @@ def _launch_argv(args, repository: Path, *, action="launch") -> list[str]:
     values = [args.control_python, "-B", "-m", "hypoloom.bootstrap", action, args.profile,
         "--repository", str(repository), "--run-id", args.run_id,
         "--allow-gpu" if args.allow_gpu else "--cpu-only", "--summary"]
+    from .agent_routing import flags
+    values += flags(args)
     for name in ("state_root", "request_id", "control_python", "ready_timeout", "process_delay", "auth_transport",
-        "claude_executable", "claude_model", "verifier_model", "verifier_effort", "claude_settings", "claude_bwrap", "gpu_runtime_prefix",
+        "agent_config", "claude_executable", "claude_model", "verifier_model", "verifier_effort", "claude_settings", "claude_bwrap", "gpu_runtime_prefix",
         "gpu_pool_socket", "gpu_pool_namespace", "gpu_pool_server_uid", "web_search_fallback",
         "notification_output_root", "notification_proxy_env", "notification_credentials_file",
         "pool_action", "pool_reserve_mib"):
@@ -147,6 +161,9 @@ def _pool_choices(args, result, review):
 
 def inspect(args, repository: Path) -> dict:
     from .version_check import check_updates
+    destination, texts = (bootstrap.candidate(repository, args.profile, args.template, args.overrides)
+                          if args.profile else (None, None))
+    bootstrap.agent_routing.prepare(args, repository, destination, texts)
     before = time.monotonic()
     phases = []
     def timed(name, function):
@@ -204,7 +221,9 @@ def inspect(args, repository: Path) -> dict:
     else:
         args.auth_transport = auth["auth_source"]
         args.claude_settings = auth.get("settings_path")
-        if args.auth_transport != "none":
+        if getattr(args, "agent_config", None):
+            args.literature_adapter = "openalex"
+        elif args.auth_transport != "none":
             args.claude_executable = args.claude_executable or shutil.which("claude")
             if args.claude_executable: args.claude_executable = str(Path(args.claude_executable).resolve())
             if not args.claude_executable: missing.append("claude_executable")
@@ -228,17 +247,16 @@ def inspect(args, repository: Path) -> dict:
         args.request_id = args.request_id or args.run_id + "-create-1"
         result["identity"] = {"run_id": args.run_id, "state_root": args.state_root, "request_id": args.request_id}
         start = time.monotonic()
-        destination, texts = bootstrap.candidate(repository, args.profile, args.template, args.overrides)
         report = bootstrap.admit_profile(destination, run_id=args.run_id, allow_gpu=bool(args.allow_gpu),
             delay_seconds=args.process_delay, source_texts=texts,
-            verifier_model=args.verifier_model, verifier_effort=args.verifier_effort)
+            verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=bootstrap.agent_routing.from_args(args))
         raw = {"admission": report.to_dict()}
         result.update(bootstrap.compact_result(raw))
         if report.admitted:
             roster = report.create_run_payload["research_contract"]["methodology"]["controls"].get("product", {}).get("experts", {})
             if roster and not roster.get("verifier", {}).get("model"):
                 missing.append("verifier_model")
-                if model := args.claude_model or roster.get("defaults", {}).get("model"):
+                if model := args.claude_model or roster.get("defaults", {}).get("model") or (auth.get("configured_default") or {}).get("model"):
                     result.setdefault("choices", {})["verifier_model"] = model
             try:
                 from .cli import _profile_literature_source

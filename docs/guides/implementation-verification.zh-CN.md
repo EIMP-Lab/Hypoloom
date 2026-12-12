@@ -29,13 +29,9 @@ implementation_requirements:
 检验者不提出假设，也不判断研究价值或科学结论。检查内容从当前实现产生，不需要预设
 研究方向、算法名称、基准等价关系或统一的向量化指标。
 
-在 `/autoresearch init` 中指定检验者的准确模型 ID，可独立选择比研究专家更强的模型。
-沿用基模也需要明确选择，不会静默回退。可选 effort 为 `low`、`medium`、`high`、
-`xhigh`、`max`。也可在 `experts.yaml` 中与 `grounding` 并列设置 `verifier.model`
-和 `verifier.effort`，或向 bootstrap / `hypoloom.cli start` 传入
-`--verifier-model MODEL_ID --verifier-effort high`。启动参数在内存覆盖 Profile，经同一
-编译器验证后写入运行配置，不改写私有 Profile；预览显示最终模型与来源。
-检验者不是 `experts[]` 成员，不继承作者的模型覆盖或私人记忆。
+[混合运行时](agent-runtimes.zh-CN.md)可在 `methodology.yaml` 的 `agent_runtime.stage_providers.verifier` 设置检验者的 `provider` 和 `model`。需要按认证方式区分时可填 `api_model` 和 `subscription_model`。单选一家时，检验也使用该厂商的所选模型。
+
+未配置检验阶段的旧课题仍可在 `experts.yaml` 设置 `verifier.model` 和 `verifier.effort`。混合模式临时指定模型可用 `--verifier-model MODEL_ID`。可选的 `--verifier-effort` 支持 `low`、`medium`、`high`、`xhigh`、`max`。预览显示实际选择。检验者的会话与作者隔离，不继承作者的模型覆盖或私人记忆。
 
 首次检查给出有来源的问题及小型 Python 探针。Host 在现有沙箱内使用授权资源执行，
 候选代码与目标目录只读，最多 120 秒。探针释放资源后，由独立会话复核实际证据，之后

@@ -79,7 +79,11 @@ class _ExchangeCapture:
 
     def __init__(self, relay: ProviderRelay) -> None:
         from .provider_observation import ProviderObservation
-        self.observation = ProviderObservation(service=relay.provider_service)
+        if relay.protocol is None:
+            self.observation = ProviderObservation(service=relay.provider_service)
+        else:
+            from .portable_provider import StreamUsage
+            self.observation = StreamUsage(relay.protocol.route.adapter)
         self.relay = relay
         self._counted_tokens = 0
         self._last_progress = 0.0
@@ -173,7 +177,10 @@ class _ExchangeCapture:
         observed = self.call("response_observation", self.observation.finish)
         if observed is not None:
             self.data.update(observed)
-        self.relay._observe_context(self)
+        if self.relay.protocol is not None:
+            self.relay.protocol.record(self.data)
+        else:
+            self.relay._observe_context(self)
         self.data["ended_at"] = time.time()
         self.data["capture_errors"] = self.errors
         if self.recorder is not None:
@@ -182,7 +189,7 @@ class _ExchangeCapture:
         self.relay._record_exchange(self.data)
 
     def _observe_tokens(self) -> None:
-        if self.data.get("request_path") != "/v1/messages" or self.data.get("upstream_status") != 200:
+        if (self.relay.protocol is None and self.data.get("request_path") != "/v1/messages") or self.data.get("upstream_status") != 200:
             return
         observed = self.observation.finish()
         if observed["message_complete"]:
@@ -297,10 +304,13 @@ class ProviderRelay:
         context_policy: Mapping[str, Any] | None = None,
         traffic_binding=None,
         diagnostic_writer=None,
+        protocol=None,
     ) -> None:
-        endpoint, credentials = validate_provider_connection(base_url, provider_environment)
+        self.protocol = protocol
+        endpoint, credentials = (validate_provider_connection(base_url, provider_environment)
+                                 if protocol is None else protocol.connection(provider_environment))
         from .provider_observation import provider_service
-        self.provider_service = provider_service(base_url)
+        self.provider_service = provider_service(base_url) if protocol is None else protocol.route.adapter
         port = endpoint.port
         for limit in (max_request_bytes, max_response_bytes, max_requests):
             if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
@@ -359,6 +369,8 @@ class ProviderRelay:
             self._headers["Authorization"] = (
                 "Bearer " + credentials["ANTHROPIC_AUTH_TOKEN"]
             )
+        if protocol is not None:
+            self._headers.update(protocol.headers(credentials))
         self._secrets = tuple(value.encode() for value in credentials.values())
         self._lookbehind = max(map(len, self._secrets)) - 1
         self._request_count = 0
@@ -438,7 +450,7 @@ class ProviderRelay:
                         parsed.scheme
                         or parsed.netloc
                         or parsed.fragment
-                        or parsed.path not in _PATHS
+                        or (parsed.path not in _PATHS if protocol is None else self.path != protocol.path)
                     ):
                         raise _RelayRejected(404)
                     capture.data["request_path"] = parsed.path
@@ -469,13 +481,22 @@ class ProviderRelay:
                     except (ValueError, UnicodeError):
                         raise _RelayRejected(400) from None
                     stage = "request_model"
-                    if (
-                        not isinstance(document, dict)
-                        or document.get("model") != relay._wire_model
-                    ):
+                    if not isinstance(document, dict):
                         raise _RelayRejected(400)
+                    if protocol is None:
+                        if document.get("model") != relay._wire_model:
+                            raise _RelayRejected(400)
+                    else:
+                        try:
+                            body = protocol.request(document)
+                            capture.data["request_parameters"] = protocol.parameters(document)
+                            if len(body) > relay.max_request_bytes:
+                                raise _RelayRejected(413)
+                        except (TypeError, ValueError, AttributeError):
+                            raise _RelayRejected(400) from None
+                        capture.data["generation_protocol"] = protocol.route.adapter
                     stage = "request_context"
-                    capture.data["requested_model"] = document["model"]
+                    capture.data["requested_model"] = relay._wire_model if protocol else document["model"]
                     if parsed.path == "/v1/messages":
                         thinking = document.get("thinking")
                         output_config = document.get("output_config")
@@ -497,7 +518,7 @@ class ProviderRelay:
                         if not isinstance(output_config, dict) or output_config.get("effort") != relay.expected_effort:
                             raise _RelayRejected(400, "effort_mismatch")
                     stage = "request_limit"
-                    if (relay.context_policy or {}).get("capacity_measurement_version", 0) >= 25:
+                    if protocol is not None or (relay.context_policy or {}).get("capacity_measurement_version", 0) >= 25:
                         # A following request may arrive after message_stop but
                         # before the preceding HTTP EOF. Finish its observation
                         # before selecting a measurement; deadline still bounds
@@ -508,7 +529,7 @@ class ProviderRelay:
                         capture.request_document = document
                         capture.request_protocol = (self.headers.get("anthropic-version"),
                             self.headers.get("anthropic-beta"), parsed.query)
-                    if relay.context_policy is not None and parsed.path == "/v1/messages":
+                    if relay.context_policy is not None and (protocol is not None or parsed.path == "/v1/messages"):
                         from .context_management import request_capacity
                         anchor, counted = relay._context_anchor, relay._context_count
                         if anchor is not None and anchor["protocol"] != capture.request_protocol:
@@ -516,7 +537,9 @@ class ProviderRelay:
                             relay._context_anchor = None
                         if counted is not None and counted["protocol"] != capture.request_protocol:
                             counted = None
-                        capacity = request_capacity(document, relay.context_policy,
+                        measured = document if protocol is None else {
+                            **document, "max_tokens": capture.data["request_parameters"]["max_tokens"] or 0}
+                        capacity = request_capacity(measured, relay.context_policy,
                             anchor=anchor, exact_count=counted)
                         capture.data["context_capacity"] = capacity
                         if relay.context_policy.get("capacity_measurement_version", 0) >= 25:
@@ -529,9 +552,11 @@ class ProviderRelay:
                         if relay.context_limit_reached or not capacity["fits"]:
                             relay.context_limit_reached = True
                             raise _RelayRejected(400, "context_capacity")
-                    relay._reserve_request(generation=parsed.path == "/v1/messages")
+                    if protocol is not None and protocol.exhausted():
+                        raise _RelayRejected(400, "cost_or_usage_limit")
+                    relay._reserve_request(generation=protocol is not None or parsed.path == "/v1/messages")
                     headers = dict(relay._headers)
-                    for name in ("anthropic-version", "anthropic-beta"):
+                    for name in (() if protocol else ("anthropic-version", "anthropic-beta")):
                         value = self.headers.get(name)
                         if value is not None:
                             headers[name] = value

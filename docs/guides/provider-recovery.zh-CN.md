@@ -2,6 +2,10 @@
 
 [English](provider-recovery.md) · 简体中文
 
+连接文件切换仅适用于 Claude Code 原有的 API 工作流。[多运行时配置](agent-runtimes.zh-CN.md)
+固定每次运行的厂商和登录方式。订阅登录过期时，在沙箱外使用对应官方 CLI 重新登录。
+切换厂商或认证方式需要重新预检并创建新的运行。
+
 上下文容量问题只影响相关任务，不触发全局 API 冷却。短会话续跑、用量显示及
 技术阻塞与科研终止的区别见[上下文恢复](context-management.zh-CN.md)。
 

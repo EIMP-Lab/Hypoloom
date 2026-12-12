@@ -554,6 +554,9 @@ def session_resume_allowed(transaction, request: AgentRequest) -> bool:
 
 def resumable_task_session(request: AgentRequest, prior: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """Derive bounded retry continuity from the preceding durable Attempt only."""
+    # Portable CLIs archive events for evidence, not native resume tokens.
+    if request.required_adapter_version in {"codex-bwrap/1", "antigravity-bwrap/1"} or request.required_adapter_version.endswith("-subscription-bwrap/1"):
+        return None
     if request.schema_version < 25 or request.command in STATELESS_SESSION_COMMANDS | {AgentCommand.DEBATE} or prior is None:
         return None
     if (prior.get("state") != "CLOSED" or prior.get("kind") != "AGENT"

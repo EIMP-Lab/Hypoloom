@@ -7,6 +7,18 @@
 
 ## 启动与状态
 
+使用 Claude Code、Codex 或 Google Antigravity 时，按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)
+准备本地配置和 v4 Profile。以下示例在仓库根目录用 CPU 模式预检 `my-topic` 的
+`agent_runtime` 设置，请替换为实际课题名。
+
+```bash
+HYPOLOOM_RUNTIME_FAMILY=hypoloom python -B -m hypoloom.bootstrap inspect my-topic \
+  --cpu-only --institutional-browser-mode off --ui-language zh-CN --offline
+```
+
+在 `effective_configuration.models` 核对厂商、登录方式和独立检验模型。
+状态为 `ready_for_review` 后，使用返回的 `launch_argv` 预览。确定要启动时才追加 `--start`。
+
 在仓库目录的 Claude Code 中输入 `/autoresearch init`，审阅 Profile、模型、路径、
 预算、资源和通知接收者。选择 **Prepare only** 保存配置，或 **Start now** 启动研究。
 
@@ -146,7 +158,8 @@ hypoloom cancel --state-root /absolute/state/run --run-id RUN_ID \
 hypoloom provider-retry-clear --state-root /absolute/state/run --run-id RUN_ID
 ```
 
-添加 `--settings /absolute/private/connection.json` 可选择兼容 API 连接，运行模型保持固定。
+Claude Code 原有 API 工作流可添加 `--settings /absolute/private/connection.json` 切换兼容连接。
+使用运行时路由的任务会保留已选厂商和认证方式。订阅登录过期时，先通过官方 CLI 重新登录再重试。
 发起重试不等于恢复，实际响应才提供恢复证据。私有文件格式、定时重试和授权见
 [API 恢复](docs/guides/provider-recovery.zh-CN.md)。
 

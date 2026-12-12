@@ -2,13 +2,14 @@
 
 [English](SETUP.md) · 简体中文
 
-在 Claude Code 中使用 `/autoresearch init` 准备课题并审阅启动方案。
+为 Claude Code、Codex 或 Google Antigravity 分配阶段、选择 API 或订阅登录时，请先完成第 1 步，再按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)配置。
+单用 Claude Code 时，可使用 `/autoresearch init` 准备课题并审阅启动方案。
 首次运行前，请完成以下配置。
 
 ## 1. 安装控制环境
 
 服务器需要 Linux、Conda、Git、bubblewrap（`bwrap`）、可用的用户命名空间和
-Claude Code CLI。托管后台运行还需要 user-systemd。项目环境提供 Python 3.12
+所选的智能体 CLI。托管后台运行还需要 user-systemd。项目环境提供 Python 3.12
 及兼容的 SQLite；运行时要求 SQLite 3.51.3 或更高版本。
 
 ```bash

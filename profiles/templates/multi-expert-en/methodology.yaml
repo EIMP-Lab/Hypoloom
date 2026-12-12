@@ -1,4 +1,8 @@
 schema_version: 4
+# Optional after local registry setup. See docs/guides/agent-runtimes.md.
+# agent_runtime:
+#   provider: codex
+#   auth_mode: subscription
 runtime:
   target_repo: /REPLACE_ME/research-target
   conda_env: /REPLACE_ME/project-runtime

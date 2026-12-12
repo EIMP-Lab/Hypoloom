@@ -11,7 +11,7 @@ import sqlite3
 from .agent_budget import fold_agent_attempts
 from .observer_details import _path
 from .observer_reliability import build_reliability, summarize_reliability, _time
-from .provider_observation import read_exchanges
+from .provider_observation import is_generation, read_exchanges
 
 
 def _trace(*args):
@@ -147,7 +147,7 @@ def compare_roots(state_roots):
                 "status_counts": dict(Counter(str(item.get("upstream_status", "unknown")) for item in exchanges)),
                 "non_200": sum(type(item.get("upstream_status")) is int and item["upstream_status"] != 200 for item in exchanges),
                 "incomplete_bodies": sum(item.get("response_body_complete") is False for item in exchanges),
-                "incomplete_messages": sum(item.get("request_path") == "/v1/messages" and item.get("message_complete") is not True for item in exchanges),
+                "incomplete_messages": sum(is_generation(item) and item.get("message_complete") is not True for item in exchanges),
                 "duration_seconds": _distribution(durations), "ttft_seconds": _distribution(ttfts)}})
     return {"sources": sources, "groups": result, "notices": [*notices,
         "Served models are upstream-reported labels, not independently attested model identity; mixed-model nodes remain mixed.",

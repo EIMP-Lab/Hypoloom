@@ -33,7 +33,8 @@ from .backup_restore import create_quiesced_backup
 from .host_settings import HostConfigurationError, PRIVATE_SETTINGS_NAME, prepare_host_settings, runtime_environment_id, provider_retry_status, provider_connection
 from .candidate_validation import assert_candidate_patch_compiles, bounded_diagnostics, check_submitted_measurement, component_result_contract, prepare_candidate_validation
 from .control_protocol import ControlRequest, ControlResponse, send_message, socket_address
-from .claude_agent_host import (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE, CLAUDE_AGENT_HOST_VERSION, CLAUDE_AGENT_STRUCTURED_OUTPUT_FAILED_VALIDATION_CAP, CLAUDE_AGENT_TOOL_PERMISSION_PROFILE, CLAUDE_AGENT_TRANSPORT_RETRIES, AgentDeadlineExpired, AgentHostError, AgentHostTerminalReason, ClaudeAgentHost, RunningClaudeAgent, SandboxUnavailable, _cleanup_tool_workspace, validate_claude_model_selector)
+from .agent_runtime import AgentRuntime, RoutedRuntime
+from .claude_agent_host import (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE, CLAUDE_AGENT_HOST_VERSION, CLAUDE_AGENT_STRUCTURED_OUTPUT_FAILED_VALIDATION_CAP, CLAUDE_AGENT_TOOL_PERMISSION_PROFILE, CLAUDE_AGENT_TRANSPORT_RETRIES, AgentDeadlineExpired, AgentHostError, AgentHostTerminalReason, RunningClaudeAgent, SandboxUnavailable, _cleanup_tool_workspace, validate_claude_model_selector)
 from .compute_resources import ComputeCapabilities, GpuPressureTracker, LocalComputeResources, ResourceUnavailable, gpu_memory_reserve_mib, gpu_pressure_attribution, gpu_pressure_payload
 from .gpu_pool import PoolError, resource_wait_message
 from .component_contract import component_execution_blockers, component_execution_plan, component_is_production
@@ -124,37 +125,53 @@ def _component_ids(run_id: str, contract: ResearchContract, component_id: str, p
     try: proposer_index = component.proposer_roles.index(role) + 1
     except ValueError as exc: raise OperationalHalt(f"role {role!r} cannot propose for {component_id!r}") from exc
     return _ids(run_id, component_index, proposer_index, experiment_ordinal), component_index, proposer_index
+def _resolve_runtime(runtime, model, legacy_host, legacy_model):
+    """Accept the original Claude-only keyword pair for existing callers."""
+    if legacy_host is None and legacy_model is None:
+        return runtime, model
+    if runtime is not None or model is not None:
+        raise ValueError("conflicting Agent runtime parameters")
+    return legacy_host, legacy_model
+
+
 class WorkflowHost:
     """Serialize control commands, recovery, dispatch and state transactions."""
     def __init__(self, state_root: Path, *, fault_point: str | None = None, fake_agent_mode: FakeAgentMode | str = FakeAgentMode.VALID,
-                 claude_agent_host: ClaudeAgentHost | None = None, claude_model: str | None = None, agent_budget: AgentBudget | None = None,
+                 agent_runtime: AgentRuntime | None = None, agent_model: str | None = None,
+                 claude_agent_host: AgentRuntime | None = None, claude_model: str | None = None, agent_budget: AgentBudget | None = None,
                  compute_resources: LocalComputeResources | None = None, provider_environment: Mapping[str, str] | None = None, gpu_pressure_grace_seconds: float = 5.0,
                  literature_io: FixedLiteratureIO | None = None, local_agent: FakeAgent | None = None,
                  grounding_web: Any = None, institutional_access: Any = None, gpu_pool_socket: Path | None = None,
                  gpu_pool_namespace: str | None = None, gpu_pool_server_uid: int | None = None,
                  private_settings_path: Path | None = None, stop_request: ControlRequest | None = None,
                  host_launch: Mapping[str, Any] | None = None) -> None:
+        agent_runtime, agent_model = _resolve_runtime(agent_runtime, agent_model, claude_agent_host, claude_model)
         self.state_root = state_root; self.generation = str(uuid.uuid4())
         self.stop_request = stop_request
         self.host_launch = host_launch
         self.private_settings_path = private_settings_path
-        if private_settings_path is not None and (private_settings_path != state_root / PRIVATE_SETTINGS_NAME or claude_agent_host is None or claude_agent_host.settings_path != private_settings_path):
+        if private_settings_path is not None and (private_settings_path != state_root / PRIVATE_SETTINGS_NAME or agent_runtime is None or agent_runtime.settings_path != private_settings_path):
             raise ValueError("private settings must bind this Host's private companion")
-        self.claude_agent_host = claude_agent_host; self.claude_model = validate_claude_model_selector(claude_model) if claude_model is not None else None
-        if (claude_agent_host is None) != (claude_model is None) or claude_agent_host is not None and local_agent is not None: raise ValueError("Claude, model and local Agent adapter configuration is inconsistent")
+        self.agent_runtime = agent_runtime; self.agent_model = validate_claude_model_selector(agent_model) if agent_model is not None else None
+        if (agent_runtime is None) != (agent_model is None) or agent_runtime is not None and local_agent is not None: raise ValueError("Runtime, model and local Agent adapter configuration is inconsistent")
         if provider_environment is not None and not isinstance(provider_environment, Mapping): raise TypeError("provider_environment must be a mapping")
         if isinstance(gpu_pressure_grace_seconds, bool) or not isinstance(gpu_pressure_grace_seconds, (int, float)) or not math.isfinite(float(gpu_pressure_grace_seconds)) or gpu_pressure_grace_seconds < 0: raise ValueError("gpu_pressure_grace_seconds must be finite and non-negative")
         self._provider_environment = MappingProxyType(dict(provider_environment or {})); self.gpu_pressure_grace_seconds = float(gpu_pressure_grace_seconds)
         self._provider_connections: dict[str, tuple[str, dict[str, str] | None, str | None]] = {}
         self.observer_services = None
-        if claude_agent_host is None and self._provider_environment: raise ValueError("provider environment requires the Claude Agent Host")
-        self.agent_budget = agent_budget or (DEFAULT_REAL_AGENT_BUDGET if claude_agent_host else AgentBudget(max_turns=2, max_tokens=512, max_output_bytes=16_384, wall_seconds=5, max_cost="0"))
+        if agent_runtime is None and self._provider_environment: raise ValueError("provider environment requires an Agent runtime")
+        self.agent_budget = agent_budget or (DEFAULT_REAL_AGENT_BUDGET if agent_runtime else AgentBudget(max_turns=2, max_tokens=512, max_output_bytes=16_384, wall_seconds=5, max_cost="0"))
         mode = FakeAgentMode(fake_agent_mode)
         self.agent = local_agent or FakeAgent(mode); self.local_agent_model = self.agent.model_identity; self.local_agent_adapter = self.agent.adapter_version; self.local_agent_profile = self.agent.permission_profile
-        self.agent_configuration = {"agent_adapter": CLAUDE_AGENT_HOST_VERSION if claude_agent_host else self.local_agent_adapter, "agent_model": self.claude_model or self.local_agent_model, "agent_budget": self.agent_budget.to_dict(), "agent_profile": CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if claude_agent_host else self.local_agent_profile, "agent_structured_output_failed_validation_default": CLAUDE_AGENT_STRUCTURED_OUTPUT_FAILED_VALIDATION_CAP if claude_agent_host else None, "agent_transport_retries": CLAUDE_AGENT_TRANSPORT_RETRIES if claude_agent_host else None, "agent_workspace": EXECUTION_WORKSPACE_VERSION if claude_agent_host else None, "agent_git_profile": CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE if claude_agent_host else None, "agent_git_workspace": GIT_AUTHORING_WORKSPACE_VERSION if claude_agent_host else None, "fake_agent_mode": mode.value if claude_agent_host is None and local_agent is None else None}
-        self.agent_runtime_files = (() if claude_agent_host is None else tuple(path for path in (claude_agent_host.claude_executable, claude_agent_host.bwrap_path, claude_agent_host.settings_path) if path is not None))
-        if claude_agent_host is not None and claude_agent_host.context_environment:
-            self.agent_configuration["agent_context_environment"] = dict(claude_agent_host.context_environment)
+        self.agent_configuration = {"agent_adapter": CLAUDE_AGENT_HOST_VERSION if agent_runtime else self.local_agent_adapter, "agent_model": self.agent_model or self.local_agent_model, "agent_budget": self.agent_budget.to_dict(), "agent_profile": CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if agent_runtime else self.local_agent_profile, "agent_structured_output_failed_validation_default": CLAUDE_AGENT_STRUCTURED_OUTPUT_FAILED_VALIDATION_CAP if agent_runtime else None, "agent_transport_retries": CLAUDE_AGENT_TRANSPORT_RETRIES if agent_runtime else None, "agent_workspace": EXECUTION_WORKSPACE_VERSION if agent_runtime else None, "agent_git_profile": CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE if agent_runtime else None, "agent_git_workspace": GIT_AUTHORING_WORKSPACE_VERSION if agent_runtime else None, "fake_agent_mode": mode.value if agent_runtime is None and local_agent is None else None}
+        self.agent_runtime_files = () if agent_runtime is None else agent_runtime.runtime_files
+        if isinstance(self.agent_runtime, RoutedRuntime):
+            version, profile = self.agent_runtime.identity(self.agent_model)
+            self.agent_configuration.update(agent_adapter=version, agent_profile=profile, agent_git_profile=profile,
+                provider_selection=self.agent_runtime.selection,
+                model_routes={name: self.agent_runtime.identity(name)[0] for name in self.agent_runtime.routes})
+        if agent_runtime is not None and agent_runtime.context_environment:
+            self.agent_configuration["agent_context_environment"] = dict(agent_runtime.context_environment)
         self.compute_resources = compute_resources or LocalComputeResources()
         if (gpu_pool_socket is None) != (gpu_pool_namespace is None) or gpu_pool_socket is None and gpu_pool_server_uid is not None:
             raise ValueError("shared GPU pool requires both socket and state-root namespace")
@@ -220,6 +237,19 @@ class WorkflowHost:
         self.dispatch_errors: dict[str, dict[str, Any]] = {}
         self._diagnostic_context: dict[str, Any] = {}
         self.gpu_pressure: dict[str, tuple[tuple[GpuPressureTracker, ...], int, dict[str, tuple[str, int | None]]]] = {}; self.resource_waits: dict[str, tuple[str, str]] = {}; self.stop_requested = False; self.operational_halt: str | None = None; self.terminal_exit_ready = False
+    @property
+    def claude_agent_host(self):
+        """Compatibility for callers using the original constructor and attribute."""
+        return self.agent_runtime
+
+    @claude_agent_host.setter
+    def claude_agent_host(self, value):
+        self.agent_runtime = value
+
+    @property
+    def claude_model(self):
+        return self.agent_model
+
     def initialize(self) -> None:
         try: self._initialize()
         except Exception as exc:
@@ -227,10 +257,10 @@ class WorkflowHost:
     def _record_exception(self, exc: Exception, **context: Any) -> None:
         environments = [self._provider_environment, *(entry[1] or {} for entry in self._provider_connections.values())]
         record_host_exception(self.state_root, exc, host_generation=self.generation,
-            secrets=tuple(value for env in environments for key, value in env.items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} and value), **context)
+            secrets=tuple(value for env in environments for key, value in env.items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"} and value), **context)
     def _initialize(self) -> None:
         if self.literature_io is not None: self.literature_io.preflight()
-        if self.claude_agent_host is not None: self.claude_agent_host.preflight(model=str(self.claude_model), provider_environment=self._provider_environment)
+        if self.agent_runtime is not None: self.agent_runtime.preflight(model=str(self.agent_model), provider_environment=self._provider_environment)
         self.compute_resources.snapshot(); self.store.initialize(); self.publisher = ArtifactPublisher(self.state_root / "artifacts")
         from .institutional_controls import bind
         bind(self)
@@ -265,10 +295,10 @@ class WorkflowHost:
         finish_host_projections(self)
         if self.publisher is not None: self.paper_reading.close()
         for job in self._literature_jobs.values(): job.cancelled.set(); job.future.cancel()
-        if self.claude_agent_host is not None:
-            for handle in tuple(self.running_agents.values()): self.claude_agent_host.cancel(handle); self.claude_agent_host.cleanup(handle)
-            if hasattr(self.claude_agent_host, "close_diagnostics"):
-                self.claude_agent_host.close_diagnostics()
+        if self.agent_runtime is not None:
+            for handle in tuple(self.running_agents.values()): self.agent_runtime.cancel(handle); self.agent_runtime.cleanup(handle)
+            if hasattr(self.agent_runtime, "close_diagnostics"):
+                self.agent_runtime.close_diagnostics()
         self.running_agents.clear(); self.local_execution_agents.clear()
         for handle in tuple(self.running.values()): self.runner.cancel(handle); self.runner.cleanup(handle)
         if self.shared_gpu is not None and self.stop_request is None: self.shared_gpu.reconcile()
@@ -281,7 +311,7 @@ class WorkflowHost:
     def _runtime_version(self) -> RunVersion:
         return installed_run_version(self.configuration, self.runtime_files, private_settings_path=self.private_settings_path, _identity_cache=self._runtime_identity_cache)
     def _check_agent_runtime(self) -> None:
-        if self.claude_agent_host is not None and self._runtime_version() != self.version:
+        if self.agent_runtime is not None and self._runtime_version() != self.version:
             raise PinnedRuntimeError("pinned Agent/compute configuration or runtime drifted")
     def _verify_versions(self) -> None:
         expected = dict(zip(_VERSION_FIELDS, self.version.as_tuple(), strict=True))
@@ -435,7 +465,15 @@ class WorkflowHost:
                 int(self.version.agent_aci_version) < ENGINEERING_CHECKS_ACI_SCHEMA_VERSION or not product["experts"].get("verifier", {}).get("model")):
             raise ValueError("Profile implementation_requirements require an independent verifier model and ACI 45 or later")
         validate_new_run_budget(contract.document, self.agent_budget)
-        if _uses_expert_loop(contract) and self.claude_agent_host is not None and (self.literature_io is None or self.literature_io.configuration.get("adapter") != "openalex"):
+        if isinstance(self.agent_runtime, RoutedRuntime):
+            if not _uses_expert_loop(contract):
+                raise ValueError("routed agents require a v4 expert-loop Profile")
+            from .bootstrap import model_review
+            document = contract.to_dict()
+            self.agent_runtime.plan.validate_projected(document["methodology"]["controls"]["product"]["experts"])
+            for entry in model_review(document, self.agent_model)["routes"]:
+                self.agent_runtime.route(entry["model"]).selector(entry.get("effort"))
+        if _uses_expert_loop(contract) and self.agent_runtime is not None and (self.literature_io is None or self.literature_io.configuration.get("adapter") != "openalex"):
             raise ValueError("real ACI-7 expert loop requires a qualified OpenAlex literature adapter")
         execution_blockers = component_execution_blockers(contract.document)
         if execution_blockers: raise ValueError("; ".join(item.message for item in execution_blockers))
@@ -511,7 +549,7 @@ class WorkflowHost:
         if product_paths:
             if int(self.version.agent_aci_version) < 43:
                 raise ValueError("evaluation-only inputs require matching ACI 43 Profile bindings")
-            agent = self.claude_agent_host
+            agent = self.agent_runtime
             protected = [self.state_root, *getattr(agent, "runtime_paths", ())]
             if getattr(agent, "settings_path", None):
                 protected.append(agent.settings_path)
@@ -561,8 +599,8 @@ class WorkflowHost:
         for job in self._literature_jobs.values():
             if job.run_id == run_id: job.cancelled.set(); job.future.cancel()
         for attempt_id, handle in tuple(self.running.items()): self.runner.cancel(handle) if self.store.get_attempt(attempt_id)["run_id"] == run_id else None
-        for attempt_id, handle in tuple(self.running_agents.items()) if self.claude_agent_host is not None else ():
-            if self.store.get_attempt(attempt_id)["run_id"] == run_id and not self._is_final_report_request(handle.request): self.claude_agent_host.cancel(handle)
+        for attempt_id, handle in tuple(self.running_agents.items()) if self.agent_runtime is not None else ():
+            if self.store.get_attempt(attempt_id)["run_id"] == run_id and not self._is_final_report_request(handle.request): self.agent_runtime.cancel(handle)
         return ControlResponse.accepted(request.request_id, stored.revision, stored.result or {})
     def _participant_controls(self, run_id: str) -> Any:
         from .participant_controls import fold_participant_controls
@@ -772,7 +810,7 @@ class WorkflowHost:
             "observed_at": scheduling["observed_at"], "tasks": list(scheduling["tasks"].values())}
         result["provider_retry"] = self._provider_retry_status(run_id)
         from .provider_traffic import for_run
-        result['provider_traffic'] = for_run(self, run_id).snapshot() if self.claude_agent_host is not None else None
+        result['provider_traffic'] = for_run(self, run_id).snapshot() if self.agent_runtime is not None else None
         from .literature_recovery import status as literature_status
         result["literature_retry"] = literature_status(self.store, run_id) if self.literature_io is not None else None
         result["notifications"] = ({"state": "unavailable", "sinks": {}} if self.observer_services is None
@@ -898,8 +936,8 @@ class WorkflowHost:
         progressed = False
         try:
             for _ in range(64):
-                if self.claude_agent_host is not None and hasattr(self.claude_agent_host, "service_tools"):
-                    progressed = self.claude_agent_host.service_tools() or progressed
+                if self.agent_runtime is not None and hasattr(self.agent_runtime, "service_tools"):
+                    progressed = self.agent_runtime.service_tools() or progressed
                 try:
                     progressed = bool(next(self._tick_work)) or progressed
                 except StopIteration as completed:
@@ -1081,7 +1119,7 @@ class WorkflowHost:
             prepare_research_projection_in_worker, self.state_root, run_id), changes, state)
     def _cancel_wallclock_expired_effects(self) -> None:
         for handle in tuple(self.running_agents.values()):
-            if self._run_wallclock_expired(handle.request.run_id): self.claude_agent_host.cancel(handle)  # type: ignore[union-attr]
+            if self._run_wallclock_expired(handle.request.run_id): self.agent_runtime.cancel(handle)  # type: ignore[union-attr]
         for attempt_id, handle in tuple(self.running.items()):
             attempt = self.store.get_attempt(attempt_id); self.runner.cancel(handle) if attempt is not None and self._run_wallclock_expired(attempt["run_id"]) else None
     def _run_wallclock_expired(self, run_id: str) -> bool:
@@ -2295,9 +2333,9 @@ class WorkflowHost:
             inputs = self._expert_inputs(run_id, task, component_id, role, method_family_id)
             if isinstance(task, ResearchNodeTask) and command in {AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT, AgentCommand.EXPERIMENT_EXECUTION, AgentCommand.RESULT_ANALYSIS}:
                 inputs += self.verification.feedback(run_id, role, component_id, task.command_id)
-            if self.claude_agent_host is not None:
+            if self.agent_runtime is not None:
                 from .context_window import bind_inputs
-                inputs = bind_inputs(self.claude_agent_host, inputs, self.claude_model, self._provider_environment_for(run_id))
+                inputs = bind_inputs(self.agent_runtime, inputs, self.agent_model, self._provider_environment_for(run_id))
             if isinstance(task, ResearchNodeTask):
                 from .paper_sources import history_input
                 inputs += history_input(self, run_id, role, component_id, task.command_id)
@@ -2432,13 +2470,16 @@ class WorkflowHost:
                         else f"Stage hard deadline reached for {command.value} across its attempts")
             rejected = run_record is None or request_budget is None
             request_budget = request_budget or base_budget
-            real = self.claude_agent_host is not None
+            real = self.agent_runtime is not None
             permission_profile = (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE
                 if command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT and real
                 else CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if real else capabilities_for(command).profile)
             from .profile_v4 import request_node_runtime
             selected_model = (replay_request.required_model_identity if replay_request is not None else
-                validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.claude_model)))) if real else self.local_agent_model
+                validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
+            adapter_version = CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
+            if isinstance(self.agent_runtime, RoutedRuntime):
+                adapter_version, permission_profile = self.agent_runtime.identity(selected_model)
             request = AgentRequest(schema_version=EXPERT_LOOP_ACI_SCHEMA_VERSION,
                 run_id=run_id, owner_workflow_id=owner_id, command=command,
                 task_context=task, command_id=task.command_id, attempt_id=attempt_id,
@@ -2450,7 +2491,7 @@ class WorkflowHost:
                 budget=request_budget, deadline=time.strftime("%Y-%m-%dT%H:%M:%SZ",
                     time.gmtime(time.time() + request_budget.wall_seconds)), max_input_bytes=4 * 1024 * 1024,
                 required_model_identity=selected_model,
-                required_adapter_version=CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter)
+                required_adapter_version=adapter_version)
             intent = {"request": request.to_dict(), **({"preflight_diagnostics": preflight_diagnostics} if preflight_diagnostics else {})}
             if real and request.schema_version >= 11:
                 intent["session_binding"] = AgentSessions.binding(request, attempts[-1] if attempts else None,
@@ -2469,7 +2510,7 @@ class WorkflowHost:
             self._agent_failure(request, AttemptTerminalReason.FAILED, literature_failure[0], retryable=literature_failure[2],
                 details=literature_failure[1]); return
         self._crash("after_agent_intent_before_start")
-        if self.claude_agent_host is None:
+        if self.agent_runtime is None:
             if command is AgentCommand.EXPERIMENT_EXECUTION:
                 self.local_execution_agents[attempt_id] = request; return
             self._finish_fake_agent(request, self.agent.invoke(request)); return
@@ -2520,7 +2561,7 @@ class WorkflowHost:
             tool_handler = self.handle_agent_tool
             if "get_submission_receipt" in tool_names:
                 tool_handler = partial(tool_handler, capture_workspace=tool_workspace.capture_workspace)
-            handle = self.claude_agent_host.start(request, model=request.required_model_identity,
+            handle = self.agent_runtime.start(request, model=request.required_model_identity,
                 provider_environment=self._provider_environment_for(run_id), diagnostics_root=self.state_root,
                 traffic_binding=for_request(self, request),
                 bind_process_group=bind_process, tool_workspace=tool_workspace,
@@ -2633,7 +2674,7 @@ class WorkflowHost:
             if (any(row["state"] == "OPEN" for row in attempts)
                     or self._agent_attempts_exhausted(contract, list(attempts))): return
             ordinal = len(attempts) + 1; attempt_id = f"{rendezvous.rendezvous_id}--agent-{ordinal}" if rendezvous else (f"{run_id}--proposal-{component_index}-{proposer_index}--agent-{ordinal}" if owner_id == run_id else f"{owner_id}--agent-{ordinal}")
-            real = self.claude_agent_host is not None
+            real = self.agent_runtime is not None
             base_budget = profile_agent_budget(contract.document, self.agent_budget)
             charges = self._agent_charges.read(tx, run_id)
             request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget)
@@ -2658,7 +2699,7 @@ class WorkflowHost:
                 effect_requirements=(required_effect(command),),
                 tool_permission_profile=CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if real else self.local_agent_profile,
                 budget=request_budget, deadline=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + request_budget.wall_seconds)), max_input_bytes=4 * 1024 * 1024,
-                required_model_identity=str(self.claude_model) if real else self.local_agent_model,
+                required_model_identity=str(self.agent_model) if real else self.local_agent_model,
                 required_adapter_version=CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter)
             intent = {"request": request.to_dict()}
             if real and request.schema_version >= 11:
@@ -2670,7 +2711,7 @@ class WorkflowHost:
             self._agent_failure(request, AttemptTerminalReason.FAILED, "profile_budget_exhausted",
                 retryable=False, details={"budget_rejected": True}); return
         self._crash("after_agent_intent_before_start")
-        if self.claude_agent_host is None: self._finish_fake_agent(request, self.agent.invoke(request)); return
+        if self.agent_runtime is None: self._finish_fake_agent(request, self.agent.invoke(request)); return
         self._check_agent_runtime()
         def bind_process(binding: object) -> None:
             self._crash("after_agent_spawn_before_pgid_bind")
@@ -2695,7 +2736,7 @@ class WorkflowHost:
             if cleanup_error is not None: raise OperationalHalt("expired Agent workspace cleanup failed")
             return
         from .provider_traffic import for_request
-        try: handle = self.claude_agent_host.start(request, model=request.required_model_identity, provider_environment=self._provider_environment_for(run_id), diagnostics_root=self.state_root, bind_process_group=bind_process, tool_workspace=tool_workspace, traffic_binding=for_request(self, request),
+        try: handle = self.agent_runtime.start(request, model=request.required_model_identity, provider_environment=self._provider_environment_for(run_id), diagnostics_root=self.state_root, bind_process_group=bind_process, tool_workspace=tool_workspace, traffic_binding=for_request(self, request),
             **(self._agent_runtime_arguments(run_id) if request.schema_version >= 11 else {}))
         except SandboxUnavailable as exc: self._agent_failure(request, AttemptTerminalReason.FAILED, "sandbox_unavailable", retryable=False); raise OperationalHalt(str(exc)) from exc
         except AgentDeadlineExpired:
@@ -2954,7 +2995,7 @@ class WorkflowHost:
         return self._expert_success(task) is not None
 
     def _poll_agents(self) -> bool:
-        if self.claude_agent_host is None: return False
+        if self.agent_runtime is None: return False
         progressed = False
         for attempt_id, handle in tuple(self.running_agents.items()):
             self._diagnostic_context = {"phase": "agent_observation", "run_id": handle.request.run_id, "command_id": handle.request.command_id, "attempt_id": attempt_id}
@@ -2967,8 +3008,8 @@ class WorkflowHost:
                 paused = not self._is_admitted_outcome_review(handle.request)
             sibling_failed = sibling_proposal_failed(self, handle.request)
             resource_blocked = self.resource_recovery.for_request(handle.request)
-            if paused or sibling_failed or resource_blocked: self.claude_agent_host.cancel(handle)
-            observation = self.claude_agent_host.poll(handle)
+            if paused or sibling_failed or resource_blocked: self.agent_runtime.cancel(handle)
+            observation = self.agent_runtime.poll(handle)
             if observation is None: continue
             progressed = True; self.running_agents.pop(attempt_id, None)
             details = {"returncode": observation.returncode, "pid": observation.pid, "process_group_id": observation.process_group_id, "failure_code": observation.failure_code, "diagnostics": dict(observation.diagnostics)}
@@ -2984,7 +3025,7 @@ class WorkflowHost:
                     self._agent_failure(handle.request, AttemptTerminalReason.FAILED, "session_archive_failed", retryable=False,
                         details={**details, "session_error": str(exc)[:1024],
                             **({"discarded_response": observation.response.to_dict()} if observation.response is not None else {})})
-                    self.claude_agent_host.cleanup(handle); self.agent_session_metadata.pop(attempt_id, None); continue
+                    self.agent_runtime.cleanup(handle); self.agent_session_metadata.pop(attempt_id, None); continue
             if run_head is not None and run_head["state"] == RunState.STOPPING.value and not self._is_final_report_request(handle.request):
                 self._agent_failure(handle.request, AttemptTerminalReason.CANCELLED, "run_stopping", retryable=False, details=details, owner_transition=False)
             elif paused:
@@ -3012,7 +3053,7 @@ class WorkflowHost:
             else:
                 reason = {AgentHostTerminalReason.TIMED_OUT: AttemptTerminalReason.TIMED_OUT, AgentHostTerminalReason.CANCELLED: AttemptTerminalReason.CANCELLED}.get(observation.terminal_reason, AttemptTerminalReason.FAILED)
                 self._agent_failure(handle.request, reason, observation.failure_code or "agent_host_failure", retryable=(observation.failure_code or "") in _RETRYABLE_AGENT_FAILURES or candidate_failure_retryable(observation.failure_code or ""), details=details)
-            self.claude_agent_host.cleanup(handle)
+            self.agent_runtime.cleanup(handle)
             if attempt_id not in self._literature_responses and attempt_id not in self.paper_reading.completions:
                 self.agent_session_metadata.pop(attempt_id, None)
         return progressed
@@ -3396,13 +3437,13 @@ class WorkflowHost:
         from .grounding_background import delivered_web_metadata
         records = self.web_tool_results.pop(request.attempt_id, None)
         if records is None: return {}
-        if getattr(self, "claude_agent_host", None) is not None:
+        if getattr(self, "agent_runtime", None) is not None:
             session = self.agent_session_metadata.get(request.attempt_id, {})
             records = delivered_web_metadata(records, self._grounding_session_web_results(request, session))
         return {"web_tool_results": records}
 
     def _grounding_retrieved_urls(self, request: AgentRequest) -> set[str]:
-        real = getattr(self, "claude_agent_host", None) is not None
+        real = getattr(self, "agent_runtime", None) is not None
         session = getattr(self, "agent_session_metadata", {}).get(request.attempt_id)
         records = list(self._grounding_session_web_results(request, session or {})) if real or session is not None else list(self.web_tool_results.get(request.attempt_id, ()))
         return retrieved_session_urls(self.publisher, request, records,
@@ -3584,7 +3625,7 @@ class WorkflowHost:
             return {"mode": "nonparticipating", "observed_at": time.time(), "reason": "shared_pool_not_configured", "devices": [], "measurements": []}
         if tool in {"web_search", "web_fetch"}:
             return self._grounding_web_tool(self._agent_tool_request(attempt_id, grounding=True), tool, arguments,
-                defer=getattr(self, "claude_agent_host", None) is not None)
+                defer=getattr(self, "agent_runtime", None) is not None)
         request = self._agent_tool_request(attempt_id)
         if not isinstance(arguments, Mapping): raise AgentACIError("tool_arguments", "tool arguments must be an object")
         if tool == "submit_experiment":
@@ -4959,9 +5000,9 @@ class WorkflowHost:
             if state == ExperimentState.DRAFTED.value:
                 opens = [row for row in self.store.list_attempts(workflow_id=experiment["workflow_id"]) if row["state"] == "OPEN"]
                 if opens:
-                    if self.claude_agent_host is not None:
+                    if self.agent_runtime is not None:
                         for row in opens:
-                            if row["attempt_id"] in self.running_agents: self.claude_agent_host.cancel(self.running_agents[row["attempt_id"]])
+                            if row["attempt_id"] in self.running_agents: self.agent_runtime.cancel(self.running_agents[row["attempt_id"]])
                     if not json.loads(experiment["payload_json"]).get("agent_cancel_requested"):
                         with self.store.transaction() as tx:
                             transition = self._transition_record(tx, run_id, experiment["workflow_id"], "EXPERIMENT", Command.CANCEL, ExperimentState.DRAFTED, payload={"agent_cancel_requested": True})
@@ -4988,9 +5029,9 @@ class WorkflowHost:
             return
         report_command = AuxiliaryTask(kind=AuxiliaryRequestKind.FINAL_REPORT, run_id=run_id).command_id if self._batch_enabled(run_id) else None
         open_attempts = [row for row in self.store.list_attempts(run_id=run_id, state="OPEN") if row["command_id"] != report_command]
-        if self.claude_agent_host is not None:
+        if self.agent_runtime is not None:
             for row in open_attempts:
-                if row["attempt_id"] in self.running_agents: self.claude_agent_host.cancel(self.running_agents[row["attempt_id"]])
+                if row["attempt_id"] in self.running_agents: self.agent_runtime.cancel(self.running_agents[row["attempt_id"]])
         open_decisions = self.store.inspect("SELECT 1 FROM workflow_human_decisions WHERE run_id=? AND state='OPEN'", (run_id,))
         owned_live = any((row := self.store.get_attempt(attempt_id))["run_id"] == run_id and row["command_id"] != report_command for attempt_id in (*self.running, *self.running_agents))
         if open_attempts or open_decisions or owned_live: return
@@ -5073,7 +5114,9 @@ def serve(
     *,
     fault_point: str | None = None,
     fake_agent_mode: str = "VALID",
-    claude_agent_host: ClaudeAgentHost | None = None,
+    agent_runtime: AgentRuntime | None = None,
+    agent_model: str | None = None,
+    claude_agent_host: AgentRuntime | None = None,
     claude_model: str | None = None,
     agent_budget: AgentBudget | None = None,
     compute_resources: LocalComputeResources | None = None, provider_environment: Mapping[str, str] | None = None, exit_when_terminal: bool = False,
@@ -5086,6 +5129,7 @@ def serve(
     stop_request: ControlRequest | None = None, host_launch: Mapping[str, Any] | None = None,
 ) -> int:
     """Run one bounded UDS Host. The CLI must invoke this explicitly."""
+    agent_runtime, agent_model = _resolve_runtime(agent_runtime, agent_model, claude_agent_host, claude_model)
     state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(state_root, 0o700)
     lock_path = state_root / "controller.lock"
@@ -5101,12 +5145,12 @@ def serve(
             from .pool_run_recovery import read_target
             read_target(state_root, str(stop_request.payload["run_id"]), stop_request.expected_revision)
         private_settings_path = None
-        if claude_agent_host is not None:
-            private_settings_path = prepare_host_settings(state_root, claude_agent_host.settings_path)
-            claude_agent_host.settings_path = private_settings_path
+        if agent_runtime is not None:
+            private_settings_path = prepare_host_settings(state_root, agent_runtime.settings_path)
+            agent_runtime.settings_path = private_settings_path
         host = WorkflowHost(
             state_root, fault_point=fault_point, fake_agent_mode=FakeAgentMode(fake_agent_mode),
-            claude_agent_host=claude_agent_host, claude_model=claude_model, agent_budget=agent_budget,
+            agent_runtime=agent_runtime, agent_model=agent_model, agent_budget=agent_budget,
             compute_resources=compute_resources, provider_environment=provider_environment,
             literature_io=literature_io, grounding_web=grounding_web, institutional_access=institutional_access, private_settings_path=private_settings_path,
             gpu_pool_socket=gpu_pool_socket, gpu_pool_namespace=gpu_pool_namespace, gpu_pool_server_uid=gpu_pool_server_uid,
@@ -5165,13 +5209,13 @@ def serve(
         return 2 if host.operational_halt is not None else 0
     except Exception as exc:
         record_host_exception(state_root, exc, phase="serve",
-            secrets=tuple(value for key, value in (provider_environment or {}).items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"})); raise
+            secrets=tuple(value for key, value in (provider_environment or {}).items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"})); raise
     finally:
         try:
             try: services.close()
             except Exception as exc:
                 record_host_exception(state_root, exc, phase="services_close",
-                    secrets=tuple(value for key, value in (provider_environment or {}).items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"})); raise
+                    secrets=tuple(value for key, value in (provider_environment or {}).items() if key in {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"})); raise
         finally:
             try:
                 if control is not None: control.close()

@@ -329,3 +329,290 @@ def test_external_init_reports_selection_compatibility_without_operating_pool(de
     if not supported:
         assert result["gpu"]["pool"]["code"] == "incompatible_pool"
         assert "resource_selection/1" in result["gpu"]["pool"]["reason"]
+
+
+def test_mixed_runtime_inspect_and_launch_do_not_require_claude(prepared, monkeypatch):
+    repository, profile, args, _ = prepared
+    args.allow_gpu = False
+    args.auth_transport = "environment"
+    args.agent_config = str(repository / "routes.json")
+    prices = {"input": "2", "cached_input": "1", "output": "3"}
+    Path(args.agent_config).write_text(json.dumps({
+        "default_model": "gemini-local", "models": {
+            "gemini-local": {"adapter": "antigravity", "executable": sys.executable, "usd_per_million": prices},
+            args.verifier_model: {"adapter": "codex", "executable": sys.executable, "usd_per_million": prices},
+        }}))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-codex-secret")
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-gemini-secret")
+    result = bootstrap_inspect.inspect(args, repository)
+    assert result["status"] == "ready_for_review", result.get("blockers")
+    argv = result["launch_argv"]
+    assert "--agent-config" in argv and "--claude-executable" not in argv
+    resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
+    report = admit_profile(profile, run_id="run", allow_gpu=False, verifier_model=resolved.verifier_model)
+    review = {}
+    commands = bootstrap.launch_arguments(resolved, repository, report, review=review)
+    assert review["models"]["runtimes"] == {"gemini-local": "antigravity", args.verifier_model: "codex"}
+    host = commands["host_start"]
+    assert host[host.index("--agent-adapter") + 1] == "antigravity"
+    assert host[host.index("--agent-config") + 1] == args.agent_config
+    import runpy
+    from hypoloom.cli import build_parser as cli_parser
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    launcher = runpy.run_path(str(ROOT / ".claude/skills/autoresearch/scripts/manage_host.py"))
+    validated = launcher["_validate_host_argv"](host[host.index("--") + 1:], Path(resolved.state_root), "environment")
+    parsed = cli_parser().parse_args(validated[3:])
+    assert parsed.agent_adapter == "antigravity" and parsed.agent_config == args.agent_config
+    with pytest.raises(launcher["ManagedHostError"]):
+        launcher["_validate_host_argv"](validated, Path(resolved.state_root), "settings")
+    assert "offline-codex-secret" not in repr((result, commands)) and "offline-gemini-secret" not in repr((result, commands))
+    assert not (repository / "state").exists()
+
+
+@pytest.mark.parametrize("subscription", [False, True])
+def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentials(prepared, monkeypatch, subscription):
+    from unittest.mock import Mock
+    from hypoloom.literature import FixedLiteratureIO
+    from hypoloom.agent_runtime import RoutedRuntime, VERSIONS
+    from hypoloom.claude_agent_host import SandboxUnavailable
+    from hypoloom.control_protocol import ControlRequest
+    from hypoloom.workflow_host import WorkflowHost, OperationalHalt
+
+    repo, profile, args, _ = prepared
+    config = repo / "routes.json"
+    roster_path = profile / "experts.yaml"
+    roster = yaml.safe_load(roster_path.read_text())
+    roster["grounding"] = {"model": "gemini-local", "effort": "high"}
+    roster_path.write_text(yaml.safe_dump(roster))
+    prices = {"input": "2", "cached_input": "1", "output": "3"}
+    config.write_text(json.dumps({"default_model": args.verifier_model, "models": {
+        "gemini-local": {"adapter": "antigravity", "executable": sys.executable, "usd_per_million": prices},
+        args.verifier_model: {"adapter": "codex", "executable": sys.executable, "usd_per_million": prices},
+    }}))
+    if subscription:
+        login = repo.parent / "signed-in-client"
+        login.write_text("fictional")
+        login.chmod(0o600)
+        spec = json.loads(config.read_text())
+        spec["providers"] = {"antigravity": {"login_file": str(login)}}
+        config.write_text(json.dumps(spec))
+    options = dict(provider="codex", stage_provider=["grounding=antigravity"],
+        provider_auth=["antigravity=subscription"]) if subscription else {}
+    runtime = RoutedRuntime(config, **options)
+    report = admit_profile(profile, run_id="run", allow_gpu=False, verifier_model=args.verifier_model,
+                           routing=runtime.plan if subscription else None)
+    assert report.admitted
+    seen = []
+    def intercept(request, **kwargs):
+        seen.append((request, kwargs["provider_environment"]))
+        raise SandboxUnavailable("test stopped before process launch")
+    for instance in runtime.instances.values():
+        monkeypatch.setattr(instance, "start", intercept)
+    host = WorkflowHost(repo / "state", agent_runtime=runtime, agent_model=runtime.default_model,
+        provider_environment={"OPENAI_API_KEY": "codex-fixture", "GEMINI_API_KEY": "agy-fixture"},
+        literature_io=FixedLiteratureIO(Mock(configuration={"adapter": "openalex"}, preflight=lambda: {})))
+    try:
+        host.initialize()
+        reply = host.handle(ControlRequest(1, "create", 0, "CREATE_RUN", report.to_dict()["create_run_payload"]))
+        assert reply.status == "accepted", reply.error
+        with pytest.raises(OperationalHalt, match="test stopped before process launch"):
+            for _ in range(8):
+                host.tick()
+        assert seen
+        request, scoped = seen[0]
+        assert request.required_model_identity == "gemini-local"
+        if subscription:
+            assert request.required_adapter_version == "antigravity-subscription-bwrap/1"
+            assert scoped == {}
+        else:
+            assert request.required_adapter_version == VERSIONS["antigravity"]
+            assert scoped == {"GEMINI_API_KEY": "agy-fixture"}
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("use_exceptions", [False, True])
+def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, monkeypatch, use_exceptions):
+    from hypoloom import agent_routing, cli
+
+    repository, profile, args, _ = prepared
+    before = {path.name: path.read_bytes() for path in profile.iterdir()}
+    login = repository.parent / "login"
+    login.write_text("fictional-login")
+    login.chmod(0o600)
+    args.allow_gpu = False
+    args.provider = "codex"
+    args.auth_transport = args.verifier_model = None
+    args.auth_mode = "subscription"
+    path = repository / ".local/agent-runtimes/topic.json"
+    path.parent.mkdir(parents=True)
+    data = {
+        "default_model": "custom",
+        "default_provider": "mixed",
+        "providers": {"codex": {"login_file": str(login)}},
+        "stage_providers": {"inner_loop.run": "claude"},
+        "models": {
+            "custom": {"adapter": "claude", "executable": "/absent/claude"},
+            "gpt-test": {"adapter": "codex", "executable": sys.executable},
+            "gemini-test": {"adapter": "antigravity", "executable": sys.executable,
+                "usd_per_million": {"input": "1", "cached_input": "1", "output": "1"}},
+        },
+    }
+    path.write_text(json.dumps(data))
+    if use_exceptions:
+        args.stage_provider = ["verifier=antigravity", "inner_loop.code=antigravity",
+                               "final_report=antigravity", "literature_review.main=antigravity"]
+        args.provider_auth = ["antigravity=api"]
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-fixture")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = bootstrap_inspect.inspect(args, repository)
+    assert result["status"] == "ready_for_review", result.get("blockers")
+    argv = result["launch_argv"]
+    resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
+    assert resolved.agent_config == str(path)
+    billing = result["effective_configuration"]["models"]["subscription"]
+    assert billing["api_fallback"] is False and "overages" in billing["excluded_from_usd_budget"]
+    assert agent_routing.options(resolved) == agent_routing.options(args)
+    report = admit_profile(profile, run_id="run", allow_gpu=False, routing=agent_routing.from_args(resolved))
+    assert report.admitted, report.to_dict().get("blockers")
+    review = {}
+    commands = bootstrap.launch_arguments(resolved, repository, report, review=review)
+    rows = review["models"]["routes"]
+    overrides = {"verifier", "experiment_design_implement", "final_report", "literature_review.main"}
+    assert overrides <= {row["route"] for row in rows}
+    for row in rows:
+        expected = ("antigravity", "api") if use_exceptions and row["route"] in overrides else ("codex", "subscription")
+        assert (row["adapter"], row["auth"]) == expected
+    for key, action in (("profile_check", "profile-check"), ("host_start", "serve"), ("start", "start")):
+        command = commands[key]
+        parsed = cli.build_parser().parse_args(command[command.index(action):])
+        assert agent_routing.options(parsed) == agent_routing.options(args)
+    assert before == {path.name: path.read_bytes() for path in profile.iterdir()}
+    assert not (repository / "state").exists()
+    assert "gemini-fixture" not in repr((commands, result))
+    assert "fictional-login" not in repr((commands, result))
+
+
+def test_profile_alone_routes_inspect_and_detached_host_and_rechecks_on_start(prepared, monkeypatch, capsys):
+    from hypoloom import agent_routing, cli
+    from hypoloom.agent_runtime import RoutedRuntime
+
+    repo, profile, args, _ = prepared
+    args.allow_gpu = False
+    args.auth_transport = args.verifier_model = None
+    method = profile / "methodology.yaml"
+    doc = yaml.safe_load(method.read_text())
+    doc["agent_runtime"] = {
+        "provider": "codex",
+        "auth_mode": "subscription",
+        "providers": {"codex": {"model": "gpt-topic"}},
+        "stage_providers": {"verifier": "claude", "literature_review": "claude"},
+    }
+    method.write_text(yaml.safe_dump(doc))
+    before = method.read_bytes()
+    login = repo.parent / "login"
+    login.write_text("fixture-login-secret")
+    login.chmod(0o600)
+    registry = repo / ".local/agent-runtimes/topic.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps({
+        "default_model": "claude-local",
+        "default_provider": "claude",
+        "providers": {"codex": {"login_file": str(login), "auth": "api", "api_model": "gpt-local"}},
+        "models": {"claude-local": {"adapter": "claude", "executable": "/uninstalled/claude"},
+                   "gpt-local": {"adapter": "codex", "executable": "/uninstalled/codex"},
+                   "gpt-topic": {"adapter": "codex", "executable": sys.executable}},
+    }))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    report = admit_profile(profile, run_id="run", allow_gpu=False)
+    assert report.admitted, report.blockers
+    product = report.create_run_payload["research_contract"]["methodology"]["controls"]["product"]
+    assert product["experts"]["verifier"]["model"] == "gpt-topic"
+    assert "agent_runtime" not in product["methodology"]
+    result = bootstrap_inspect.inspect(args, repo)
+    assert result["status"] == "ready_for_review", result["blockers"]
+    selection = result["effective_configuration"]["models"]["selection"]
+    assert selection == {"provider":"codex","auth":{"codex":"subscription"},
+                         "stage_providers":{}, "provider_models":{"codex":"gpt-topic"}}
+    argv = result["launch_argv"]
+    resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
+    agent_routing.prepare(resolved,repo,profile)
+    assert resolved.agent_config == str(registry)
+    commands = bootstrap.launch_arguments(resolved, repo, report, review={})
+    cmd = commands["host_start"]
+    parsed = cli.build_parser().parse_args(cmd[cmd.index("serve"):])
+    host = RoutedRuntime(parsed.agent_config,adapter=parsed.agent_adapter,**agent_routing.options(parsed))
+    try:
+        assert host.selection == selection
+        assert host.environment({"OPENAI_API_KEY":"fictional-api-key"}) == {}
+        host.plan.validate_projected(product["experts"])
+    finally:
+        host.close_diagnostics()
+    assert "fixture-login-secret" not in repr((result,commands))
+    assert str(login) not in repr((result,commands))
+    monkeypatch.setattr(cli, "_literature_preflight", lambda args: {"qualified": True})
+    check = commands["profile_check"]
+    assert cli.main(check[check.index("profile-check"):]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["create_run_payload"] == report.to_dict()["create_run_payload"]
+    assert method.read_bytes() == before
+    doc["agent_runtime"]["auth_mode"] = "api"
+    method.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError, match="changed since review"):
+        agent_routing.prepare(resolved, repo, profile)
+    # Even an auth-only edit, which leaves the role models unchanged, must stop creation.
+    start = commands["start"]
+    monkeypatch.setattr(cli, "_submit", lambda *a, **kw: pytest.fail("unexpected CREATE_RUN"))
+    with pytest.raises(SystemExit) as rejected:
+        cli.main(start[start.index("start"):])
+    assert rejected.value.code == 2 and "changed since review" in capsys.readouterr().err
+    assert not (repo / "state").exists()
+
+
+def test_bad_profile_runtime_is_a_redacted_admission_error(prepared):
+    _, profile, _, _ = prepared
+    texts = {p.name:p.read_text() for p in profile.iterdir()}
+    texts["methodology.yaml"] += "\nagent_runtime:\n  providers:\n    codex:\n      api_key: fictional-private-value\n"
+    report = admit_profile(profile,run_id="invalid",source_texts=texts)
+    assert not report.admitted
+    assert any(b.location == "methodology.yaml.agent_runtime" for b in report.blockers)
+    assert "fictional-private-value" not in repr(report.to_dict())
+
+
+def test_verifier_model_lives_in_methodology_from_inspection_to_host(prepared, monkeypatch):
+    from hypoloom import agent_routing, cli
+
+    repo, profile, args, _ = prepared
+    args.allow_gpu = False
+    args.auth_transport = args.verifier_model = None
+    method = profile / "methodology.yaml"
+    source = yaml.safe_load(method.read_text())
+    source["agent_runtime"] = {"provider": "mixed", "providers": {"codex": {"model": "gpt-main"}},
+        "stage_providers": {"verifier": {"provider": "codex", "api_model": "gpt-review"}}}
+    method.write_text(yaml.safe_dump(source))
+    assert "verifier" not in yaml.safe_load((profile / "experts.yaml").read_text())
+    config = repo / ".local/agent-runtimes.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(json.dumps({"default_model": "gpt-main", "models": {
+        name: {"adapter": "codex", "executable": sys.executable,
+               "usd_per_million": {"input": "1", "cached_input": "1", "output": "1"}}
+        for name in ("gpt-main", "gpt-review")}}))
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-fixture")
+    result = bootstrap_inspect.inspect(args, repo)
+    assert result["status"] == "ready_for_review", result.get("blockers")
+    models = result["effective_configuration"]["models"]
+    assert models["selection"]["stage_models"] == {"verifier":"gpt-review"}
+    assert next(r for r in models["overrides"] if r["route"]=="verifier")["model"] == "gpt-review"
+    argv = result["launch_argv"]
+    resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
+    report = admit_profile(profile, run_id="run")
+    assert report.admitted, report.blockers
+    commands = bootstrap.launch_arguments(resolved,repo,report,review={})
+    command = commands["host_start"]
+    host = cli.build_parser().parse_args(command[command.index("serve"):])
+    assert agent_routing.from_args(host).stage_models == {"verifier":"gpt-review"}
+    direct = admit_profile(profile,run_id="run",verifier_model="gpt-main")
+    roster = direct.create_run_payload["research_contract"]["methodology"]["controls"]["product"]["experts"]
+    assert roster["verifier"]["model"] == "gpt-main"
+    assert not (repo / "state").exists()

@@ -52,6 +52,9 @@ def context_policy(request) -> dict[str, Any] | None:
         policy.update(capacity_measurement_version=28 if request.schema_version >= 28 else 25,
                       max_inline_input_bytes=min(inline, effective // 4))
     policy.update(extra)
+    if getattr(request, "required_adapter_version", None) in {"codex-bwrap/1", "antigravity-bwrap/1"}:
+        # Both wire parsers already subtract cached tokens from raw input.
+        policy["input_usage_semantics"] = "separate_cache"
     return policy
 
 
@@ -237,8 +240,8 @@ def input_usage(usage: Mapping[str, Any], semantics: str = "separate_cache") -> 
 
 def latest_context(exchanges, policy=None) -> dict[str, Any]:
     """Latest generation exchange, never accumulated invocation accounting."""
-    from .provider_observation import empty_generation_response
-    last = next((item for item in reversed(exchanges) if item.get("request_path") == "/v1/messages"), None)
+    from .provider_observation import empty_generation_response, is_generation
+    last = next((item for item in reversed(exchanges) if is_generation(item)), None)
     if last is None:
         return dict(policy or {})
     policy = {**(last.get("context_capacity") or {}), **(policy or {})}
@@ -254,7 +257,7 @@ def latest_context(exchanges, policy=None) -> dict[str, Any]:
                 or tokens == 0 and not complete):
             tokens = None
         observed = next((item for item in reversed(exchanges)
-            if item.get("request_path") == "/v1/messages" and item.get("upstream_status") == 200
+            if is_generation(item) and item.get("upstream_status") == 200
             and item.get("message_complete") is True and item.get("response_body_complete") is True
             and item.get("usage_valid") is not False
             and not empty_generation_response(item)

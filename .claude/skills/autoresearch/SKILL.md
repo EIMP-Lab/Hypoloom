@@ -1,6 +1,6 @@
 ---
 name: autoresearch
-description: Bootstrap local Hypoloom paths or operate the independent Workflow Host. Routes /autoresearch to CC-only init, read-only component-profile admission, exact run creation, status, monitor, explicitly authorized notifications, retained module debugging, oracle, cancellation, backup, or offline restore. Never falls back to the retained legacy runtime.
+description: Bootstrap local Hypoloom paths or operate the independent Workflow Host. Routes /autoresearch to provider selection and init, read-only component-profile admission, exact run creation, status, monitor, explicitly authorized notifications, retained module debugging, oracle, cancellation, backup, or offline restore. Never falls back to the retained legacy runtime.
 argument-hint: "[init|monitor|status|oracle|cancel] [run-id]"
 ---
 
@@ -9,7 +9,11 @@ argument-hint: "[init|monitor|status|oracle|cancel] [run-id]"
 Use this skill only for the independent `hypoloom` runtime. The user
 invokes `/autoresearch <subcommand> [args]`. If the subcommand or an exact
 target is missing, show the supported operations and stop, except that `monitor`
-uses the read-only chooser below; do not infer a run from a legacy active pointer. `init` is Claude Code bootstrap orchestration; all other subcommands route to the existing Hypoloom CLI.
+uses the read-only chooser below; do not infer a run from a legacy active pointer. `init` orchestrates the selected runtimes. Other subcommands use the Hypoloom CLI.
+
+## Routed runtimes
+
+When the user selects Codex, Google Antigravity, subscription login, per-stage providers or a model registry for research nodes, follow the [shared bootstrap procedure](../../../.agents/skills/autoresearch/SKILL.md) for init. Pass the registry and selected provider and authentication flags through inspection and launch. Existing controls and the explicit launch decision still apply.
 
 ## Runtime boundary
 

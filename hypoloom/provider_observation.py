@@ -23,11 +23,17 @@ PROVIDER_DEFERRED = PROVIDER_UNAVAILABLE | {"local_request_queue"}
 PROVIDER_RETRY_DELAYS = (60, 120, 240, 480, 900)
 
 
+def is_generation(exchange):
+    """Include both native Messages and admitted Responses/Gemini requests."""
+    return (exchange.get("request_path") == "/v1/messages"
+            or exchange.get("generation_protocol") in ("codex", "antigravity"))
+
+
 def model_runtime_observation(request, exchanges):
     """Requested, wire and observed values; absence never means thinking is off."""
     from .profile_v4 import request_node_runtime
     runtime = request_node_runtime(request.input_artifacts)
-    generations = [e for e in exchanges or () if e.get("request_path") == "/v1/messages"]
+    generations = [e for e in exchanges or () if is_generation(e)]
     samples = [{"exchange": e.get("exchange"), "sent": e.get("request_parameters"),
         "served_models": e.get("served_models", []), "stop_reason": e.get("stop_reason"),
         "seconds": max(0, e["ended_at"] - e["started_at"]) if type(e.get("ended_at")) in {int, float} and type(e.get("started_at")) in {int, float} else None}
@@ -316,7 +322,7 @@ def summarize_exchanges(exchanges):
     from .context_management import input_usage
     result = dict.fromkeys((*_TOKEN_FIELDS, "total_tokens", "completed_requests", "unmeasured_requests"), 0)
     for exchange in exchanges:
-        if exchange.get("request_path") != "/v1/messages":
+        if not is_generation(exchange):
             continue
         if empty_generation_response(exchange):
             continue
@@ -353,7 +359,7 @@ def observed_input_floor(exchanges):
     if summary["unmeasured_requests"] or not summary["completed_requests"]:
         return None
     models = {model for exchange in exchanges
-        if exchange.get("request_path") == "/v1/messages"
+        if is_generation(exchange)
         for model in exchange.get("served_models", ())}
     if len(models) != 1:
         return None
@@ -481,7 +487,7 @@ def terminal_gateway_timeout(exchanges, cli_error):
     """A closing relay can also synthesize 504 during cancellation. Require the CLI's error result."""
     if not isinstance(cli_error, str) or not cli_error.casefold().startswith("request timed out"):
         return False
-    last = next((row for row in reversed(exchanges or ()) if row.get("request_path") == "/v1/messages"), {})
+    last = next((row for row in reversed(exchanges or ()) if is_generation(row)), {})
     return (last.get("upstream_status") == 504 or last.get("relay_status") == 504
             and last.get("response_body_complete") is False)
 
@@ -506,7 +512,7 @@ def provider_failure(exchanges, *, fresh_session: bool | None = None):
         return {"code": code, "http_status": None, "source": "local_admission"}
     if code in {"input_too_long", "token_budget_exceeded", "context_capacity"}:
         action = None
-        generations = [item for item in exchanges if item.get("request_path") == "/v1/messages"]
+        generations = [item for item in exchanges if is_generation(item)]
         if code == "context_capacity" and generations:
             first = generations[0]
             capacity = first.get("context_capacity") or {}
@@ -577,7 +583,7 @@ def read_exchanges(directory, *, latest_generation_only=False, latest_context_on
             data = json.loads(path.read_bytes())
             if not isinstance(data, dict):
                 continue
-            if newest_first and data.get("request_path") != "/v1/messages": continue
+            if newest_first and not is_generation(data): continue
             if "served_models" not in data:
                 source = child / "response.body"
                 if not source.is_symlink() and source.is_file():
