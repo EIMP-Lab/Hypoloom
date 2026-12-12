@@ -17,7 +17,8 @@ from test_agent_runtimes import ANSWER, MODELS, prepare, route
 from hypoloom.agent_routing import LOGIN_FILES, RoutingPlan
 from hypoloom.agent_runtime import RoutedRuntime
 from hypoloom.domain import AgentCommand
-from hypoloom.subscription_cli import observe
+from hypoloom.subscription_cli import SubscriptionUsageError, observe
+from hypoloom.subscription_runtime import normalize_subscription, subscription_failure
 
 
 def registry(tmp_path):
@@ -115,6 +116,211 @@ def test_subscription_rejects_incomplete_usage(adapter):
         observe([json.dumps({"type": "turn.completed", "usage": {}})], {"adapter": adapter}, {})
 
 
+def agy_event(usage):
+    return json.dumps(
+        {
+            "event": "result",
+            "result": {
+                "status": "SUCCESS",
+                "response": ANSWER,
+                "num_turns": 1,
+                "usage": usage,
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "cached,thinking,total,prompt,out",
+    [
+        (4, 3, 20, 15, 5),  # cache and thinking are included
+        (120, 3, 20, 15, 5),  # cache counter exceeds input
+        (120, 3, 140, 135, 5),  # separately counted cache
+        (4, 3, 23, 15, 8),  # separately counted thinking
+        (120, 3, 143, 135, 8),
+        (4, 0, 21, 15, 6),  # additional non-input token, no breakdown
+        (4, 4, 24, 15, 9),  # ambiguous extra counts stay in non-input
+        (120, 3, None, 15, 5),  # CLI omitted the redundant total
+    ],
+)
+def test_antigravity_terminal_counts_are_recorded_once(cached, thinking, total, prompt, out):
+    counts = {
+        "input_tokens": 15,
+        "output_tokens": 5,
+        "cache_read_tokens": cached,
+        "thinking_tokens": thinking,
+    }
+    if total is not None:
+        counts["total_tokens"] = total
+    events = [
+        json.dumps({"event": "step_update", "usage": counts}),
+        agy_event({**counts, "total_cost_usd": 123, "private": "never-save"}),
+    ]
+    options = {"adapter": "antigravity", "max_turns": 2}
+    meter = {}
+    for turns in (1, 2):
+        assert observe(events, options, meter) == ANSWER
+        assert meter["turns"] == turns
+        assert meter["input"] + meter["cached"] == prompt * turns
+        assert meter["output"] == out * turns
+        diagnostics = {}
+        route = SimpleNamespace(adapter="antigravity", model="gemini-test")
+        envelope = json.loads(
+            normalize_subscription(
+                json.dumps(
+                    {
+                        "adapter": route.adapter,
+                        "model": route.model,
+                        "final": ANSWER,
+                        "meter": meter,
+                    }
+                ),
+                route,
+                diagnostics=diagnostics,
+            )
+        )
+        assert sum(envelope["usage"].values()) == (total or 20) * turns
+        assert "total_cost_usd" not in envelope
+        assert diagnostics["native_token_counts"] == {k: v * turns for k, v in counts.items()}
+        assert "never-save" not in repr(meter)
+    before = json.dumps(meter)
+    with pytest.raises(ValueError, match="turn budget"):
+        observe(events, options, meter)
+    assert json.dumps(meter) == before
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"input_tokens": True, "output_tokens": 1},
+        {"input_tokens": -1, "output_tokens": 3},
+        {"input_tokens": 0, "output_tokens": 0},
+        {"input_tokens": 3, "output_tokens": 2, "total_tokens": 1},
+        {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5.0},
+        {"input_tokens": 3, "output_tokens": 2, "thinking_tokens": False},
+        {"input_tokens": 3, "output_tokens": 2, "cache_read_tokens": -4},
+    ],
+)
+def test_unusable_counts_retain_only_safe_numbers_and_do_not_retry(bad):
+    from hypoloom.agent_context import (
+        RETRYABLE_AGENT_FAILURES,
+        agent_failure_stage,
+        agent_retry_class,
+    )
+
+    meter = {}
+    with pytest.raises(SubscriptionUsageError) as exc:
+        observe(
+            [agy_event({**bad, "account": "private", "user_id": 9876})],
+            {"adapter": "antigravity", "max_turns": 1},
+            meter,
+        )
+    assert not meter
+    assert exc.value.counts == {key: val for key, val in bad.items() if type(val) is int}
+    diag = subscription_failure(
+        json.dumps({"subscription_failure": "usage", "counts": {**exc.value.counts, "account": "private"}}),
+        SimpleNamespace(adapter="antigravity"),
+    )
+    assert "private" not in repr(diag)
+    assert "token counts" in diag["provider_diagnostic"]
+    code = "invalid_subscription_usage"
+    assert agent_failure_stage(code, {}) == "provider_accounting"
+    assert code not in RETRYABLE_AGENT_FAILURES
+    assert agent_retry_class(code, {}, retryable=True) is None
+
+
+def test_codex_cached_input_still_requires_a_subset():
+    with pytest.raises(SubscriptionUsageError):
+        observe(
+            [
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ANSWER}}),
+                json.dumps(
+                    {
+                        "type": "turn.completed",
+                        "usage": {"input_tokens": 3, "cached_input_tokens": 50, "output_tokens": 2},
+                    }
+                ),
+            ],
+            {"adapter": "codex", "max_turns": 1},
+            {},
+        )
+
+
+def test_subscription_tokens_settle_independently_of_api_costs():
+    from decimal import Decimal
+
+    from hypoloom.agent_aci import AgentBudget
+    from hypoloom.agent_budget import (
+        charged_cost,
+        fold_agent_attempts,
+        remaining_agent_budget,
+        usage_projection,
+    )
+    from hypoloom.final_report import run_outcome_context
+
+    base = AgentBudget(max_tokens=100, max_turns=3, max_output_bytes=8192, wall_seconds=30, max_cost="1")
+    document = {
+        "budget": {"agent_invocation": base.to_dict(), "total_budget_usd": 1, "run_tokens": 250},
+        "roles": [{"id": "expert"}],
+    }
+
+    def attempt(key, *, api=False, state="CLOSED", **data):
+        version = "codex-bwrap/1" if api else "antigravity-subscription-bwrap/1"
+        request = {"required_adapter_version": version, "role": "expert", "budget": base.to_dict()}
+        return {
+            "kind": "AGENT",
+            "attempt_id": key,
+            "command_id": key,
+            "state": state,
+            "terminal_reason": "SUCCEEDED" if "response" in data else "FAILED",
+            "observation_json": json.dumps({"request": request, **data}),
+        }
+
+    usage = {"turn_count": 1, "token_usage": {"input_tokens": 15, "output_tokens": 5, "total_tokens": 20}}
+    rows = [
+        attempt("first", response=usage),
+        attempt("rejected", diagnostics={"provider_accounting": usage}),
+        attempt("pending", state="OPEN"),
+        attempt("lost"),
+    ]
+    charges = fold_agent_attempts(rows)
+    assert [c.source for c in charges] == ["response", "provider", "declared", "declared"]
+    assert all(c.tokens_only and c.cost is None for c in charges)
+    budget = remaining_agent_budget(document, "expert", charges, base, tokens_only=True)
+    assert budget.max_tokens == 10 and budget.max_cost is None
+    status = usage_projection(rows, future_attempts=0, future_budget=None, document=document)
+    assert status["observed_lower_bound"]["tokens"] == 40
+    assert "cost" not in status["observed_lower_bound"]
+    assert "cost" not in status["profile_cumulative"]
+    assert "cost" not in status["unobserved_declared_limits"]
+    active = usage_projection(
+        rows, future_attempts=2, future_budget=base.to_dict(), document=document, subscription_only=True
+    )
+    assert "cost" not in active["declared_limits"]
+    assert "currency" not in active["remaining_declared_limits"]
+    assert status["unobserved_declared_limits"]["tokens"] == 200
+    assert status["profile_cumulative"]["tokens"]["remaining"] == 10
+    report = run_outcome_context([], rows, [])["agent_accounting"]
+    assert report["reported_tokens"] == 40 and report["reserved_tokens"] == 200
+    assert not any("usd" in key for key in report)
+    priced = attempt("api", api=True, response={**usage, "cost": "0.25", "cost_currency": "USD"})
+    mixed = [*rows[:2], rows[-1], priced]
+    charges = fold_agent_attempts(mixed)
+    assert charged_cost(charges) == Decimal("0.25")
+    budget = remaining_agent_budget(document, "expert", charges, base)
+    assert budget.max_tokens == 90 and budget.max_cost == "0.75"
+    report = run_outcome_context([], mixed, [])["agent_accounting"]
+    assert report["reported_tokens"] == 60 and report["reported_cost_usd"] == "0.25"
+    assert report["reserved_cost_usd"] == "0"
+    assert remaining_agent_budget(document, "expert", charges, base, tokens_only=True).max_cost is None
+    saturated = fold_agent_attempts([attempt("reserving", api=True, state="OPEN")])
+    assert remaining_agent_budget(document, "expert", saturated, base) is None
+    assert remaining_agent_budget(document, "expert", saturated, base, tokens_only=True).max_tokens == 100
+    (unpriced,) = fold_agent_attempts([attempt("invalid", api=True, response=usage)])
+    assert unpriced.source == "declared" and unpriced.cost == Decimal(1)
+
+
 _CLI = r"""#!/usr/bin/python3
 import sys, os, subprocess, json
 from pathlib import Path
@@ -137,23 +343,43 @@ if kind=="codex":
     print(json.dumps({"type":"turn.completed","usage":{"input_tokens":15,"cached_input_tokens":4,"output_tokens":5}}))
 elif kind=="agy":
     print(json.dumps({"event":"result","result":{"status":"SUCCESS","response":ANSWER,"num_turns":1,
-        "usage":{"input_tokens":15,"cache_read_tokens":4,"output_tokens":5,"total_tokens":20}}}))
+        "usage":{"input_tokens":15,"cache_read_tokens":98,"thinking_tokens":3,"output_tokens":5,"total_tokens":20}}}))
 else:
     print(json.dumps({"type":"result","subtype":"success","result":ANSWER,"num_turns":1,
         "usage":{"input_tokens":11,"cache_read_input_tokens":4,"output_tokens":5}}))
 """
 
 
-@pytest.mark.parametrize("adapter", ["codex", "claude", "antigravity"])
-def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter):
+@pytest.mark.parametrize(
+    "adapter,failure",
+    [
+        ("codex", None),
+        ("claude", None),
+        ("antigravity", None),
+        ("antigravity", "usage"),
+        ("antigravity", "sign_in"),
+        ("antigravity", "client_exit"),
+        ("antigravity", "token_limit"),
+    ],
+)
+def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, failure):
     dummy, req, workspace = prepare(tmp_path, "codex", "/usr/bin/true", AgentCommand.LEADER)
     dummy.close_diagnostics()
     login = tmp_path / "login"
     login.write_text("fictional-login-content")
     login.chmod(0o600)
     cli = tmp_path / "fixture-cli"
+    script = _CLI
+    if failure == "usage":
+        script = script.replace('"total_tokens":20', '"total_tokens":1,"private":"do-not-forward"')
+    elif failure == "token_limit":
+        script = script.replace('"total_tokens":20', '"total_tokens":80001')
+    elif failure == "sign_in":
+        script = script.replace("sys.exit(0)", "sys.exit('do-not-forward')")
+    elif failure == "client_exit":
+        script = script.replace('assert "LEADER"', "sys.exit('do-not-forward')\nassert 'LEADER'")
     cli.write_text(
-        _CLI.replace("LOGIN", repr("/home/agent/" + LOGIN_FILES[adapter])).replace(
+        script.replace("LOGIN", repr("/home/agent/" + LOGIN_FILES[adapter])).replace(
             "ANSWER", repr(ANSWER.replace("PAPER_READ", "LEADER"))
         )
     )
@@ -190,6 +416,20 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter):
         while (observed := runtime.poll(handle)) is None:
             runtime.service_tools()
             time.sleep(0.02)
+        if failure:
+            assert not observed.response and "do-not-forward" not in repr(observed.diagnostics)
+            if failure == "usage":
+                assert observed.failure_code == "invalid_subscription_usage"
+                assert observed.diagnostics["subscription_usage_error"]["total_tokens"] == 1
+                assert "provider_accounting" not in observed.diagnostics
+            elif failure == "token_limit":
+                assert observed.failure_code == "token_budget_exceeded"
+                assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 80001
+            else:
+                assert observed.failure_code == "nonzero_exit"
+                message = "sign-in" if failure == "sign_in" else "exited with code 1"
+                assert message in observed.diagnostics["provider_diagnostic"]
+            return
         if not observed.response:
             for p in tmp_path.rglob("stderr.log"):
                 print(p.read_text()[-1300:])
@@ -199,6 +439,19 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter):
         assert observed.response.cost == "0"
         assert observed.diagnostics["usage_source"] == "native_cli"
         assert observed.diagnostics["auth_mode"] == "subscription"
+        assert observed.diagnostics["cost_source"] == "tokens_only"
+        assert set(observed.diagnostics["provider_accounting"]) == {"token_usage", "turn_count"}
+        from hypoloom.provider_observation import measured_usage
+
+        counts = measured_usage({"diagnostics": observed.diagnostics})
+        assert counts == {
+            "native_attempts": 1,
+            "native_input_tokens": 15,
+            "native_output_tokens": 5,
+            "total_tokens": 20,
+        }
+        if adapter == "antigravity":
+            assert observed.diagnostics["native_token_counts"]["cache_read_tokens"] == 98
         assert workspace.finish_node()["transcript_complete"]
         assert "fictional-login-content" not in repr(handle.launch_argv)
         assert all(b"fictional-login-content" not in f.read_bytes() for f in tmp_path.rglob("*.log"))

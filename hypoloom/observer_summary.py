@@ -14,7 +14,6 @@ import stat
 from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import datetime, timezone
-from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -186,7 +185,7 @@ def _skill_counts(catalog, role=None):
 
 
 def _logical_stages(agents, observed_at, state_root, run_id, final_failure_ids=(), scopes=None):
-    from .agent_budget import fold_agent_attempts
+    from .agent_budget import cost_summary, fold_agent_attempts
     from .provider_observation import read_exchanges, summarize_exchanges
 
     grouped = defaultdict(list)
@@ -206,7 +205,6 @@ def _logical_stages(agents, observed_at, state_root, run_id, final_failure_ids=(
             _observations={record['attempt_id']: value for record, value, _ in records})
         failed = {record["attempt_id"] for record, _, _ in records
             if record.get("state") == "CLOSED" and record.get("terminal_reason") in {"FAILED", "LOST", "TIMED_OUT"}}
-        reported = [charge for charge in charges if charge.source != "declared" and charge.cost is not None]
         reserved = [charge for charge in charges if charge.source == "declared"]
         unknown_ids = {charge.attempt_id for charge in reserved}
         observed_unsettled = 0
@@ -224,9 +222,7 @@ def _logical_stages(agents, observed_at, state_root, run_id, final_failure_ids=(
             tokens = observed.get("total_tokens")
             if type(tokens) is int and tokens >= 0:
                 observed_unsettled += tokens
-        accounting = {"reported_cost_usd": str(sum((item.cost for item in reported), Decimal("0"))),
-            "failed_reported_cost_usd": str(sum((item.cost for item in reported if item.attempt_id in failed), Decimal("0"))),
-            "reserved_cost_usd": str(sum((item.cost for item in reserved if item.cost is not None), Decimal("0"))),
+        accounting = {**cost_summary(charges, failed),
             "unknown_closed_attempts": sum(item.state == "CLOSED" for item in reserved),
             "open_attempts": sum(item.state == "OPEN" for item in charges),
             "reported_tokens": sum(item.tokens for item in charges if item.source != "declared" and item.tokens is not None),
@@ -784,7 +780,8 @@ def build_run_summary(state_root: str | Path, run_id: str, *, facts, transitions
         totals["skills"]["coverage"] = "partial" if totals["skills"]["count"] is not None else "unavailable"
     if any(row.get("state") == "OPEN" for row in attempts):
         notices.append("OPEN is durable Attempt state, not a process heartbeat; live subphases may be unknown.")
-    notices.append("Reported USD values are CLI estimates, not verified vendor billing or monetary lower bounds; reservations and unknown closed accounting are not actual spend.")
+    if any("reported_cost_usd" in stage["accounting"] for stage in stages):
+        notices.append("USD estimates cover priced API calls only. Check provider billing for actual charges.")
     unsettled = sum(stage["accounting"]["observed_unsettled_tokens"] for stage in stages)
     if unsettled:
         notices.append(f"An additional {unsettled:,} tokens were observed in unsettled calls; they are not included in reported usage or confirmed USD cost.")

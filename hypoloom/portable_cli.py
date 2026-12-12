@@ -310,6 +310,13 @@ def tool_instructions(options):
     )
 
 
+def _subscription_failure(code, **details):
+    # The Host consumes this small envelope on nonzero exit. Never forward
+    # native stderr, account details, the response, or arbitrary event fields.
+    print(json.dumps({"subscription_failure": code, **details}))
+    raise SystemExit(1)
+
+
 def run(options):
     from contextlib import ExitStack
 
@@ -322,7 +329,7 @@ def run(options):
         url = None
         if native:
             from network_proxy import NetworkBridge
-            from subscription_cli import check_account, observe
+            from subscription_cli import SubscriptionUsageError, check_account, observe
 
             proxy = stack.enter_context(NetworkBridge("/account.sock", timeout_seconds=options["wall"]))
             environment.update(
@@ -349,7 +356,10 @@ def run(options):
             )
         command = configure(options, url, environment)
         if native:
-            check_account(options["adapter"], environment)
+            try:
+                check_account(options["adapter"], environment)
+            except (ValueError, subprocess.TimeoutExpired):
+                _subscription_failure("sign_in")
         text = sys.stdin.read()
         prompt = "\n".join((options["instructions"], tool_instructions(options), text))
         transcript = Path("/sessions") / (options["session"] + ".jsonl")
@@ -369,12 +379,18 @@ def run(options):
                     check=False,
                     stderr=subprocess.DEVNULL if native else None,
                 )
+                if native and proc.returncode:
+                    _subscription_failure("client_exit", exit_code=proc.returncode)
                 if proc.returncode or events.tell() > _LIMIT:
                     raise ValueError(f"{options['adapter']} failed (exit {proc.returncode})")
                 events.seek(0)
-                final = (
-                    observe(events, options, meter) if native else completion(events, options["adapter"])
-                )
+                if native:
+                    try:
+                        final = observe(events, options, meter)
+                    except SubscriptionUsageError as exc:
+                        _subscription_failure("usage", counts=exc.counts)
+                else:
+                    final = completion(events, options["adapter"])
                 events.seek(0)
                 with transcript.open("a") as archive:
                     if native:

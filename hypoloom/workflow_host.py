@@ -892,6 +892,8 @@ class WorkflowHost:
         unlaunched = max(0, max_attempts - len(agent_attempts)); run = self.store.get_run(run_id); same_bundle = run is not None and all(run[field] == getattr(self.version, field) for field in _VERSION_FIELDS)
         result = usage_projection(agent_attempts, future_attempts=0 if terminal else unlaunched,
             future_budget=future_budget if same_bundle else None, document=contract_document,
+            subscription_only=(same_bundle and isinstance(self.agent_runtime, RoutedRuntime)
+                               and all(route.auth == "subscription" for route in self.agent_runtime.routes.values())),
             charges=self._agent_charges.read(self.store, run_id, committed=True))
         if estimate_scope is not None: result["estimate_scope"] = estimate_scope
         return result
@@ -2454,7 +2456,14 @@ class WorkflowHost:
             run_scoped = self._batch_enabled(run_id) and isinstance(task, AuxiliaryTask) and task.kind in {
                 AuxiliaryRequestKind.VERIFY_IMPLEMENTATION, AuxiliaryRequestKind.GRAPH_EVOLVE, AuxiliaryRequestKind.OBSERVER,
                 AuxiliaryRequestKind.GROUNDING, AuxiliaryRequestKind.GROUNDING_QUERY_PLAN, AuxiliaryRequestKind.FINAL_REPORT, AuxiliaryRequestKind.DEBATE_JUDGE}
-            request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget, run_scoped=run_scoped)
+            real = self.agent_runtime is not None
+            from .profile_v4 import request_node_runtime
+            selected_model = (replay_request.required_model_identity if replay_request is not None else
+                validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
+            tokens_only = (isinstance(self.agent_runtime, RoutedRuntime)
+                           and self.agent_runtime.route(selected_model).auth == "subscription")
+            request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget,
+                                                    run_scoped=run_scoped, tokens_only=tokens_only)
             run_record = tx.get_run(run_id); remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, run_record["created_at"])
             parent_remaining = self.paper_reading.remaining_wall(task) if command is AgentCommand.PAPER_READ else None
             now = time.time()
@@ -2469,14 +2478,10 @@ class WorkflowHost:
                         else "Parent attempt deadline reached" if parent_remaining is not None and parent_remaining <= 0
                         else f"Stage hard deadline reached for {command.value} across its attempts")
             rejected = run_record is None or request_budget is None
-            request_budget = request_budget or base_budget
-            real = self.agent_runtime is not None
+            request_budget = request_budget or (replace(base_budget, max_cost=None) if tokens_only else base_budget)
             permission_profile = (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE
                 if command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT and real
                 else CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if real else capabilities_for(command).profile)
-            from .profile_v4 import request_node_runtime
-            selected_model = (replay_request.required_model_identity if replay_request is not None else
-                validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
             adapter_version = CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
             if isinstance(self.agent_runtime, RoutedRuntime):
                 adapter_version, permission_profile = self.agent_runtime.identity(selected_model)

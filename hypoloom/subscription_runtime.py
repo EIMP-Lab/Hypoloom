@@ -232,8 +232,38 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
     )
 
 
-def normalize_subscription(output, route):
+def subscription_failure(output, route):
+    """Decode only errors emitted by the trusted runner, never vendor stderr."""
+    from .subscription_cli import token_counters
+
+    packet = json.loads(output)
+    if not isinstance(packet, dict):
+        return {}
+    error = packet.get("subscription_failure")
+    if error == "usage":
+        counts = token_counters(packet.get("counts"))
+        summary = f"{route.adapter} returned missing or inconsistent subscription token counts"
+        if counts:
+            summary += " " + json.dumps(counts, sort_keys=True)
+        return {
+            "subscription_usage_error": counts,
+            "provider_diagnostic": summary,
+            "provider_accounting_error": summary,
+        }
+    if error == "sign_in":
+        return {
+            "provider_diagnostic": f"{route.adapter} subscription sign-in unavailable. "
+            "Check the CLI login and provider network access."
+        }
+    if error == "client_exit" and type(packet.get("exit_code")) is int:
+        return {"provider_diagnostic": f"{route.adapter} exited with code {packet['exit_code']}"}
+    return {}
+
+
+def normalize_subscription(output, route, *, diagnostics=None):
     """Accept only the native CLI terminal usage captured outside the research sandbox."""
+    from .subscription_cli import token_counters
+
     packet = json.loads(output)
     if (
         not isinstance(packet, dict)
@@ -251,6 +281,8 @@ def normalize_subscription(output, route):
         or values["input"] + values["output"] + values["cached"] + values["created"] <= 0
     ):
         raise ValueError("missing subscription usage")
+    if diagnostics is not None and "native_usage" in values:
+        diagnostics["native_token_counts"] = token_counters(values["native_usage"])
     return json.dumps(
         {
             "type": "result",
@@ -265,6 +297,5 @@ def normalize_subscription(output, route):
                 "cache_read_input_tokens": values["cached"],
                 "cache_creation_input_tokens": values["created"],
             },
-            "total_cost_usd": "0",
         }
     ).encode()

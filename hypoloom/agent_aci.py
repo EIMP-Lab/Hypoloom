@@ -250,6 +250,12 @@ class AgentACIError(ValueError):
         self.detail = detail
 
 
+def subscription_adapter(version: object) -> bool:
+    """Identify signed-in calls from the frozen request, including unfinished attempts."""
+    return version in ("antigravity-subscription-bwrap/1", "codex-subscription-bwrap/1",
+                       "claude-subscription-bwrap/1")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AgentBudget:
     max_turns: int
