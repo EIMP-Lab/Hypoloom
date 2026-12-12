@@ -26,6 +26,14 @@ cp -n config/agent-runtimes.example.json .local/agent-runtimes.json
 - Codex 和 Antigravity 的 API 模式需要用十进制字符串填写 `usd_per_million` 的未缓存输入、缓存输入、输出三项美元费率。订阅模式无需费率。Claude API 沿用原有计量。
 - 通过本机密钥管理方式为 Host 提供 API 密钥。订阅模式请在本机先用官方 CLI 登录。可用 `login_file` 指定另一处官方登录文件绝对路径。文件须归当前用户所有、仅本人可访问，且不能是符号链接。仅存储在系统密钥环中的登录暂不支持。不要把密钥、登录文件内容或令牌放在 JSON、命令行、聊天或 Git 中。
 
+### 可选的订阅代理
+
+如果官方 CLI 依赖本机 HTTP CONNECT 代理，在私有 JSON 注册表对应厂商下设置 `subscription_proxy_url`。例如，Host 的代理监听本机 7891 端口时，可将 `providers.antigravity.subscription_proxy_url` 设为 `http://127.0.0.1:7891`。仅接受带明确端口的 `127.0.0.1` 或 `[::1]`。省略此项时使用直连。
+
+Host 先检查厂商域名和 DNS 返回的全部公网地址，再向代理请求连接指定 IP 的 443 端口。官方 CLI 负责 TLS 校验。代理需要支持以 IP 地址为目标的 CONNECT。代理连接失败时请求终止。此项与终端代理变量、通知代理及 API 计费相互独立。
+
+离线预检只检查登录文件。运行中的登录错误也可能由 OAuth 网络不通引起。请检查官方 CLI 登录状态和 Host 上的代理。变更注册表后请使用新的运行 ID。
+
 ## 2. 在个人 Profile 中保存分工
 
 在 `profiles/local/<课题名>/methodology.yaml` 顶层添加以下可选字段，与 `runtime` 同级。这个例子让 Claude 使用 API 做独立检验，另外两家用订阅。未指定厂商的阶段沿用 `experts.yaml` 的模型或本地配置的 `default_model` 所属厂商。

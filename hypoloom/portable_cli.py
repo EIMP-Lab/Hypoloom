@@ -214,6 +214,7 @@ def configure(options, url, environment):
         ]
     if not native:
         environment.update(GEMINI_API_KEY=LOCAL_PROVIDER_KEY, GOOGLE_GEMINI_BASE_URL=url)
+    environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     root = _HOME / ".gemini"
     for folder in ("antigravity-cli", "config"):
         (root / folder).mkdir(parents=True, exist_ok=True)

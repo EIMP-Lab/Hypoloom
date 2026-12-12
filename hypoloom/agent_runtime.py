@@ -61,6 +61,7 @@ class Route:
     selectors: dict[str, str]
     auth: str = "api"
     login_file: Path | None = None
+    subscription_proxy: tuple[str, int] | None = None
 
     def check_login(self):
         if self.auth != "subscription":
@@ -84,7 +85,7 @@ class Route:
             )
 
     @classmethod
-    def parse(cls, model, spec, *, auth="api", login_file=None):
+    def parse(cls, model, spec, *, auth="api", login_file=None, subscription_proxy=None):
         validate_claude_model_selector(model)
         if not isinstance(spec, dict) or set(spec) - {
             "adapter",
@@ -142,6 +143,7 @@ class Route:
             selectors,
             auth,
             login_file,
+            subscription_proxy if auth == "subscription" else None,
         )
 
     def selector(self, effort):
@@ -177,7 +179,8 @@ class RoutedRuntime:
             key = spec["adapter"]
             mode = plan.modes[key]
             self.routes[name] = Route.parse(
-                name, spec, auth=mode, login_file=plan.login_path(key) if mode == "subscription" else None
+                name, spec, auth=mode, login_file=plan.login_path(key) if mode == "subscription" else None,
+                subscription_proxy=plan.subscription_proxies.get(key),
             )
         self.adapter = self.routes[self.default_model].adapter
         if adapter is not None and adapter != self.adapter:

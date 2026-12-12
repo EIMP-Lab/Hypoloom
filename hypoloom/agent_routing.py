@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 
 ADAPTERS = ("claude", "codex", "antigravity")
@@ -46,6 +47,16 @@ LOGIN_FILES = {
     "claude": ".claude/.credentials.json",
     "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token",
 }
+
+
+def _subscription_proxy(value):
+    """Accept only an explicit, credential-free HTTP origin on the Host loopback."""
+    match = isinstance(value, str) and re.fullmatch(
+        r"http://(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", value
+    )
+    if not match or int(match[2]) > 65535:
+        raise ValueError("subscription_proxy_url requires http://127.0.0.1:PORT or http://[::1]:PORT")
+    return match[1].strip("[]"), int(match[2])
 
 
 def add_arguments(parser):
@@ -343,13 +354,16 @@ class RoutingPlan:
         self.providers = spec.get("providers", {})
         if not isinstance(self.providers, dict) or set(self.providers) - set(ADAPTERS):
             raise ValueError("invalid providers")
+        self.subscription_proxies = {}
         for key, settings in self.providers.items():
             if (
                 not isinstance(settings, dict)
-                or set(settings) - {"auth", "api_model", "subscription_model", "login_file"}
+                or set(settings) - {"auth", "api_model", "subscription_model", "login_file", "subscription_proxy_url"}
                 or settings.get("auth", "api") not in AUTH
             ):
                 raise ValueError("invalid settings for " + key)
+            if "subscription_proxy_url" in settings:
+                self.subscription_proxies[key] = _subscription_proxy(settings["subscription_proxy_url"])
             for field in ("api_model", "subscription_model"):
                 if field in settings and (
                     not isinstance(settings[field], str) or self.by_model.get(settings[field]) != key
