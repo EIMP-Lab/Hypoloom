@@ -3865,9 +3865,9 @@
       [["output_first_pass", "First-pass validation"], ["node_delivery", "Node delivery"], ["node_retry", "Node retry"]].forEach(([key, label]) =>
         appendDefinition(grid, t(label), reliabilityMetricText(object(group.metrics)[key])));
       const costs = object(group.costs);
-      appendDefinition(grid, t("Reported retry cost"), `${costs.retry_reported_usd ?? "?"} USD · ${costs.retry_reported_tokens ?? "?"} tokens`);
+      appendDefinition(grid, t("Reported retry tokens"), costs.retry_reported_tokens ?? "?");
       appendDefinition(grid, t("Retry elapsed time / unknown Attempts"), `${costs.retry_elapsed_seconds ?? "?"} s / ${costs.retry_elapsed_unknown_attempts ?? "?"}`);
-      appendDefinition(grid, t("Reserved retry cost / unknown closed Attempts"), `${costs.retry_reserved_usd ?? "?"} USD / ${costs.retry_unknown_closed_attempts ?? "?"}`);
+      appendDefinition(grid, t("Reserved retry tokens / unknown closed Attempts"), `${costs.retry_reserved_tokens ?? "?"} / ${costs.retry_unknown_closed_attempts ?? "?"}`);
       card.append(grid);
       list(group.failures).forEach((failure) => {
         const row = element("div", "skill-failure");

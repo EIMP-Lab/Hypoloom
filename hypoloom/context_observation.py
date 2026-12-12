@@ -178,6 +178,7 @@ def recovery_metrics(records, charges):
     failed_ids, recovery_ids, ranges = set(), set(), Counter()
     coverage, reads, compactions, duration, unknown_duration = [], 0, 0, 0, 0
     unknown_pricing, unavailable_pricing = 0, 0
+    tokens_only = {item.attempt_id for item in charges if item.tokens_only}
     compaction_starts, unfinished = 0, 0
     material = Counter()
     wire = Counter()
@@ -197,8 +198,9 @@ def recovery_metrics(records, charges):
         if (diagnostic.get("provider_failure") or {}).get("code") in CONTEXT_FAILURES:
             failed_ids.add(identity)
         metrics = diagnostic.get("context_observation") or {}
-        unknown_pricing += metrics.get("cli_unknown_model_pricing") is True
-        unavailable_pricing += metrics.get("cli_unknown_model_pricing") is None
+        if identity not in tokens_only:
+            unknown_pricing += metrics.get("cli_unknown_model_pricing") is True
+            unavailable_pricing += metrics.get("cli_unknown_model_pricing") is None
         coverage.append(metrics.get("coverage", "unavailable"))
         reads += metrics.get("read_calls", 0)
         compaction_starts += metrics.get("native_compaction_started_count", 0)
@@ -225,7 +227,8 @@ def recovery_metrics(records, charges):
         selected = [item for item in charges if item.attempt_id in identities]
         result[prefix + "_reported_cost_usd"] = str(sum((item.cost for item in selected
             if item.source != "declared" and item.cost is not None), Decimal("0")))
-        result[prefix + "_unknown_cost_attempts"] = sum(item.source == "declared" or item.cost is None for item in selected)
+        result[prefix + "_unknown_cost_attempts"] = sum(
+            item.source == "declared" or item.cost is None for item in selected if not item.tokens_only)
         result[prefix + "_reported_tokens"] = sum(item.tokens for item in selected
             if item.source != "declared" and item.tokens is not None)
         result[prefix + "_unknown_token_attempts"] = sum(

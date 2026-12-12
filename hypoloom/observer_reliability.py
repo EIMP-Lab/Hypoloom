@@ -177,7 +177,7 @@ def _costs(rows, ordinals_known):
         "retry_reported_usd": str(sum((item.cost for item in charges if item.source != "declared" and item.cost is not None), Decimal(0))),
         "retry_reserved_usd": str(sum((item.cost for item in charges if item.source == "declared" and item.cost is not None), Decimal(0))),
         "retry_unknown_closed_attempts": sum(item.source == "declared" and item.state == "CLOSED" for item in charges),
-        "retry_unavailable_reservations": sum(item.cost is None for item in charges),
+        "retry_unavailable_reservations": sum(item.cost is None and not item.tokens_only for item in charges),
         "retry_elapsed_seconds": sum(durations), "retry_elapsed_unknown_attempts": missing_duration,
         "correction_cost_usd": None}
 

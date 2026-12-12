@@ -388,6 +388,7 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
                     "preflight": "login_file_only",
                     "access_check": "official_cli_at_invocation",
                     "usage_source": "native_cli",
+                    "accounting": "tokens_only",
                     "excluded_from_usd_budget": ["plan_fees", "overages", "automatic_purchases"],
                     "api_fallback": False,
                 }

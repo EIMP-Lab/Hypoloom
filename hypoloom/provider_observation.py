@@ -304,8 +304,22 @@ def empty_generation_response(exchange):
 
 
 def measured_usage(observation):
-    """Disjoint wire categories under either provider input convention."""
-    wire = (observation.get("diagnostics") or {}).get("provider_observed_usage") or {}
+    """Separate terminal CLI counts from request-level measurements on the wire."""
+    diagnostics = observation.get("diagnostics") or {}
+    if diagnostics.get("auth_mode") == "subscription":
+        report = diagnostics.get("provider_accounting")
+        usage = report.get("token_usage") if isinstance(report, dict) else None
+        fields = ("input_tokens", "output_tokens", "total_tokens")
+        if (not isinstance(usage, dict)
+                or any(type(usage.get(k)) is not int or usage[k] < 0 for k in fields)
+                or usage["total_tokens"] == 0
+                or usage["total_tokens"] != usage["input_tokens"] + usage["output_tokens"]):
+            return {"unmetered_attempts": 1}
+        # One invocation can use multiple provider requests. Avoid inventing
+        # a request count or an uncached-input estimate from CLI summaries.
+        return {"native_attempts": 1, "native_input_tokens": usage["input_tokens"],
+                "native_output_tokens": usage["output_tokens"], "total_tokens": usage["total_tokens"]}
+    wire = diagnostics.get("provider_observed_usage") or {}
     fields = ("completed_requests", "unmeasured_requests", "total_tokens", "output_tokens",
               "cache_read_input_tokens", "cache_creation_input_tokens")
     if any(type(wire.get(k)) is not int or wire[k] < 0 for k in fields):

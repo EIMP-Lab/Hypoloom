@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping
 
-from .agent_aci import AUTHORING_STAGES, AgentACIError, AgentBudget, execution_handoff
+from .agent_aci import AUTHORING_STAGES, AgentACIError, AgentBudget, execution_handoff, subscription_adapter
 from .agent_context import (
     RETRYABLE_AGENT_FAILURES,
     agent_retry_class,
@@ -93,6 +93,7 @@ class AgentAttemptCharge:
     cost: Decimal | None
     budget: Mapping[str, Any] | None
     run_scoped: bool = False
+    tokens_only: bool = False
 
 
 def _integer(value: object) -> int | None:
@@ -115,10 +116,27 @@ def _usd_cap(value: object, name: str) -> Decimal | None:
 
 
 def charged_cost(charges: Iterable[AgentAttemptCharge], role: str | None = None) -> Decimal:
-    selected = tuple(item for item in charges if role is None or item.role == role and not item.run_scoped)
+    selected = tuple(item for item in charges if not item.tokens_only
+                     and (role is None or item.role == role and not item.run_scoped))
     if any(item.cost is None or item.role is None for item in selected):
         raise ValueError("Agent attempt has no valid frozen cost identity")
     return sum((item.cost for item in selected), Decimal("0"))
+
+
+def cost_summary(charges: tuple[AgentAttemptCharge, ...], failed: set[str] | None = None) -> dict[str, str]:
+    """Give the monitor and the report the same scope for monetary estimates."""
+    if charges and all(item.tokens_only for item in charges):
+        return {}
+    priced = [item for item in charges if item.cost is not None]
+    reported = [item for item in priced if item.source != "declared"]
+    result = {
+        "reported_cost_usd": str(sum((item.cost for item in reported), Decimal(0))),
+        "reserved_cost_usd": str(sum((item.cost for item in priced if item.source == "declared"), Decimal(0))),
+    }
+    if failed is not None:
+        result["failed_reported_cost_usd"] = str(sum(
+            (item.cost for item in reported if item.attempt_id in failed), Decimal(0)))
+    return result
 
 
 def profile_effect_capacity(document: Mapping[str, Any], kind: str) -> int:
@@ -136,15 +154,20 @@ def _declared(budget: Mapping[str, Any] | None) -> tuple[int | None, int | None,
     return _integer(budget.get("max_tokens")), _integer(budget.get("max_turns")), _cost(budget.get("max_cost"))
 
 
-def _reported(value: object, *, provider: bool = False) -> tuple[int, int, Decimal] | None:
+def _reported(value: object, *, tokens_only: bool, provider: bool = False) -> tuple[int, int, Decimal | None] | None:
     if not isinstance(value, Mapping):
         return None
     usage = value.get("token_usage")
     tokens = _integer(usage.get("total_tokens")) if isinstance(usage, Mapping) else None
-    turns = _integer(value.get("turn_count")); cost = _cost(value.get("cost"))
+    turns = _integer(value.get("turn_count"))
+    if tokens is None or turns is None:
+        return None
+    if tokens_only:
+        return tokens, turns, None
+    cost = _cost(value.get("cost"))
     if provider and value.get("cost_currency") != "USD":
         return None
-    return None if tokens is None or turns is None or cost is None else (tokens, turns, cost)
+    return None if cost is None else (tokens, turns, cost)
 
 
 def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None) -> tuple[AgentAttemptCharge, ...]:
@@ -163,6 +186,7 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
         observation = observation if isinstance(observation, Mapping) else {}
         request = observation.get("request")
         request = request if isinstance(request, Mapping) else {}
+        tokens_only = subscription_adapter(request.get("required_adapter_version"))
         budget = request.get("budget")
         budget = budget if isinstance(budget, Mapping) else None
         role = request.get("role"); role = role if isinstance(role, str) and role else None
@@ -171,11 +195,11 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
         if (state == "CLOSED"
                 and observation.get("failure_code") == "profile_budget_exhausted"):
             source, charge = "rejected", (0, 0, Decimal("0"))
-        elif state == "CLOSED" and (reported := _reported(observation.get("response"))) is not None:
+        elif state == "CLOSED" and (reported := _reported(observation.get("response"), tokens_only=tokens_only)) is not None:
             source, charge = "response", reported
-        elif state == "CLOSED" and (reported := _reported(observation.get("rejected_response"))) is not None:
+        elif state == "CLOSED" and (reported := _reported(observation.get("rejected_response"), tokens_only=tokens_only)) is not None:
             source, charge = "rejected_response", reported
-        elif state == "CLOSED" and (reported := _reported(observation.get("discarded_response"))) is not None:
+        elif state == "CLOSED" and (reported := _reported(observation.get("discarded_response"), tokens_only=tokens_only)) is not None:
             source, charge = "discarded_response", reported
         elif state == "CLOSED" and observation.get("failure_stage") == "literature_retrieval":
             # Host retrieval finishes before provider launch. Its durable stage
@@ -184,7 +208,7 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
         elif state == "CLOSED":
             diagnostics = observation.get("diagnostics")
             accounting = diagnostics.get("provider_accounting") if isinstance(diagnostics, Mapping) else None
-            if (reported := _reported(accounting, provider=True)) is not None:
+            if (reported := _reported(accounting, provider=True, tokens_only=tokens_only)) is not None:
                 source, charge = "provider", reported
         if source == "declared":
             diagnostics = observation.get("diagnostics")
@@ -200,7 +224,11 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
         run_scoped = (type(request.get("schema_version")) is int and request["schema_version"] >= 14
             and expected is not None and isinstance(task, Mapping) and task.get("kind") == "AUXILIARY"
             and task.get("request_kind") == expected and task.get("component_id") is None and task.get("expert_slot") is None)
-        charges.append(AgentAttemptCharge(str(row.get("attempt_id", "")), role, state, source, *charge, budget, run_scoped))
+        if tokens_only:
+            # Neither a pending call nor a lost terminal report reserves API dollars.
+            charge = (charge[0], charge[1], None)
+        charges.append(AgentAttemptCharge(str(row.get("attempt_id", "")), role, state, source,
+                                          *charge, budget, run_scoped, tokens_only))
     return tuple(charges)
 
 
@@ -444,7 +472,7 @@ def remaining_agent_budget(
     role: str,
     charges: Iterable[AgentAttemptCharge],
     fallback: AgentBudget,
-    *, run_scoped: bool = False,
+    *, run_scoped: bool = False, tokens_only: bool = False,
 ) -> AgentBudget | None:
     """Derive one request ceiling from frozen profile caps and reservations."""
 
@@ -483,6 +511,8 @@ def remaining_agent_budget(
     max_tokens, max_turns = min(token_limits), min(turn_limits)
     if max_tokens <= 0 or max_turns <= 0:
         return None
+    if tokens_only:
+        return replace(base, max_tokens=max_tokens, max_turns=max_turns, max_cost=None)
     cost_limits = [] if base.max_cost is None else [Decimal(base.max_cost)]
     for configured, owner, field in (
         (budget.get("total_budget_usd"), None, "total_budget_usd"),
@@ -539,10 +569,13 @@ def usage_projection(
     future_budget: Mapping[str, Any] | None,
     document: Mapping[str, Any] | None = None,
     charges: tuple[AgentAttemptCharge, ...] | None = None,
+    subscription_only: bool = False,
 ) -> dict[str, Any]:
     """Render status from the same charges used by dispatch admission."""
 
     charges = fold_agent_attempts(rows) if charges is None else charges
+    only_tokens = (subscription_only or (bool(charges) and not future_attempts)) and all(
+        item.tokens_only for item in charges)
     actual = tuple(
         item for item in charges
         if item.source in {
@@ -571,21 +604,24 @@ def usage_projection(
         if limit is not None and item.tokens is not None and item.tokens > limit:
             observed_overages.append(item.tokens - limit)
 
-    def limits(items: Iterable[Mapping[str, Any] | None], future: int = 0) -> dict[str, Any]:
-        values = list(items)
+    def limits(items: tuple[AgentAttemptCharge, ...], future: int = 0) -> dict[str, Any]:
+        values = [item.budget for item in items]
         if any(item is None for item in values) or (future and future_budget is None):
             return {"attempts": len(values) + future, "tokens": None, "turns": None, "cost": None, "currency": "USD"}
         try:
             token_limit = sum(int(item["max_tokens"]) for item in values if item is not None)
             turn_limit = sum(int(item["max_turns"]) for item in values if item is not None)
-            costs = [_cost(item["max_cost"]) for item in values if item is not None]
+            costs = [_cost(item.budget.get("max_cost")) for item in items
+                     if item.budget is not None and not item.tokens_only]
             if future:
                 assert future_budget is not None
                 token_limit += future * int(future_budget["max_tokens"])
                 turn_limit += future * int(future_budget["max_turns"])
                 next_cost = _cost(future_budget["max_cost"])
                 costs.append(None if next_cost is None else future * next_cost)
-            cost_limit = None if any(cost is None for cost in costs) else sum(costs, Decimal("0"))
+            if only_tokens or (values and not costs):
+                return {"attempts": len(values) + future, "tokens": token_limit, "turns": turn_limit}
+            cost_limit = None if None in costs else sum(costs, Decimal("0"))
             return {"attempts": len(values) + future, "tokens": token_limit, "turns": turn_limit,
                     "cost": None if cost_limit is None else str(cost_limit), "currency": "USD"}
         except (KeyError, TypeError, ValueError):
@@ -603,17 +639,19 @@ def usage_projection(
             ),
             "tokens": sum(item.tokens or 0 for item in actual),
             "turns": sum(item.turns or 0 for item in actual),
-            "cost": str(sum((item.cost or Decimal("0") for item in actual), Decimal("0"))),
-            "currency": "USD",
+            **({} if only_tokens else {
+                "cost": str(sum((item.cost for item in actual if item.cost is not None), Decimal("0"))),
+                "currency": "USD",
+            }),
         },
         "unobserved_closed_attempts": sum(item.state == "CLOSED" for item in declared),
         "open_attempts": sum(item.state != "CLOSED" for item in declared),
         "budget_rejected_attempts": sum(item.source == "rejected" for item in charges),
         "budget_unknown_attempts": sum(item is None for item in budgets),
-        "open_declared_limits": limits(item.budget for item in open_declared),
-        "closed_unknown_declared_limits": limits(item.budget for item in closed_unknown),
-        "unobserved_declared_limits": limits(item.budget for item in declared),
-        "declared_limits": limits(budgets, future_attempts),
+        "open_declared_limits": limits(open_declared),
+        "closed_unknown_declared_limits": limits(closed_unknown),
+        "unobserved_declared_limits": limits(declared),
+        "declared_limits": limits(charges, future_attempts),
         "remaining_declared_limits": limits((), future_attempts),
         "token_enforcement": {
             "modes": sorted(token_enforcement_modes),
@@ -661,6 +699,8 @@ def usage_projection(
                 result["remaining_declared_limits"][name] = remaining
                 result["declared_limits"][name] = values["charged_or_reserved"] + remaining
         result["profile_cumulative"] = cumulative
+        if only_tokens:
+            return result
         def usd_projection(limit, owner=None):
             ceiling = _usd_cap(limit, "cumulative USD")
             charged = charged_cost(charges, owner)
@@ -676,7 +716,7 @@ def usage_projection(
 
 
 __all__ = ["AGENT_INVOCATION_BUDGET_FIELDS", "PROFILE_BUDGET_FIELDS",
-           "ROLE_BUDGET_FIELDS", "AgentAttemptCharge", "charged_totals", "charged_cost", "fold_agent_attempts", "profile_effect_capacity",
+           "ROLE_BUDGET_FIELDS", "AgentAttemptCharge", "charged_totals", "charged_cost", "cost_summary", "fold_agent_attempts", "profile_effect_capacity",
            "agent_attempt_limits", "agent_attempts_exhausted", "effect_attempt_cap",
            "profile_agent_budget", "profile_role_cap", "remaining_agent_budget", "role_agent_budget_state",
            "usage_projection", "validate_new_run_budget", "wallclock_expired",

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from decimal import Decimal
 from pathlib import Path
 
 from .compute_resources import valid_gpu_activity
@@ -111,7 +110,7 @@ def accepted_evaluation_summary_inputs(facts, resolve_logical, *, max_bytes):
 
 def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
     """Summarize existing rows for the report; this accepts no new outcome."""
-    from .agent_budget import fold_agent_attempts
+    from .agent_budget import cost_summary, fold_agent_attempts
     from .domain import ResearchFactType
 
     counts = Counter(row["fact_type"] for row in facts)
@@ -170,16 +169,13 @@ def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
     charges = fold_agent_attempts({**row,
         "observation_json": row.get("observation_json") or json.dumps(row.get("observation", {}))}
         for row in attempts)
-    reported = [item for item in charges if item.source != "declared" and item.cost is not None]
     reserved = [item for item in charges if item.source == "declared"]
     agent_accounting = {
         "scope": "durable_attempts_before_final_report",
         "reported_tokens": sum(item.tokens for item in charges if item.source != "declared" and item.tokens is not None),
         "reserved_tokens": sum(item.tokens for item in reserved if item.tokens is not None),
         "unavailable_token_attempts": sum(item.tokens is None for item in charges),
-        "reported_cost_usd": str(sum((item.cost for item in reported), Decimal("0"))),
-        "reserved_cost_usd": str(sum(
-            (item.cost for item in reserved if item.cost is not None), Decimal("0"))),
+        **cost_summary(charges),
         "unknown_closed_attempts": sum(item.state == "CLOSED" for item in reserved),
         "open_attempts": sum(item.state == "OPEN" for item in charges),
     }

@@ -424,6 +424,7 @@ def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentia
         assert request.required_model_identity == "gemini-local"
         if subscription:
             assert request.required_adapter_version == "antigravity-subscription-bwrap/1"
+            assert request.budget.max_cost is None
             assert scoped == {}
         else:
             assert request.required_adapter_version == VERSIONS["antigravity"]
@@ -473,6 +474,7 @@ def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, mon
     assert resolved.agent_config == str(path)
     billing = result["effective_configuration"]["models"]["subscription"]
     assert billing["api_fallback"] is False and "overages" in billing["excluded_from_usd_budget"]
+    assert billing["accounting"] == "tokens_only"
     assert agent_routing.options(resolved) == agent_routing.options(args)
     report = admit_profile(profile, run_id="run", allow_gpu=False, routing=agent_routing.from_args(resolved))
     assert report.admitted, report.to_dict().get("blockers")

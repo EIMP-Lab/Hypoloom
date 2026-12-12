@@ -40,6 +40,7 @@ from .agent_aci import (
     hypothesis_update_current_assessment,
     request_digest,
     required_output_schema,
+    subscription_adapter,
     _synthesis_parent_hypothesis_id,
     _synthesis_parent_hypothesis_ids,
     validate_observer_candidate,
@@ -1043,13 +1044,17 @@ class ProcessAgentHost:
         if self.route is not None:
             diagnostics["runtime_adapter"] = self.route.adapter
             diagnostics["auth_mode"] = self.route.auth
-            diagnostics["cost_source"] = "subscription_excludes_plan_and_overages" if self.route.auth=="subscription" else "configured_usd_per_million"
+            diagnostics["cost_source"] = "tokens_only" if self.route.auth == "subscription" else "configured_usd_per_million"
             # Never parse a CLI-supplied billing envelope, even on the failure path.
             try:
-                if output and self.route.auth=="subscription":
-                    from .subscription_runtime import normalize_subscription
-                    output=normalize_subscription(output,self.route)
-                    diagnostics["usage_source"]="native_cli"
+                if output and self.route.auth == "subscription":
+                    from .subscription_runtime import normalize_subscription, subscription_failure
+                    if returncode:
+                        diagnostics.update(subscription_failure(output, self.route))
+                        output = b""
+                    else:
+                        output = normalize_subscription(output, self.route, diagnostics=diagnostics)
+                        diagnostics["usage_source"] = "native_cli"
                 elif output:
                     output=handle._provider_relay.protocol.normalize(output, exchanges)
             except (TypeError, ValueError, KeyError):
@@ -1090,7 +1095,8 @@ class ProcessAgentHost:
                 )
                 diagnostics.update(parsed_diagnostics)
             reason = AgentHostTerminalReason.FAILED
-            failure_code = "nonzero_exit"
+            failure_code = ("invalid_subscription_usage"
+                            if "subscription_usage_error" in diagnostics else "nonzero_exit")
         if reason is None and final_text_output:
             outer, stream_failure, _ = _unpack_provider_stream(output or b"")
             if stream_failure is not None:
@@ -1168,6 +1174,7 @@ class ProcessAgentHost:
                                     handle._session_usage_baseline, clamped=clamped)
                             diagnostics.update(_provider_accounting(
                                 outer, handle.model,
+                                tokens_only=subscription_adapter(handle.request.required_adapter_version),
                                 allow_model_usage_fallback=outer.get("subtype") != "success",
                                 observed_input_tokens_lower_bound=stream_diagnostics.get(
                                     "provider_observed_input_tokens_lower_bound", 0),
@@ -1654,6 +1661,7 @@ def _provider_response(
         _provider_accounting(
             outer,
             model,
+            tokens_only=subscription_adapter(request.required_adapter_version),
             allow_model_usage_fallback=subtype != "success" or outer.get("is_error") is True,
             observed_input_tokens_lower_bound=stream_diagnostics.get(
                 "provider_observed_input_tokens_lower_bound", 0),
@@ -1786,7 +1794,9 @@ def _provider_response(
             allow_model_usage_fallback=False,
             observed_wire_exchanges=observed_wire_exchanges,
         )
-        cost = _cost(outer.get("total_cost_usd"))
+        # The existing AgentResponse wire format requires a decimal USD field.
+        # Only that compatibility boundary gets a zero placeholder.
+        cost = "0" if subscription_adapter(request.required_adapter_version) else _cost(outer.get("total_cost_usd"))
         _model_identity(outer.get("modelUsage"), model)
         diagnostics["uncached_input_tokens"] = uncached_input_tokens
         diagnostics["cache_creation_input_tokens"] = cache_creation_input_tokens
@@ -2191,6 +2201,7 @@ def _provider_accounting(
     model: str,
     *,
     allow_model_usage_fallback: bool,
+    tokens_only: bool = False,
     observed_input_tokens_lower_bound: object = 0,
     observed_turn_count: object = None,
     observed_wire_input_floor: object = None,
@@ -2221,7 +2232,7 @@ def _provider_accounting(
                 "turn_count": normalized_turns,
             }
             turns = normalized_turns
-        cost = _cost(outer.get("total_cost_usd"))
+        cost = None if tokens_only else _cost(outer.get("total_cost_usd"))
         observed_input = _nonnegative_int(observed_input_tokens_lower_bound, "observed input lower bound")
         wire_floor = observed_wire_input_floor
         if type(wire_floor) is not int or wire_floor < 0:
@@ -2240,9 +2251,9 @@ def _provider_accounting(
             "total_tokens": total_tokens,
         },
         "turn_count": turns,
-        "cost": cost,
-        "cost_currency": "USD",
     }
+    if not tokens_only:
+        reported.update(cost=cost, cost_currency="USD")
     normalization.update(uncached_input_tokens=uncached, cache_creation_input_tokens=cache_creation,
         cache_read_input_tokens=cache_read)
     if input_tokens < observed_input:

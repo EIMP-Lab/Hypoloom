@@ -147,6 +147,57 @@ def claude_command(options, servers, env):
     ]
 
 
+def token_counters(usage):
+    """Only allowlisted integer counters may leave the account sandbox."""
+    return {
+        key: usage[key]
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "thinking_tokens",
+            "cache_read_tokens",
+            "cached_input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
+        if isinstance(usage, dict) and type(usage.get(key)) is int and abs(usage[key]) < 2**53
+    }
+
+
+class SubscriptionUsageError(ValueError):
+    def __init__(self, usage):
+        super().__init__("invalid subscription token counts")
+        self.counts = token_counters(usage)
+
+
+def _antigravity_counts(usage):
+    """Read one terminal result. Cache and thinking counters can overlap the totals."""
+    prompt = usage.get("input_tokens")
+    output = usage.get("output_tokens")
+    cached = usage.get("cache_read_tokens", 0)
+    thinking = usage.get("thinking_tokens", 0)
+    if any(type(n) is not int or n < 0 for n in (prompt, output, cached, thinking)):
+        raise SubscriptionUsageError(usage)
+    total = usage.get("total_tokens", prompt + output)
+    if type(total) is not int or total < prompt + output or prompt + output <= 0:
+        raise SubscriptionUsageError(usage)
+
+    # Preserve the original CLI counters even when they cannot be expressed
+    # as disjoint categories in the Host's input + output ledger.
+    counts = token_counters(usage)
+    extra = total - prompt - output
+    if cached and extra != thinking and extra in (cached, cached + thinking):
+        # Cache reads were counted separately in this terminal total.
+        prompt += cached
+    # A cumulative cache counter can be larger than the entire prompt.
+    # In that case retain it only as a diagnostic, without inflating usage.
+    cache_part = cached if cached <= prompt else 0
+    # Match the Gemini wire adapter: the budget includes all non-input
+    # tokens, even if the CLI only identified some of them as output.
+    return prompt - cache_part, total - prompt, cache_part, counts
+
+
 def observe(stream, options, meter):
     """Use terminal CLI totals only. Never sum snapshots or accept model-authored billing."""
     adapter = options["adapter"]
@@ -190,38 +241,42 @@ def observe(stream, options, meter):
             raise ValueError("native model mismatch")
     if terminal is None or not isinstance(final, str) or not final.strip():
         raise ValueError("no native CLI completion")
-    usage = terminal["usage"]
-    cached = usage.get(
-        {
-            "codex": "cached_input_tokens",
-            "antigravity": "cache_read_tokens",
-            "claude": "cache_read_input_tokens",
-        }[adapter],
-        0,
-    )
-    input_tokens = usage["input_tokens"]
-    output = usage["output_tokens"]
-    created = usage.get("cache_creation_input_tokens", 0) if adapter == "claude" else 0
-    turns = terminal["num_turns"] if adapter != "codex" else calls + 1
+    usage = terminal.get("usage")
+    if not isinstance(usage, dict):
+        raise SubscriptionUsageError(usage)
+    turns = terminal.get("num_turns") if adapter != "codex" else calls + 1
+    created = 0
+    if adapter == "antigravity":
+        input_tokens, output, cached, counts = _antigravity_counts(usage)
+    else:
+        input_tokens = usage.get("input_tokens")
+        output = usage.get("output_tokens")
+        if adapter == "claude":
+            cached = usage.get("cache_read_input_tokens", 0)
+            created = usage.get("cache_creation_input_tokens", 0)
+        else:
+            cached = usage.get("cached_input_tokens", 0)
     if (
         any(type(n) is not int or n < 0 for n in (cached, input_tokens, output, created, turns))
         or turns < 1
-        or input_tokens + output + created < 1
+        or input_tokens + output + created + cached < 1
     ):
-        raise ValueError("invalid subscription usage")
-    if adapter != "claude":
-        if (
-            cached > input_tokens
-            or usage.get("total_tokens", input_tokens + output) != input_tokens + output
-        ):
-            raise ValueError("invalid subscription token breakdown")
+        raise SubscriptionUsageError(usage)
+    if adapter == "codex":
+        total = usage.get("total_tokens", input_tokens + output)
+        if cached > input_tokens or type(total) is not int or total != input_tokens + output:
+            raise SubscriptionUsageError(usage)
         input_tokens -= cached
+    if meter.get("turns", 0) + turns > options["max_turns"]:
+        raise ValueError("subscription turn budget exhausted")
+    if adapter == "antigravity":
+        native = meter.setdefault("native_usage", {})
+        for key, value in counts.items():
+            native[key] = native.get(key, 0) + value
     for name, value in zip(
         ("input", "output", "cached", "created", "turns"), (input_tokens, output, cached, created, turns)
     ):
         meter[name] = meter.get(name, 0) + value
-    if meter["turns"] > options["max_turns"]:
-        raise ValueError("subscription turn budget exhausted")
     return final
 
 
