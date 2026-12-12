@@ -35,7 +35,7 @@ hypoloom oracle --state-root /absolute/state/run --run-id RUN_ID
 
 ## TUI、Web 与人工决策
 
-在 Claude Code 中使用以下入口选择已有运行：
+在 Claude Code 或 Antigravity CLI 中使用以下入口选择已有运行。
 
 ```text
 /autoresearch-monitor
@@ -47,8 +47,17 @@ hypoloom oracle --state-root /absolute/state/run --run-id RUN_ID
 /autoresearch-monitor RUN_ID --state-root /absolute/state/run
 ```
 
-在 tmux 内，入口会打开新的 TUI 窗口；其他情况下返回可在交互终端执行的命令。
-存在多个运行时需要选择。也可直接启动观察界面：
+Antigravity CLI 中如未显示该指令，可执行 `/skills reload`。也可以在空白输入框按
+`!` 进入 Bash 模式，从仓库根目录直接执行以下命令，替换为实际运行 ID。此方式无需调用模型。
+
+```bash
+./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
+```
+
+在 tmux 中，入口会打开新的 TUI 窗口。如果返回窗口编号 `@7`，可用
+`tmux select-window -t @7` 切换。未使用 tmux 时，请在交互终端执行返回的完整命令。
+Host 已退出的运行仍可查看。运行 ID 重名时，用 `--state-root` 指定实际状态目录的绝对路径。
+也可直接启动观察界面。
 
 ```bash
 hypoloom monitor --state-root /absolute/state/run --run-id RUN_ID

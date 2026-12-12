@@ -42,7 +42,7 @@ that the Host is alive; check current Host and process observations as well.
 
 ## TUI, Web and human decisions
 
-Use this Claude Code shortcut to select an existing run:
+In Claude Code or Antigravity CLI, use this shortcut to select an existing run:
 
 ```text
 /autoresearch-monitor
@@ -54,9 +54,19 @@ For an external state directory, specify it explicitly:
 /autoresearch-monitor RUN_ID --state-root /absolute/state/run
 ```
 
-Inside tmux, the shortcut opens a TUI window. Otherwise it returns a command for
-an interactive terminal. Multiple matching runs require your selection. To start
-an observer directly:
+In Antigravity CLI, use `/skills reload` if the shortcut is missing. To bypass the
+model, type `!` in an empty prompt to enter Bash mode, then run this from the
+repository root with the exact run ID.
+
+```bash
+./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
+```
+
+Inside tmux this opens a TUI window. If it reports `@7`, use
+`tmux select-window -t @7` to switch to it. Outside tmux, run the printed
+command in an interactive terminal. Finished runs remain viewable after the
+Host exits. For ambiguous IDs, add `--state-root` with the exact absolute path.
+You can also start an observer directly.
 
 ```bash
 hypoloom monitor --state-root /absolute/state/run --run-id RUN_ID
