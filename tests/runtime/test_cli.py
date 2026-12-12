@@ -167,12 +167,12 @@ def test_claude_cli_builds_one_explicit_bounded_adapter(
         )
     )
     assert result == 17
-    adapter = observed["claude_agent_host"]
+    adapter = observed["agent_runtime"]
     assert adapter is not None
     assert adapter.__class__.__module__ == "hypoloom.claude_agent_host"
     assert adapter.settings_path == settings
     assert CLAUDE_AGENT_HOST_VERSION == "claude-code-bwrap/102"
-    assert observed["claude_model"] == "exact-model-v1[1m]"
+    assert observed["agent_model"] == "exact-model-v1[1m]"
     assert observed["provider_environment"] == {}
     assert observed["exit_when_terminal"] is True
     assert observed["literature_io"] is None
@@ -220,7 +220,7 @@ def test_current_new_write_identity_tracks_resource_replanning() -> None:
     version = installed_run_version()
 
     assert version.research_contract_version == "hypoloom-research-v10"
-    assert version.agent_aci_version == "45"
+    assert version.agent_aci_version == "48"
     assert CLAUDE_AGENT_HOST_VERSION == "claude-code-bwrap/102"
 
 
@@ -264,7 +264,7 @@ def test_claude_cli_without_settings_snapshots_only_selected_auth(
     )
 
     assert result == 19
-    assert observed["claude_agent_host"].settings_path is None
+    assert observed["agent_runtime"].settings_path is None
     captured = capsys.readouterr()
     assert secret not in captured.out + captured.err
 

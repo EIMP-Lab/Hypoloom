@@ -108,8 +108,9 @@ class StrictBoundaryAgent(DeclaredMeasurementAgent):
         if not isinstance(request.task_context, ResearchNodeTask): return response
         cycle = request.task_context.key.cycle
         if request.command is AgentCommand.HYPOTHESIS_UPDATE and cycle == 1:
-            response = replace(response, typed_candidate={**response.typed_candidate,
-                "update_disposition": "REVISE_NEXT_CYCLE"})
+            candidate = {**response.typed_candidate, "update_disposition": "REVISE_NEXT_CYCLE"}
+            candidate.pop("termination_reason", None)
+            response = replace(response, typed_candidate=candidate)
         if request.command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT:
             response = replace(response, typed_candidate={**response.typed_candidate,
                 "acceptance_criteria": ["relative median latency delta strictly below -0.10"]})
@@ -153,7 +154,7 @@ def test_strict_equality_refutes_then_revised_cpu_hypothesis_completes(tmp_path,
             created = host.handle(ControlRequest(schema_version=1, request_id="strict-create", expected_revision=0,
                 command="CREATE_RUN", payload=deferred_payload(tmp_path, Path(directory))))
             assert created.status == "accepted", created
-            assert host.store.get_run("c5-host")["agent_aci_version"] == "45"
+            assert host.store.get_run("c5-host")["agent_aci_version"] == "48"
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 host.tick()

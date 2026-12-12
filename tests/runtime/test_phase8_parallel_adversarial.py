@@ -65,6 +65,11 @@ class _ControlledAgentHost:
         self.provider_environments: list[dict[str, str]] = []
         self._fake = FakeAgent()
 
+    @property
+    def runtime_files(self) -> tuple[Path, ...]:
+        return tuple(path for path in (self.claude_executable, self.bwrap_path, self.settings_path)
+                     if path is not None)
+
     def resolve_context_window(self, model, memory, provider_environment=None):
         from hypoloom.context_window import resolve_window
         return resolve_window(model, {}, {}, memory)

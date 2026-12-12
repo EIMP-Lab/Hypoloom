@@ -111,7 +111,7 @@ def test_serve_prepares_under_existing_lock_before_host_version(tmp_path, monkey
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             snapshot = options["private_settings_path"]
-            assert options["claude_agent_host"].settings_path == snapshot
+            assert options["agent_runtime"].settings_path == snapshot
             seen.append(snapshot.read_bytes())
 
         def initialize(self): pass
