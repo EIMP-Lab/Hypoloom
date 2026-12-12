@@ -737,6 +737,8 @@ def main(argv=None) -> int:
         if os.environ.get("HYPOLOOM_RUNTIME_FAMILY") not in (None, "", "hypoloom"):
             raise ValueError("conflicting runtime family")
         repository = _repository(args.repository)
+        if args.action == "session" and (args.start or args.template or args.overrides):
+            raise ValueError("session requires an existing Profile; Start now is a separate live reply")
         if args.action in ("launch", "session", "prepare"):
             destination, texts = candidate(repository, args.profile, args.template, args.overrides)
             agent_routing.prepare(args, repository, destination, texts)
@@ -744,8 +746,6 @@ def main(argv=None) -> int:
                 raise ValueError("provide --auth-transport or a provider registry")
             if args.agent_config:
                 args.literature_adapter = "openalex"
-        if args.action == "session" and (args.start or args.template or args.overrides):
-            raise ValueError("session requires an existing Profile; Start now is a separate live reply")
         if args.action == "inventory":
             from .bootstrap_gpu import inventory
             print(json.dumps(inventory()))
