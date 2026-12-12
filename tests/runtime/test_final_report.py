@@ -263,6 +263,7 @@ def test_report_context_distinguishes_rejected_gpu_execution_from_accepted_scien
             "gpu_initial_free_memory_mib": 50_901, "gpu_latest_free_memory_mib": 50_901,
             "gpu_minimum_free_memory_mib": 50_901, "pressure_exceeded": False,
             "pressure_attribution": None,
+            "gpu_activity": usage["gpu_activity"],
             "owned_memory": usage["owned_memory"]},
         "canonical_outcome": {"outcome_id": "outcome-one",
             "outcome": "INTEGRITY_REJECTED", "validation_code": "artifact_inventory_mismatch",
