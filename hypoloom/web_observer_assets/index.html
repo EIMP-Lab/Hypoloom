@@ -429,12 +429,12 @@
       <p id="trends-empty" class="panel-copy" role="status" hidden data-i18n>No recorded buckets overlap this interval. Choose another interval.</p>
       <div id="trends-content" hidden>
         <section class="trend-card"><h3 data-i18n>Experiment and Agent concurrency</h3><p class="panel-copy" data-i18n>Solid: occupancy at bucket end. Dashed: peak within bucket.</p><div id="trends-concurrency-legend" class="trend-legend"></div><div id="trends-concurrency" class="trend-chart"></div></section>
-        <section class="trend-card"><h3 data-i18n>Requests per minute</h3><div id="trends-rpm-legend" class="trend-legend"></div><div id="trends-rpm" class="trend-chart"></div></section>
+        <section class="trend-card"><h3 id="trends-rate-title" data-i18n>Requests per minute</h3><button id="trends-rate-switch" type="button" hidden></button><div id="trends-rpm-legend" class="trend-legend"></div><div id="trends-rpm" class="trend-chart"></div></section>
       </div>
       <section id="trends-navigator" class="trend-navigator" hidden aria-labelledby="trends-navigation-title">
         <div class="trend-navigation-heading"><h3 id="trends-navigation-title" data-i18n>Time window</h3><button id="trends-window-reset" type="button" data-i18n>View entire run</button></div>
         <p id="trends-selection" class="trend-selection"></p>
-        <p class="trend-overview-label" data-i18n>Total RPM · entire run</p>
+        <p id="trends-overview-label" class="trend-overview-label" data-i18n>Total RPM · entire run</p>
         <div id="trends-window-track" class="trend-window-track">
           <div id="trends-overview" aria-hidden="true"></div>
           <div id="trends-window-before" class="trend-window-shade"></div><div id="trends-window-after" class="trend-window-shade"></div>

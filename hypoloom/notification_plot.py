@@ -95,20 +95,31 @@ def render(trends, language):
         axis.set_facecolor("white")
         axis.grid(axis="y", color="#e2e8f0")
         axis.spines[["top", "right"]].set_visible(False)
-    rpm.plot(x, values([p["rpm"] for p in points]), color="#172554", linewidth=2.2, label=tr("总 RPM", "Total RPM"))
-    incomplete = any(p["rpm"] is None for p in points)
+    coverage = trends.get("coverage", {})
+    native = bool(coverage.get("subscription_starts"))
+    starts_only = native and not coverage.get("api_attempts")
+    rate = "subscription_starts_per_minute" if starts_only else "rpm"
+    count = "subscription_starts" if starts_only else "requests"
+    label = tr("订阅启动总量", "Subscription starts") if starts_only else "API RPM" if native else tr("总 RPM", "Total RPM")
+    rpm.plot(x, values([p[rate] for p in points]), color="#172554", linewidth=2.2, label=label)
+    if native and not starts_only:
+        rpm.plot(x, [p["subscription_starts_per_minute"] for p in points], color="#b45309",
+                 linestyle="--", label=tr("订阅启动次数/分钟", "Subscription starts/min"))
+    incomplete = not starts_only and any(p["rpm"] is None for p in points)
     if incomplete:
         rpm.plot(x, [p["rpm_lower_bound"] for p in points], linestyle=":", color="#64748b", label=tr("总量已知下界", "Total known lower bound"))
-    experts = sorted(trends["experts"], key=lambda e: sum(e["requests"][i] for i in indices), reverse=True)
+    experts = sorted(trends["experts"], key=lambda e: sum(e[count][i] for i in indices), reverse=True)
     for series in experts[:8]:
         # Identifiers are literal labels, never matplotlib math expressions.
         label = str(series["role"]).replace("$", "＄").replace("\n", " ")[:32]
-        rpm.plot(x, values([series["rpm"][i] for i in indices]), linewidth=1.2, alpha=.85, label=label)
-    for key, label in (("grounding", "Grounding"), ("other", tr("其他任务", "Other tasks"))):
+        rpm.plot(x, values([series[rate][i] for i in indices]), linewidth=1.2, alpha=.85, label=label)
+    for key, label in (("grounding", "Grounding"), ("verifier", "Verifier"), ("other", tr("其他任务", "Other tasks"))):
+        if key not in trends:
+            continue
         series = trends[key]
-        if any(series["requests"][i] or series["incomplete_attempts"][i] for i in indices):
-            rpm.plot(x, values([series["rpm"][i] for i in indices]), linestyle="--", linewidth=1, label=label)
-    rpm.set_ylabel("RPM")
+        if any(series[count][i] or series["incomplete_attempts"][i] for i in indices):
+            rpm.plot(x, values([series[rate][i] for i in indices]), linestyle="--", linewidth=1, label=label)
+    rpm.set_ylabel(tr("每分钟次数", "Per minute") if native else "RPM")
     rpm.legend(loc="upper left", fontsize=8, ncols=3, framealpha=.9)
     for key, label, color in (("agents", "Agent", "#7c3aed"), ("experiments", tr("实验", "Experiments"), "#0891b2")):
         concurrency.step(x, [p[key] for p in points], where="pre", color=color, linewidth=1.8, label=label)
@@ -127,8 +138,14 @@ def render(trends, language):
     minutes = trends["interval_seconds"] / 60
     note = tr(f"RPM 为每 {minutes:g} 分钟桶的平均请求率（含重试）；缺失区间留空。并发为已绑定 Attempt 记录，不是存活检查。",
               f"RPM: {minutes:g}-minute bucket averages, including retries; missing capture leaves gaps. Bound Attempts, not process liveness.")
+    if starts_only:
+        note = tr(f"每 {minutes:g} 分钟折算订阅 Agent 启动频率，含重试和登录检查。订阅端未提供内部请求时间。",
+                  f"Subscription Agent starts averaged over {minutes:g} min, including retries and login checks. Internal request times unavailable.")
+    elif native:
+        note = tr("API RPM 和订阅启动次数分开显示。专家曲线仅含 API 流量，采集缺失处留空。",
+                  "API RPM and subscription starts are separate. Expert lines cover API traffic. Missing capture leaves gaps.")
     if len(experts) > 8:
-        note += tr("\n仅展示请求最多的 8 位专家；总 RPM 包含所有专家。", "\nOnly the 8 busiest experts are shown; total RPM includes all experts.")
+        note += tr("\n仅展示最活跃的 8 位专家，总量包含所有专家。", "\nOnly the 8 busiest experts are shown. Totals include all experts.")
     if trends.get("coverage", {}).get("loading"):
         note += tr("\n历史读取达到本次时限；未读区间尚不能确认是否缺失。", "\nHistory inspection reached its limit; unread intervals are not confirmed missing capture.")
     figure.text(.08, .045, note, fontsize=9, color="#475569")

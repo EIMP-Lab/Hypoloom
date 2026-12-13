@@ -89,6 +89,16 @@ that progress. Missing capture remains unknown, not zero traffic. Closed capture
 are revalidated at least once a minute; active captures are checked on each read.
 Restarting the observer discards only this disposable cache, not the source logs.
 
+**Requests per minute** uses timestamps from the API relay, including retries.
+For AGY, Codex and Claude Code subscriptions, the CLI can issue several model
+requests without exposing each request time. **Subscription Agent starts per
+minute** counts each process-bound Agent attempt once at its recorded start,
+including retries and attempts that fail a login check. The live header counts
+network admissions in a rolling 60-second window, so its values can differ.
+For a mixed run, switch between API RPM and subscription starts in the chart.
+The exported `subscription_starts` and `subscription_starts_per_minute` fields
+keep the count and rate separate from API requests.
+
 The Web observer reads its last complete observation while the next one is
 prepared in the background. **Preparing snapshot** means the first read is still
 in progress. **Connected · updating** means the connection works and a replacement
