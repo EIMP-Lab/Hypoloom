@@ -39,6 +39,15 @@ Host 先检查厂商域名和 DNS 返回的全部公网地址，再向代理请�
 
 切换端口时，请分别检查订阅注册表、`methodology.yaml` 中的 `literature.proxy_url` 和 `notify.yaml` 中的 `proxy_url`。变更注册表后请使用新的运行 ID。
 
+### Antigravity 订阅调用失败
+
+登录、配额和模型列表查询成功后，服务商仍可能拒绝推理请求。请在监控界面查看失败调用的诊断。Hypoloom 在沙箱内解析最终结果和长度受限的 CLI 错误输出，只保留已识别的类别、数字状态码、重试建议和固定说明。仅凭退出码无法判定地区限制。
+
+- 遇到 `subscription_region_unsupported`，请核对服务商支持的地区，或为新任务选择可用的服务商。若紧接着要用同一订阅模型生成最终报告，Host 会在本地记录原因，跳过该次调用。另行指定的其他报告模型仍可执行。
+- 遇到 `subscription_model_unavailable`，请用 `agy models` 核对模型标识。遇到 `subscription_access_denied` 或 `subscription_quota_exhausted`，请用 `agy login --status` 和 `agy usage` 核对权限和配额。确定性错误会停止当前节点的自动重试。临时限流、网络或服务故障保留有限次数的重试。
+
+若任务失败且未能生成通过验证的最终报告，可查看 `<state-root>/<run-id>/projection/FAILURE_REPORT.md`，也可导出研究视图。故障摘要列出近期失败记录，保留原有科研结论。
+
 ## 2. 在个人 Profile 中保存分工
 
 在 `profiles/local/<课题名>/methodology.yaml` 顶层添加以下可选字段，与 `runtime` 同级。这个例子让 Claude 使用 API 做独立检验，另外两家用订阅。未指定厂商的阶段沿用 `experts.yaml` 的模型或本地配置的 `default_model` 所属厂商。

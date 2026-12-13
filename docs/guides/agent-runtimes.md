@@ -39,6 +39,15 @@ For selected subscription providers with a proxy, `inspect`, launch preview and 
 
 When switching ports, check the provider registry, `literature.proxy_url` in `methodology.yaml` and `proxy_url` in `notify.yaml` separately. Use a new run ID after changing the registry.
 
+### Antigravity subscription errors
+
+Login, quota and model-list checks can succeed even when the provider refuses inference. For a failed call, check the monitor's attempt diagnostics. Hypoloom reads the terminal result and a bounded tail of CLI errors in the sandbox. It retains only recognized categories, numeric codes, retry guidance and fixed explanations. The exit code alone cannot identify a regional restriction.
+
+- For `subscription_region_unsupported`, check whether the service supports your location or select an available provider for a new run. If the same subscription model would immediately be used for the final report, the Host records the refusal locally and skips that call. A different report model can still run.
+- For `subscription_model_unavailable`, check the exact selector with `agy models`. For `subscription_access_denied` or `subscription_quota_exhausted`, verify access and quota with `agy login --status` and `agy usage`. Permanent errors stop automatic retries for the affected node. Temporary rate limits and network or service failures keep bounded retries.
+
+If the run fails without an accepted final report, look for `<state-root>/<run-id>/projection/FAILURE_REPORT.md` or export the research view. This diagnostic summary lists recent failed attempts and preserves the recorded scientific verdict.
+
 ## 2. Save choices in a personal Profile
 
 Add this optional top-level block next to `runtime` in `profiles/local/<profile>/methodology.yaml`. This example uses the Claude API for verification and subscriptions for the other providers. Unassigned stages in mixed mode follow `experts.yaml` or the provider of the registry's `default_model`.
