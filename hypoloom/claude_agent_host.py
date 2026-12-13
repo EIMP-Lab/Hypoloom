@@ -1105,6 +1105,8 @@ class ProcessAgentHost:
                 failure_code = "invalid_subscription_usage"
             elif "subscription_proxy_error" in diagnostics:
                 failure_code = str(diagnostics["subscription_proxy_error"])
+            elif "subscription_client_error" in diagnostics:
+                failure_code = diagnostics["subscription_client_error"]["code"]
             else:
                 failure_code = "nonzero_exit"
         if reason is None and final_text_output:

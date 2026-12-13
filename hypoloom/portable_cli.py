@@ -310,15 +310,15 @@ def tool_instructions(options):
     )
 
 
-def _subscription_failure(code, **details):
+def _subscription_failure(kind, **details):
     # The Host consumes this small envelope on nonzero exit. Never forward
     # native stderr, account details, the response, or arbitrary event fields.
-    print(json.dumps({"subscription_failure": code, **details}))
+    print(json.dumps({"subscription_failure": kind, **details}))
     raise SystemExit(1)
 
 
 def run(options):
-    from contextlib import ExitStack
+    from contextlib import ExitStack, nullcontext
 
     from native_output import call_validator
 
@@ -329,7 +329,13 @@ def run(options):
         url = None
         if native:
             from network_proxy import NetworkBridge
-            from subscription_cli import SubscriptionUsageError, check_account, observe
+            from subscription_cli import (
+                SubscriptionUsageError,
+                antigravity_failure,
+                check_account,
+                diagnostic_stderr,
+                observe,
+            )
 
             proxy = stack.enter_context(NetworkBridge("/account.sock", timeout_seconds=options["wall"]))
             environment.update(
@@ -370,15 +376,20 @@ def run(options):
                     if options["adapter"] in ("codex", "claude")
                     else json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
                 )
-                proc = subprocess.run(
-                    command,
-                    input=payload.encode(),
-                    stdout=events,
-                    env=environment,
-                    cwd=("/workspace" if native else _HOME),
-                    check=False,
-                    stderr=subprocess.DEVNULL if native else None,
-                )
+                agy = native and options["adapter"] == "antigravity"
+                capture = diagnostic_stderr(agy) if native else nullcontext((None, None))
+                with capture as (stderr, tail):
+                    proc = subprocess.run(
+                        command,
+                        input=payload.encode(),
+                        stdout=events,
+                        env=environment,
+                        cwd=("/workspace" if native else _HOME),
+                        check=False,
+                        stderr=stderr,
+                    )
+                if agy and (failure := antigravity_failure(events, tail, proc.returncode)):
+                    _subscription_failure("client_exit", exit_code=proc.returncode, **failure)
                 if native and proc.returncode:
                     _subscription_failure("client_exit", exit_code=proc.returncode)
                 if proc.returncode or events.tell() > _LIMIT:

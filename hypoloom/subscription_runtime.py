@@ -252,7 +252,12 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
 
 def subscription_failure(output, route, *, proxy_failure=None):
     """Decode only errors emitted by the trusted runner, never vendor stderr."""
-    from .subscription_cli import token_counters
+    from .subscription_cli import (
+        AGY_STATUSES,
+        AGY_TERMINAL_ERRORS,
+        AGY_TRANSIENT_ERRORS,
+        token_counters,
+    )
 
     packet = json.loads(output)
     if not isinstance(packet, dict):
@@ -285,6 +290,21 @@ def subscription_failure(output, route, *, proxy_failure=None):
             "Check the CLI login and provider network access."
         }
     if error == "client_exit" and type(packet.get("exit_code")) is int:
+        code = packet.get("code")
+        messages = AGY_TERMINAL_ERRORS | AGY_TRANSIENT_ERRORS
+        if route.adapter == "antigravity" and isinstance(code, str) and code in messages:
+            detail = {"code": code, "exit_code": packet["exit_code"]}
+            if packet.get("source") in ("AGY_ERROR", "result", "stderr"):
+                detail["source"] = packet["source"]
+            if isinstance(packet.get("status"), str) and packet["status"] in AGY_STATUSES:
+                detail["status"] = packet["status"]
+            if type(packet.get("retryable")) is bool:
+                detail["retryable"] = packet["retryable"]
+            http = packet.get("http_status")
+            if type(http) is int and 400 <= http <= 599:
+                detail["http_status"] = http
+            prefix = "Antigravity" + (f" HTTP {http}" if "http_status" in detail else "")
+            return {"subscription_client_error": detail, "provider_diagnostic": f"{prefix}. {messages[code]}"}
         return {"provider_diagnostic": f"{route.adapter} exited with code {packet['exit_code']}"}
     return {}
 
