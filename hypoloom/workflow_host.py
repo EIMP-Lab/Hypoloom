@@ -28,6 +28,7 @@ from .context_management import continuation_observation
 from .design_checkpoint import checkpoint as design_checkpoint, handoff as design_handoff
 from .agent_budget import AgentChargeCache, agent_attempt_limits, agent_attempts_exhausted, authoring_wall_budget, effect_attempt_cap, fold_agent_attempts, profile_agent_budget, profile_role_cap, remaining_agent_budget, role_agent_budget_state, stage_token_budget, usage_projection, validate_new_run_budget, wallclock_expired, wallclock_remaining_seconds
 from .research_pause import REASON, check_resume, read_pause
+from .quota_control import SubscriptionQuotas
 from .agent_context import RETRYABLE_AGENT_FAILURES as _RETRYABLE_AGENT_FAILURES, RETRYABLE_MODEL_FAILURES as _RETRYABLE_MODEL_FAILURES, agent_failure_stage as _agent_failure_stage, agent_retry_class as _agent_retry_class, agent_retry_inputs, candidate_failure_retryable, draft_repair_inputs, infrastructure_retry_request, preflight_origin, rendezvous_inputs, result_analysis_inputs, retryable_agent_validation_details, unresolved_query_plan_validation, validated_draft_source
 from .artifacts import (AgentArtifactKey, ArtifactDurabilityError, ArtifactError, ArtifactKey, ArtifactPublication, ArtifactPublisher, inventory_relative_paths)
 from .backup_restore import create_quiesced_backup
@@ -153,6 +154,7 @@ class WorkflowHost:
         self.private_settings_path = private_settings_path
         if private_settings_path is not None and (private_settings_path != state_root / PRIVATE_SETTINGS_NAME or agent_runtime is None or agent_runtime.settings_path != private_settings_path):
             raise ValueError("private settings must bind this Host's private companion")
+        self.quotas = SubscriptionQuotas(agent_runtime)
         self.agent_runtime = agent_runtime; self.agent_model = validate_claude_model_selector(agent_model) if agent_model is not None else None
         if (agent_runtime is None) != (agent_model is None) or agent_runtime is not None and local_agent is not None: raise ValueError("Runtime, model and local Agent adapter configuration is inconsistent")
         if provider_environment is not None and not isinstance(provider_environment, Mapping): raise TypeError("provider_environment must be a mapping")
@@ -287,6 +289,7 @@ class WorkflowHost:
         except Exception as exc:
             self._record_exception(exc, phase="close"); raise
     def _close(self) -> None:
+        self.quotas.close()
         if self._tick_work is not None:
             self._tick_work.close()
             self._tick_work = None
@@ -623,7 +626,7 @@ class WorkflowHost:
         return self.store.cached_read(("participant-controls", run_id), lambda: fold_participant_controls(self.store.inspect(
             "SELECT * FROM workflow_transitions WHERE run_id=? AND workflow_kind='RUN' ORDER BY revision", (run_id,)),
             self._research_contract(run_id).role_ids))
-    def _control_participant(self, request: ControlRequest) -> ControlResponse:
+    def _control_participant(self, request: ControlRequest, *, quota=None) -> ControlResponse:
         from .participant_controls import ParticipantScope, supports_participant_controls
         payload = request.payload
         if set(payload) != {"run_id", "scope", "reason"} | ({"text"} if request.command == "INJECT" else set()):
@@ -648,7 +651,8 @@ class WorkflowHost:
         command = {"PAUSE": Command.PAUSE_PARTICIPANT, "RESUME": Command.RESUME_PARTICIPANT, "INJECT": Command.INJECT_NOTE}[request.command]
         # Verify external dependencies outside the write transaction. The Host
         # is the sole writer. Exact replays must return their committed receipt.
-        if research and request.command == "RESUME" and self._tool_command(request.request_id) is None:
+        fresh_resume = research and request.command == "RESUME" and self._tool_command(request.request_id) is None
+        if fresh_resume:
             head = self.store.latest_transition(run_id)
             if (head and head["revision"] == request.expected_revision
                     and read_pause(self.store, run_id).requested):
@@ -663,7 +667,7 @@ class WorkflowHost:
                 if read_pause(self.store, run_id).requested != (request.command == "RESUME"):
                     raise ValueError("research pause state changed")
             row = self._transition_record(tx, run_id, run_id, "RUN", command, RunState(head["state"]),
-                request.request_id, payload={"participant_control": control})
+                request.request_id, payload={"participant_control": control, **({"quota": quota} if quota else {})})
             tx.append_transition(row)
             if research:
                 return {"status": "accepted", "revision": row["revision"], "result": {"run_id": run_id,
@@ -672,6 +676,8 @@ class WorkflowHost:
                 "run_state": head["state"], "participant_controls": self._participant_controls(run_id).to_dict()}}
         stored = self.store.execute_command({"command_id": request.request_id, "run_id": run_id, "workflow_id": run_id,
             "expected_revision": request.expected_revision, "command_type": command.value, "request": request.to_mapping()}, operation)
+        if fresh_resume:
+            self.quotas.resumed(run_id)
         if research and self.shared_gpu is not None:
             self.resource_controls.reconcile(run_id)
         return ControlResponse.accepted(request.request_id, stored.revision, stored.result or {})
@@ -851,6 +857,8 @@ class WorkflowHost:
         scheduling = self._agent_scheduling.get(run_id)
         result["agent_scheduling"] = None if scheduling is None else {
             "observed_at": scheduling["observed_at"], "tasks": list(scheduling["tasks"].values())}
+        if self.quotas.sources:
+            result["subscription_quota"] = self.quotas.status(run_id)
         result["provider_retry"] = self._provider_retry_status(run_id)
         from .provider_traffic import for_run
         result['provider_traffic'] = for_run(self, run_id).snapshot() if self.agent_runtime is not None else None
@@ -1006,6 +1014,8 @@ class WorkflowHost:
         yield False
         self._cancel_wallclock_expired_effects()
         progressed = self._poll_agents()
+        if self.quotas.sources and self.stop_request is None:
+            self.quotas.tick(self, {r for r in active_at_start if self.store.latest_transition(r)["state"] in {"CREATED", "ACTIVE", "WAITING_HUMAN"}})
         yield progressed
         self._diagnostic_context = {"phase": "poll_processes"}
         if self._poll_processes(): progressed = True
@@ -2423,6 +2433,8 @@ class WorkflowHost:
         adapter_version = routed_identity[0] if routed_identity else CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
         if retry.get("pending") and adapter_version == AGY_SUBSCRIPTION:
             return note("provider_backoff")
+        if run_state != RunState.STOPPING.value and self.quotas.blocked(self, run_id, selected_model):
+            return note("subscription_quota")
         if replay_request is None:
             if isinstance(task, ResearchNodeTask) and command in {AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT, AgentCommand.EXPERIMENT_EXECUTION, AgentCommand.RESULT_ANALYSIS}:
                 inputs += self.verification.feedback(run_id, role, component_id, task.command_id)
@@ -2596,6 +2608,7 @@ class WorkflowHost:
         # Waiting for owned Processes, retrieval or an existing Attempt is not
         # a dispatch. Counting those visits can starve ready peers every tick.
         self._agent_dispatches += 1
+        self.quotas.admitted(self, request)
         note("budget_exhausted" if rejected else "admitted")
         self._diagnostic_context = {"phase": "agent_launch", "run_id": run_id, "command_id": task.command_id, "attempt_id": attempt_id}
         if rejected:
@@ -2698,6 +2711,7 @@ class WorkflowHost:
                     component_id: str, method_family_id: str | None = None,
                     rendezvous: RendezvousRequest | None = None) -> None:
         if read_pause(self.store, run_id).requested or self._provider_retry_pending(run_id): return
+        if self.quotas.blocked(self, run_id, self.agent_model): return
         if self.resource_controls.pauses_planning(run_id, component_id, command.value): return
         lifecycle_command = {AgentCommand.PROPOSE_HYPOTHESIS: Command.REQUEST_HYPOTHESIS_CANDIDATE, AgentCommand.DRAFT_EXPERIMENT_SPEC: Command.REQUEST_SPEC_CANDIDATE, AgentCommand.ANSWER_RENDEZVOUS: Command.REQUEST_RENDEZVOUS}[command]
         if (command is AgentCommand.ANSWER_RENDEZVOUS) != (rendezvous is not None): raise OperationalHalt("rendezvous request/command mismatch")
@@ -2817,6 +2831,7 @@ class WorkflowHost:
             tx.open_attempt({"attempt_id": attempt_id, "run_id": run_id, "workflow_id": owner_id,
                 "command_id": effect_command_id, "kind": "AGENT", "attempt_ordinal": ordinal,
                 "host_generation": self.generation, "started_at": time.time(), "payload": intent})
+        self.quotas.admitted(self, request)
         if rejected:
             self._agent_failure(request, AttemptTerminalReason.FAILED, "profile_budget_exhausted",
                 retryable=False, details={"budget_rejected": True}); return
@@ -3122,6 +3137,8 @@ class WorkflowHost:
             observation = self.agent_runtime.poll(handle)
             if observation is None: continue
             progressed = True; self.running_agents.pop(attempt_id, None)
+            if observation.response is not None:
+                self.quotas.observed(self, handle.request, observation.diagnostics)
             details = {"returncode": observation.returncode, "pid": observation.pid, "process_group_id": observation.process_group_id, "failure_code": observation.failure_code, "diagnostics": dict(observation.diagnostics)}
             if handle.request.schema_version >= 11 and hasattr(handle.tool_workspace, "finish_node"):
                 try:
@@ -3176,9 +3193,11 @@ class WorkflowHost:
         observation = {**dict(details or {}), "failure_code": code, "failure_stage": _agent_failure_stage(code, details), "retry_class": retry_class,
             **self._grounding_completed_web_metadata(request),
             **({"session": self.agent_session_metadata[request.attempt_id]} if request.attempt_id in self.agent_session_metadata else {})}
+        waiting = self.quotas.defer(self, request, code, observation)
         with self.store.transaction() as tx:
             observation.update(design_checkpoint(tx, request, observation))
             tx.close_attempt(request.attempt_id, terminal_reason=reason, ended_at=time.time(), payload=observation)
+            if waiting: return
             from .literature_recovery import deferred_attempt
             if deferred_attempt(observation) and tx.latest_transition(request.run_id)["state"] in {"CREATED", "ACTIVE"}:
                 return  # Shared literature availability owns recovery; no node exhaustion.

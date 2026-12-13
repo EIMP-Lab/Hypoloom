@@ -122,9 +122,13 @@ def review(root: Path, run_id: str, action=None):
         item["host"] = "online"
         usage = status.get("agent_usage") or {}
         item["tokens"] = (usage.get("profile_cumulative") or {}).get("tokens")
+        if status.get("subscription_quota"):
+            item["subscription_quota"] = status["subscription_quota"]
         current = status.get("research_pause")
         if current is not None:
             item["mode"] = REASON
+            if current.get("quota"):
+                item["quota_hold"] = current["quota"]
             if current["requested"] != item["requested"]:
                 blockers.append("stale_status")
             item["phase"] = current["phase"]

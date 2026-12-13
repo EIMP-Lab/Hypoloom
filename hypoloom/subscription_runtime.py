@@ -147,20 +147,11 @@ class SubscriptionProtocol:
         self.effort = effort
 
 
-def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket, session_root, extra_paths):
-    """Launch the filesystem/tool worker and the CLI as siblings under the existing process guardian."""
-    from . import (
-        native_output,
-        network_proxy,
-        portable_cli,
-        subscription_cli,
-        subscription_context,
-    )
+def account_sandbox(bwrap, route, network_socket, modules, extra_paths=()):
+    """Share the same login, isolation and network boundary with quota reads."""
     from .full_cc_runtime import runtime_mounts
 
     route.check_login()
-    directory = network_socket.parent / "mcp"
-    directory.mkdir(mode=0o700)
     native = [
         str(bwrap),
         "--unshare-all",
@@ -189,14 +180,9 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
     # No research paths, project config, personal home, account keyring, or unrelated logins.
     for source, target in runtime_mounts(extra_paths):
         native.extend(("--ro-bind", str(source), target))
-    for module in (native_output, network_proxy, portable_cli, subscription_cli, subscription_context):
+    for module in modules:
         source = Path(module.__file__).resolve()
         native.extend(("--ro-bind", str(source), "/runtime/" + source.name))
-    # A single disposable file, inaccessible to the workspace worker. The Host
-    # validates its counters before publishing anything in diagnostics.
-    snapshot = network_socket.parent / subscription_context.SNAPSHOT
-    snapshot.touch(mode=0o600, exist_ok=False)
-    native.extend(("--bind", str(snapshot), "/" + snapshot.name))
     name = "agy" if route.adapter == "antigravity" else route.adapter
     native.extend(
         (
@@ -207,20 +193,47 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
             str(route.login_file),
             "/home/agent/" + LOGIN_FILES[route.adapter],
             "--ro-bind",
-            str(directory),
-            "/bridge",
-            "--ro-bind",
             str(network_socket),
             "/account.sock",
+            "--ro-bind",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/certs/ca-certificates.crt",
+        )
+    )
+    return native
+
+
+def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket, session_root, extra_paths):
+    """Launch the filesystem/tool worker and the CLI as siblings under the existing process guardian."""
+    from . import (
+        native_output,
+        network_proxy,
+        portable_cli,
+        subscription_cli,
+        subscription_context,
+        subscription_quota,
+    )
+
+    native = account_sandbox(bwrap, route, network_socket,
+        (native_output, network_proxy, portable_cli, subscription_cli, subscription_context, subscription_quota), extra_paths)
+    directory = network_socket.parent / "mcp"
+    directory.mkdir(mode=0o700)
+    # A single disposable file, inaccessible to the workspace worker. The Host
+    # validates its counters before publishing anything in diagnostics.
+    snapshot = network_socket.parent / subscription_context.SNAPSHOT
+    snapshot.touch(mode=0o600, exist_ok=False)
+    native.extend(("--bind", str(snapshot), "/" + snapshot.name))
+    native.extend(
+        (
+            "--ro-bind",
+            str(directory),
+            "/bridge",
             "--ro-bind",
             str(output_socket),
             "/output-validation.sock",
             "--bind",
             str(session_root),
             "/sessions",
-            "--ro-bind",
-            "/etc/ssl/certs/ca-certificates.crt",
-            "/etc/ssl/certs/ca-certificates.crt",
             "--symlink",
             "/bin/bash",
             "/bin/sh",
@@ -331,6 +344,12 @@ def subscription_failure(output, route, *, proxy_failure=None):
             messages.update(SUBSCRIPTION_LOGIN_ERRORS)
             if not isinstance(code, str) or code not in messages:
                 code = "subscription_login_unavailable"
+        if (route.adapter == "claude" and error == "client_exit" and packet.get("source") == "rate_limit_event"
+                and code == "subscription_rate_limited"):
+            from .subscription_quota import validated
+            return {"subscription_client_error": {"code": code, "source": "rate_limit_event"},
+                    "quota_windows": validated("claude", packet.get("quota_windows", [])),
+                    "provider_diagnostic": messages[code]}
         if route.adapter in ("codex", "antigravity") and isinstance(code, str) and code in messages:
             detail = {"code": code}
             if type(packet.get("exit_code")) is int:
@@ -368,6 +387,9 @@ def normalize_subscription(output, route, *, diagnostics=None):
         or packet.get("model") != route.model
     ):
         raise ValueError("invalid native completion")
+    if diagnostics is not None and route.adapter == "claude" and packet.get("quota_windows"):
+        from .subscription_quota import validated
+        diagnostics["quota_windows"] = validated("claude", packet["quota_windows"])
     values = packet["meter"]
     for key in ("turns", "input", "output", "cached", "created"):
         if type(values[key]) is not int or values[key] < 0:

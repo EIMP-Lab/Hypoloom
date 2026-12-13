@@ -754,3 +754,27 @@ button:disabled { opacity: .4; cursor: default; }
 .skill-evolution { margin-top: .6rem; border-left: 3px solid var(--accent, #78dcff); }
 .skill-change { margin: .4rem 0; overflow-wrap: anywhere; }
 .skill-call { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; border-bottom: 1px solid var(--line); padding: .5rem 0; }
+
+/* Native remaining limits, distinct from the run's cumulative token count. */
+#subscription-quotas { margin: .8rem 0; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.quota-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem; justify-content: space-between; }
+.quota-heading h3 { margin: 0; }
+.quota-heading span, .quota-reset { color: var(--muted); font-size: .69rem; }
+#quota-control { color: var(--amber); }
+#quota-groups, #quota-series { display: grid; gap: .6rem; margin-top: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem),1fr)); }
+.quota-group { min-width: 0; padding: .65rem .8rem; background: var(--panel-deep); border: 1px solid var(--line); border-radius: 7px; }
+.quota-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .7rem; padding-top: .45rem; }
+.quota-row > :first-child { min-width: 3.1rem; }
+.quota-power { display: inline-flex; align-items: center; gap: .8rem; color: var(--green); }
+.quota-reset { margin-left: auto; }
+.quota-power[data-band=empty] { color: var(--red); }
+.quota-power[data-band=low] { color: #ffac63; }
+.quota-power[data-band=warn] { color: #efca72; }
+.quota-power[data-band=unknown] { color: var(--muted); }
+.quota-power[data-band=unknown] .quota-battery { border-style: dashed; justify-content: center; }
+.quota-battery { display: inline-flex; align-items: center; position: relative; width: 4.1rem; height: 1.1rem; padding: 2px; border: 2px solid currentColor; border-radius: 4px; }
+.quota-battery::after { content: ""; position: absolute; right: -6px; width: 3px; top: 23%; height: 54%; background: currentColor; border-radius: 0 1px 1px 0; }
+.quota-fill { display: block; height: 100%; background: currentColor; }
+#quota-trends { margin-top: .6rem; color: var(--muted); }
+#quota-trends summary { cursor: pointer; }
+#quota-series svg { width: 100%; max-height: 6rem; display: block; }

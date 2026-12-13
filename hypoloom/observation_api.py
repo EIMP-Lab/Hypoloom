@@ -25,6 +25,7 @@ PRODUCT_EVENT_TYPES = frozenset({"run_started", "run_finished", "hypothesis_adde
     "new_best_result", "goal_verdict_recorded",
     "provider_auth_cooldown", "provider_auth_resumed",
     "provider_waiting", "provider_retry_requested", "provider_recovered",
+    "subscription_low", "subscription_paused", "subscription_recovered", "subscription_resumed",
     "literature_waiting", "literature_retry_requested", "literature_recovered",
     "participant_pause_requested", "participant_resumed", "operator_note_injected",
     "resource_blocked", "resource_rechecked", "grounding_question", "grounding_answered"})
@@ -217,7 +218,12 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 result.append(_event("resource-control", row["workflow_id"], row["revision"], event,
                     row["created_at"], run_id, command_id=row["command_id"], **payload[field]))
         control = payload.get("participant_control")
-        if control:
+        if control and payload.get("quota") and control.get("reason") == "research":
+            kind = "subscription_paused" if control["action"] == "pause" else "subscription_resumed"
+            result.append(_event("quota-control", row["workflow_id"], row["revision"], kind,
+                row["created_at"], run_id, **payload["quota"]))
+            kind = None
+        elif control:
             kind = {"pause": "participant_pause_requested", "resume": "participant_resumed", "inject": "operator_note_injected"}[control["action"]]
             result.append(_event("participant-control", row["workflow_id"], row["revision"], kind,
                 row["created_at"], run_id, scope=control["scope"], reason=control["reason"], command_id=row["command_id"]))
@@ -273,7 +279,7 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
             login = (observation.get("diagnostics", {}).get("provider_failure") or {}).get("source") == "antigravity_login"
             if final:
                 values.update(recovery_exhausted=True, component_id=request.get("component_id"))
-            if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not login and not deferred_attempt(observation)):
+            if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not login and not observation.get("subscription_wait") and not deferred_attempt(observation)):
                 extra.append("error")
             if observation.get("failure_code") == "profile_budget_exhausted": extra.append("budget_warning")
             for kind in extra:
@@ -371,11 +377,12 @@ def build_product_observation(state_root: str | Path, run_id: str, *,
     run = {key: snapshot["status"].get(key) for key in
            ("run_state", "goal_verdict", "required_component_count", "required_assessment_count")}
     run["report_language"] = language.get("report_language", contract.get("goal", {}).get("language", "en"))
+    from .quota_history import events as quota_events
     return {"run_id": run_id, "observed_at": snapshot["observed_at"], "summary": snapshot["overview"],
             "run": run,
             "graph": product_graph(snapshot["hypotheses"], transitions), "experts": experts,
             "experiments": experiments, "participant_controls": controls, "final_report": accepted_report_view(run_id, attempts),
-            "events": product_events(run_id, facts, transitions, attempts, commands=commands)}
+            "events": product_events(run_id, facts, transitions, attempts, commands=commands) + list(quota_events(root, run_id))}
 
 
 def read_experiment_log(state_root: str | Path, run_id: str, experiment_id: str,

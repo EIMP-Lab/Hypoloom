@@ -52,6 +52,11 @@ PYTHONDONTWRITEBYTECODE=1 HYPOLOOM_RUNTIME_FAMILY=hypoloom \
 Never fall back to another runtime or an old research repository. An unsupported
 profile is a stopped Hypoloom admission. No legacy runtime bridge is provided.
 
+For a new subscription run, forward `--quota-auto-resume` only on explicit opt-in.
+Mention it in the review. It covers confirmed quota holds only. For status and
+resume, report the affected model group, remaining windows and reset times when
+known. A 429 alone does not identify a depleted window.
+
 ## Bootstrap init — aggregate checks, one reviewed launch
 
 `/autoresearch init` has no corresponding `hypoloom.cli init` subcommand.

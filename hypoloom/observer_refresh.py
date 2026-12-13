@@ -155,6 +155,10 @@ class ObserverRefresh:
                         observed_at = time.time()
                         overview = refresh_summary_clock(self._offline.overview,
                             self._offline.status['run_state'], observed_at)
+                        # Quota samples can change while a paused run has no SQLite writes.
+                        from .quota_history import history
+                        if series := history(self.root, self.run_id):
+                            overview = {**overview, "quota_history": series}
                         offline = replace(self._offline, observed_at=observed_at,
                             attempts=tuple(by_id.get(row.attempt_id, row) for row in self._offline.attempts),
                             overview={**overview, 'host_observation': host})

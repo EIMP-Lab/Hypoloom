@@ -64,6 +64,14 @@ Host 检查厂商白名单、443 端口和本机 DNS 返回的全部地址，发
 - `subscription_proxy_tunnel_failed` 表示 CONNECT 失败。请核对代理对目标类型的支持及上游连通性。AGY 订阅登录检查期间的故障按下文退避，其余调用沿用基础设施重试上限。
 - `models.subscription.codex` 显示所选模型是否在本机 CLI 缓存中，以及执行文件是否与 PATH 一致。缓存可能过期或缺失，`not_listed` 仅作提醒。请使用当前 CLI 和已登录账号可用的模型。明确不支持的模型会停止当前节点重试，网络故障和限流仍可有限重试。
 
+### 订阅额度窗口
+
+- Host 通过 [AGY 官方用量命令](https://antigravity.google/docs/cli/commands/usage/) `agy usage --json` 和 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `account/rateLimits/read` 查询额度，沿用配置的客户端、隔离登录和订阅代理。查询不发送模型提示词。同一 Host 的 Agent 和观察界面按供应商共享查询。通常每 60 秒刷新，模型调用限流或窗口到期时复查，查询失败会退避。
+- AGY 按模型组共享额度，多个 Gemini 模型可能消耗同一窗口。Codex 按返回的窗口长度标注，可能只有周额度。Claude Code 仅采集原生限流事件中明确标注窗口和使用率的数据，具体取决于客户端与会话。Host 无法在后台主动查询 Claude 额度，也不会自动解除 Claude 额度暂停。
+- TUI 和 Web 显示剩余比例，上下文和任务 token 用量单独统计。查询失败、重置时间已过或读数超过两分钟时，显示未知。Web 趋势图保留私有诊断中各窗口最近 180 次采样，调度器不会依据历史曲线决定是否恢复。
+- 所选模型组的窗口确认耗尽后暂停新任务并冻结研究计时，已启动的调用和实验可以收尾。模型生成时出现 429，会保留当前节点及输入，最终报告同样适用。冷却 30 秒后先放行一个待处理请求，再次受限则等待 60 秒。连续三轮受限且未确认额度耗尽时需人工核对。登录检查沿用下方独立的恢复策略。
+- Telegram 开启 `error` 通知后，可收到剩余 10% 时的预警、暂停和恢复通知。一个窗口恢复后，其他窗口仍可能受限。默认按 **s** 或用 `/autoresearch resume` 核对并恢复。新运行检查时显式传入 `--quota-auto-resume` 可允许自动解除已确认的 AGY 或 Codex 额度暂停。Host 将复查额度、进行中的任务、凭据、代理和资源。不会自动切换供应商或改用 API。
+
 ### Antigravity 订阅调用失败
 
 新启动的 Host 会单独处理 `agy login --status` 的失败。监控中的 `scope=antigravity_login` 只暂停新的 AGY 订阅调用。Codex、其他服务和已启动的实验可继续工作。

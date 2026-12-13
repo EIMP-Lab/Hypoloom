@@ -300,8 +300,28 @@ finish and spend quota. New model tasks, retries and experiment launches wait.
 ID, results, token usage and separate participant holds. If a Grounding question
 arrived during the pause, answer it before resuming.
 
-The review checks local credentials, configured proxy listeners and GPU access.
-It cannot confirm remote login validity, remaining subscription quota or future
+### Subscription quota
+
+The battery shows the account's remaining percentage for each reported model group
+and window. The TUI and Web show local reset times. Open **Remaining quota history**
+on the Web for recent readings. A question mark means a missing or stale reading.
+A provider can omit a window. Task token totals stay separate from subscription usage.
+
+New Hosts pause research when a configured subscription group is exhausted.
+An isolated generation limit triggers a new check and a cooldown. Three consecutive
+rate-limited rounds can also pause the run without confirming exhaustion.
+With Telegram `error` notifications enabled you can receive low quota, pause and
+recovery notices. Check the affected group before resuming with **s** or
+`/autoresearch resume RUN_ID`. A reset time alone cannot establish recovery.
+
+Manual recovery is the default. To opt in for a new run, include
+`--quota-auto-resume` in `/autoresearch init PROFILE` or the bootstrap inspection.
+Automatic recovery requires a live Host, a confirmed quota pause, fresh capacity
+in the affected window and successful local checks. Manual pauses and unconfirmed
+rate limits still need your review. [Provider details](docs/guides/agent-runtimes.md#subscription-windows).
+
+The review checks local credentials, configured proxy listeners, GPU access and
+available quota observations. It cannot guarantee remote sign-in or future
 GPU availability. If a managed Host is offline, approval can also restart its
 verified original bundle under user-systemd. This requires a single paused run,
 no open attempts and the original environment. Any failed check keeps the pause.

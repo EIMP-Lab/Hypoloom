@@ -492,6 +492,14 @@ def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentia
     options = dict(provider="codex", stage_provider=["grounding=antigravity"],
         provider_auth=["antigravity=subscription"]) if subscription else {}
     runtime = RoutedRuntime(config, **options)
+    from hypoloom import quota_control
+    from hypoloom.subscription_quota import window
+
+    reads = []
+    def read_quota(bwrap, route):
+        reads.append((route.model, route.auth, route.login_file))
+        return [window("Gemini", 300, 70)]
+    monkeypatch.setattr(quota_control, "probe", read_quota)
     report = admit_profile(profile, run_id="run", allow_gpu=False, verifier_model=args.verifier_model,
                            routing=runtime.plan if subscription else None)
     assert report.admitted
@@ -521,6 +529,12 @@ def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentia
             with monkeypatch.context() as patch:
                 patch.setattr(runtime.plan, "check_agent_proxies", lambda: pytest.fail("probe on replay"))
                 assert host.handle(creation) == reply
+            host.tick()
+            assert not seen
+            host.quotas.sources["antigravity"].future.result(timeout=3)
+            assert reads == [("gemini-local", "subscription", login)]
+        else:
+            assert not host.quotas.sources
         with pytest.raises(OperationalHalt, match="test stopped before process launch"):
             for _ in range(8):
                 host.tick()
@@ -543,6 +557,7 @@ def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, mon
     from hypoloom import agent_routing, cli
 
     repository, profile, args, _ = prepared
+    args.quota_auto_resume = use_exceptions
     before = {path.name: path.read_bytes() for path in profile.iterdir()}
     login = repository.parent / "login"
     login.write_text("fictional-login")
@@ -577,6 +592,8 @@ def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, mon
     argv = result["launch_argv"]
     resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
     assert resolved.agent_config == str(path)
+    assert resolved.quota_auto_resume is use_exceptions
+    assert result["effective_configuration"].get("quota_auto_resume", False) is use_exceptions
     billing = result["effective_configuration"]["models"]["subscription"]
     assert billing["api_fallback"] is False and "overages" in billing["excluded_from_usd_budget"]
     assert billing["accounting"] == "tokens_only"
@@ -594,6 +611,8 @@ def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, mon
     for key, action in (("profile_check", "profile-check"), ("host_start", "serve"), ("start", "start")):
         command = commands[key]
         parsed = cli.build_parser().parse_args(command[command.index(action):])
+        if action == "serve":
+            assert parsed.quota_auto_resume is use_exceptions
         assert agent_routing.options(parsed) == agent_routing.options(args)
     assert before == {path.name: path.read_bytes() for path in profile.iterdir()}
     assert not (repository / "state").exists()

@@ -43,6 +43,10 @@ _TITLES = {
     "debate_restarts_designated": ("💬", "辩论后重启已指定", "Post-debate restarts designated"),
     "new_best_result": ("📏", "实验指标记录", "Experiment metric recorded"),
     "goal_verdict_recorded": ("🎯", "GOAL 判定已记录", "GOAL verdict recorded"),
+    "subscription_low": ("🔋", "订阅额度偏低", "Low subscription quota"),
+    "subscription_paused": ("🪫", "订阅受限，研究已请求暂停", "Subscription hold requested"),
+    "subscription_recovered": ("🔋", "订阅窗口恢复可用", "Subscription window available"),
+    "subscription_resumed": ("🔋", "订阅额度恢复，研究已自动继续", "Research automatically resumed"),
     "provider_waiting": ("⚠️", "API 等待恢复", "API waiting for recovery"),
     "provider_retry_requested": ("🔄", "已请求 API 重试", "API retry requested"),
     "provider_recovered": ("✅", "API 已恢复", "API recovered"),
@@ -175,6 +179,27 @@ def event_text(event, observation):
         key = (payload.get("task") or {}).get("key") or {}
         if key.get("chain"):
             items.append(tr("研究路线 ", "Research chain ") + str(key["chain"]))
+    if kind.startswith("subscription_"):
+        from .quota_history import display_percent, label
+        items.append(" / ".join(filter(None, (payload.get("provider"), payload.get("group")))))
+        for window in payload.get("windows", [payload] if "minutes" in payload else []):
+            if kind == "subscription_resumed":
+                break
+            items.append(label(window["minutes"], zh) + tr(" 剩余 ", " remaining ") + display_percent(window["remaining"]))
+            if window.get("reset_at"):
+                items.append(tr("预计重置 ", "Expected reset ") + _when(window["reset_at"], zh))
+        if kind == "subscription_paused":
+            if payload.get("reason") == "subscription_rate_limited":
+                items.append(tr("多次限流，未确认额度耗尽。", "Repeated rate limits. Exhaustion is unconfirmed."))
+            if payload.get("reason") == "subscription_quota_exhausted":
+                items.append(tr("服务商报告额度耗尽。", "The provider reported quota exhaustion."))
+            if payload.get("auto_resume"):
+                items.append(tr("确认额度恢复且本地检查通过后自动继续。", "Automatic resume requires fresh quota and local checks."))
+            else:
+                items.append(tr("恢复后在 TUI 按 s，或使用 ", "When ready, press s in the TUI or use ") + "/autoresearch resume " + event["run_id"])
+        if kind == "subscription_recovered":
+            items.append(tr("请核对其他窗口和研究状态。", "Check the other windows and the research state."))
+            items.append("/autoresearch resume " + event["run_id"])
     if exhausted:
         items.append(tr("此节点已结束自动恢复。其他独立任务仍可继续，恢复服务后也不会自动重开这个节点。",
             "Automatic recovery ended for this task. Independent work can continue. Restoring access will not reopen the task."))

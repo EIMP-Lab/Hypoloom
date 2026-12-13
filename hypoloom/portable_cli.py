@@ -398,6 +398,18 @@ def run(options):
                         check=False,
                         stderr=stderr,
                     )
+                quota = []
+                if native and options["adapter"] == "claude" and events.tell() <= _LIMIT:
+                    from subscription_quota import claude_windows
+                    try:
+                        events.seek(0)
+                        quota, rejected = claude_windows(events)
+                        if rejected:
+                            _subscription_failure("client_exit", exit_code=proc.returncode,
+                                source="rate_limit_event", code="subscription_rate_limited", quota_windows=quota)
+                    except (ValueError, KeyError, TypeError):
+                        pass  # Missing optional telemetry cannot reject a completion.
+                    events.seek(0, 2)
                 if classify and (failure := classify(events, tail, proc.returncode)):
                     _subscription_failure("client_exit", exit_code=proc.returncode, **failure)
                 if native and proc.returncode:
@@ -457,6 +469,7 @@ def run(options):
                             "adapter": options["adapter"],
                             "final": final,
                             **({"meter": meter, "model": options["model"]} if native else {}),
+                            **({"quota_windows": quota} if quota else {}),
                         }
                     )
                 )

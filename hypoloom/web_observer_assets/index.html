@@ -152,6 +152,14 @@
 
     <section class="summary-panel" aria-label="All-run research totals">
       <div id="research-totals" class="research-totals"></div>
+      <section id="subscription-quotas" hidden>
+        <div class="quota-heading">
+          <h3 data-i18n>Subscription quota left</h3>
+          <span id="quota-control"></span>
+        </div>
+        <div id="quota-groups"></div>
+        <details id="quota-trends"><summary data-i18n>Remaining quota history</summary><div id="quota-series"></div></details>
+      </section>
       <p class="eyebrow" data-i18n>CUMULATIVE EXECUTION RELIABILITY · THIS RUN</p>
       <div id="run-reliability-preview" class="reliability-preview" aria-label="All-run cumulative execution reliability"></div>
       <details class="reliability-legend"><summary data-i18n>Metric &amp; stage legend</summary>

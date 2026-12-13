@@ -2786,3 +2786,32 @@ def test_browser_leader_advice_shows_sources_and_provided_inputs_without_adoptio
     page.wait("document.querySelector('#research-detail-content').textContent.includes('leader-advice')")
     assert "Source Attempt leader-advice" in page.text("#research-detail-content")
     page.screenshot(tmp_path / "leader-advice.png")
+
+
+def test_browser_native_quota_batteries_and_history(browser, tmp_path):
+    page = browser
+    page.wait("document.querySelector('#subscription-quotas').hidden")
+    page.evaluate("""fixture.snapshot.status.subscription_quota=[
+        {provider:'antigravity',at:Date.now()/1000,windows:[
+         {group:'Gemini',minutes:300,remaining:0,reset_at:Date.now()/1000+300},
+         {group:'Gemini',minutes:10080,remaining:45.55,reset_at:Date.now()/1000+604800}]},
+        {provider:'codex',at:Date.now()/1000,windows:[{group:'Codex',minutes:10080,remaining:75}]}];
+        fixture.snapshot.overview.quota_history=[{provider:'antigravity',group:'Gemini',minutes:300,
+          points:[[1700000000,88],[1700000060,44],[1700000120,0]]}];
+        fixture.snapshot.status.research_pause={requested:true,phase:'PAUSED',quota:{auto_resume:false}};
+        true""")
+    page.wait("document.querySelectorAll('.quota-battery').length===3")
+    assert page.evaluate("document.querySelector('.quota-power').dataset.band==='empty'")
+    assert page.evaluate("document.querySelectorAll('.quota-fill')[1].style.width==='45.55%'")
+    assert "5h" not in page.text("#quota-groups .quota-group:last-child")
+    assert "Manual resume" in page.text("#quota-control")
+    page.click("#language-toggle")
+    page.wait("document.querySelector('#subscription-quotas').textContent.includes('订阅剩余额度')")
+    page.click("#quota-trends summary")
+    page.wait("document.querySelector('#quota-series polyline')!==null")
+    page.screenshot(tmp_path / "quota.png")
+    page.evaluate("fixture.snapshot.status.subscription_quota[0].unavailable=true")
+    page.wait("document.querySelector('.quota-power').dataset.band==='unknown'")
+    assert "0%" not in page.text("#quota-groups .quota-group:first-child")
+    page.evaluate("fixture.snapshot.status.subscription_quota=[];fixture.snapshot.overview.quota_history=[];delete fixture.snapshot.status.research_pause")
+    page.wait("document.querySelector('#subscription-quotas').hidden")

@@ -802,6 +802,47 @@ def _research_state(snapshot):
     return (live or stored), legacy, bool(stored.get("legacy_requested") if legacy else (live or stored).get("requested"))
 
 
+def _quota_lines(status, *, now=None):
+    """The fill and label are remaining capacity, never inferred from token counts."""
+    from .quota_history import display_percent
+    now = time.time() if now is None else now
+    hold = (status.get("research_pause") or {}).get("quota") or {}
+    if hold:
+        yield tr("Auto-resume after checks") if hold.get("auto_resume") else tr("Manual resume · s")
+        if hold.get("reason") == "subscription_rate_limited":
+            yield tr("Repeated 429s · quota unconfirmed")
+    for sample in status.get("subscription_quota") or ():
+        source = {"antigravity": "AGY", "codex": "Codex", "claude": "Claude"}[sample["provider"]]
+        if not hold:
+            for wait in sample.get("waits", ()):
+                if wait["until"] > now:
+                    yield source + " " + tr("Rate limited · retry after {0}", format_local_time(wait["until"])[11:19])
+        at = sample.get("at")
+        stale = sample.get("stale") or (at and now - at > 120)
+        groups = {}
+        for row in sample.get("windows", ()):
+            groups.setdefault(row["group"], []).append(row)
+        if not groups:
+            yield f"{source}  [#9ab0bf]\\[   ?    ]╸[/] " + (tr("Checking quota") if sample.get("refreshing") else tr("Quota unknown"))
+        for group, rows in groups.items():
+            name = source if source == group else f"{source} / {group}"
+            age = tr("Updated {0}s ago", max(0, int(now - at))) if at else ""
+            yield f"[b]{escape(name)}[/]  [#9ab0bf]{age}[/]"
+            for w in rows:
+                mins, reset, p = w["minutes"], w["reset_at"], w["remaining"]
+                period = tr("5h") if mins == 300 else tr("Week") if mins == 10080 else f"{mins}m"
+                prefix = period + " " * max(1, 7 - Text(period).cell_len)
+                if stale or sample.get("unavailable") or (reset is not None and reset <= now):
+                    yield prefix + "[#9ab0bf]\\[   ?    ]╸[/] " + tr("Quota unknown")
+                    continue
+                units = max(1, round(p * 64 / 100)) if p else 0
+                fill = "█" * (units // 8) + (" ▏▎▍▌▋▊▉"[units % 8] if units % 8 else "")
+                color = "#ff8091" if not p else "#ffac63" if p < 10 else "#efca72" if p <= 20 else "#63d1ae"
+                when = format_local_time(reset)[5:16].replace("-", "/") if reset else "—"
+                yield (f"{prefix}[{color}]\\[{fill}[dim]{'░' * (8 - len(fill))}[/]]╸ {display_percent(p):>7}[/]  "
+                       + tr("Reset {0}", when))
+
+
 class SummaryPanel(CockpitPanel):
     def update_snapshot(self, snapshot: MonitorSnapshot) -> None:
         status, overview = snapshot.status, snapshot.overview or {}
@@ -966,6 +1007,7 @@ class SummaryPanel(CockpitPanel):
             from .literature_access_tui import access_summary
             health.append(escape(tr("Institutional access: ") + access_summary(status) + tr(" · i Status")))
         for title, section in ((tr("RESEARCH ACTIVITY"), activity), (tr("BUDGET & TOKENS"), budget_lines),
+                (tr("SUBSCRIPTION QUOTA LEFT"), list(_quota_lines(status))),
                 (tr("EXECUTION RELIABILITY"), reliability), (tr("RUN HEALTH"), health)):
             if section:
                 lines.extend(("", f"[#24566a]──[/] [b #9ab0bf]{title}[/]", *section))
