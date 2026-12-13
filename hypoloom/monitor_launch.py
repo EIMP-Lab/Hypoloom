@@ -294,6 +294,54 @@ def inspect_runs(
     return result
 
 
+def _ancestor_pids() -> set[int]:
+    """Follow only the launcher's own process tree, without reading environments."""
+    ancestors = set()
+    pid = os.getppid()
+    while pid > 1 and pid not in ancestors:
+        ancestors.add(pid)
+        try:
+            status = Path(f"/proc/{pid}/status").read_bytes()
+        except OSError:
+            break
+        parent = re.search(rb"^PPid:\s+([0-9]+)$", status, re.MULTILINE)
+        if not parent:
+            break
+        pid = int(parent[1])
+    return ancestors
+
+
+def _tmux_access_denied(stderr: str) -> bool:
+    return "Operation not permitted" in stderr or "Permission denied" in stderr
+
+
+def _parent_tmux_session(tmux: str) -> str | None:
+    """A captured agent shell can lose TMUX while still running under a pane."""
+    try:
+        panes = subprocess.run(
+            (tmux, "list-panes", "-a", "-F", "#{session_id} #{pane_pid}"),
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_TMUX_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if panes.returncode:
+        if _tmux_access_denied(panes.stderr):
+            print("monitor launcher: tmux_access_denied", file=sys.stderr)
+        return None
+    ancestors = _ancestor_pids()
+    sessions = set()
+    for row in panes.stdout.splitlines():
+        match = re.fullmatch(r"(\$[0-9]+) ([0-9]+)", row)
+        if match and int(match[2]) in ancestors:
+            sessions.add(match[1])
+    # Linked windows can put the same pane in multiple sessions.
+    return sessions.pop() if len(sessions) == 1 else None
+
+
 def _tmux_preflight(
     *, python: Path, working_directory: Path, monitor_argv: Sequence[str]
 ) -> None:
@@ -364,11 +412,14 @@ def launch(
         web_enabled=web_enabled,
     )
 
-    if not os.environ.get("TMUX"):
-        print(_external_command(selected_working_directory, monitor_argv))
-        return 0
-
     tmux = shutil.which("tmux")
+    target_session = ()
+    if not os.environ.get("TMUX"):
+        session = _parent_tmux_session(tmux) if tmux else None
+        if session is None:
+            print(_external_command(selected_working_directory, monitor_argv))
+            return 0
+        target_session = ("-t", f"{session}:")
     if tmux is None:
         raise MonitorLaunchError("tmux_not_found")
     _tmux_preflight(
@@ -379,6 +430,7 @@ def launch(
     tmux_command = (
         tmux,
         "new-window",
+        *target_session,
         "-P",
         "-F",
         "#{window_id}",
@@ -398,6 +450,8 @@ def launch(
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MonitorLaunchError("tmux_launch_failed") from exc
+    if completed.returncode and _tmux_access_denied(completed.stderr):
+        raise MonitorLaunchError("tmux_access_denied")
     target = completed.stdout.strip()
     if completed.returncode != 0 or _TMUX_TARGET.fullmatch(target) is None:
         raise MonitorLaunchError("tmux_launch_failed")

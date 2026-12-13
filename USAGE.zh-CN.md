@@ -55,7 +55,10 @@ Antigravity CLI 中如未显示该指令，可执行 `/skills reload`。也可�
 ```
 
 在 tmux 中，入口会打开新的 TUI 窗口。如果返回窗口编号 `@7`，可用
-`tmux select-window -t @7` 切换。未使用 tmux 时，请在交互终端执行返回的完整命令。
+`tmux select-window -t @7` 切换。在 Linux 上，即使 agy 的命令环境缺少 `TMUX`，
+启动器也会通过父进程匹配默认 tmux 服务器上的窗格。只有匹配到唯一会话才会自动开窗。
+若提示 `tmux_access_denied`，请在有权访问 tmux 的终端重试。若只返回一条命令，
+请在交互终端执行该完整命令。
 Host 已退出的运行仍可查看。运行 ID 重名时，用 `--state-root` 指定实际状态目录的绝对路径。
 也可直接启动观察界面。
 

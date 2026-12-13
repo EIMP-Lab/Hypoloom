@@ -2,6 +2,8 @@
 
 import json
 import shlex
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -29,6 +31,7 @@ def test_open_discovers_real_directory_and_preserves_terminal_flags(tmp_path, mo
     _failed_run(root)
     before = (root / "state.sqlite").read_bytes()
     monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
     opts = ["--working-directory", str(tmp_path), "--no-web", "--interval", "1.5"]
     assert monitor_launch.main([*opts, "--open", "study-1"]) == 0
     line = capsys.readouterr().out.strip()
@@ -40,6 +43,77 @@ def test_open_discovers_real_directory_and_preserves_terminal_flags(tmp_path, mo
     assert args[args.index("--state-root") + 1] == str(root)
     assert args[-3:] == ["--interval", "1.5", "--no-web"]
     assert (root / "state.sqlite").read_bytes() == before
+
+
+def test_ancestor_lookup_follows_nested_shells_and_stops_at_hidden_parent(monkeypatch):
+    def status(path):
+        if str(path) == "/proc/321/status":
+            return b"Name:\tbash\nPPid:\t123\nUid:\t1000\n"
+        if str(path) == "/proc/123/status":
+            return b"Name:\tagy\nPPid:\t42\n"
+        assert str(path) == "/proc/42/status"
+        raise PermissionError
+
+    monkeypatch.setattr(monitor_launch.os, "getppid", lambda: 321)
+    monkeypatch.setattr(Path, "read_bytes", status)
+    assert monitor_launch._ancestor_pids() == {321, 123, 42}
+
+
+@pytest.mark.parametrize("inherited", [True, False])
+def test_open_in_agent_pane_targets_its_session(tmp_path, monkeypatch, capsys, inherited):
+    root = tmp_path / "state" / "selected"
+    _failed_run(root)
+    monkeypatch.setenv("TMUX", "/tmp/example,123,0" if inherited else "")
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setattr(monitor_launch.shutil, "which", lambda _: "/bin/tmux")
+    monkeypatch.setattr(monitor_launch, "_ancestor_pids", lambda: {123, 321})
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[1])
+        if argv[1] == "list-panes":
+            return subprocess.CompletedProcess(argv, 0, "$2 456\n$9 321\n")
+        if argv[1] == "new-window":
+            if inherited:
+                assert "-t" not in argv
+            else:
+                assert argv[argv.index("-t") + 1] == "$9:"
+            assert shlex.split(argv[-1])[-3:] == ["--interval", "3", "--no-web"]
+            return subprocess.CompletedProcess(argv, 0, "@17\n")
+        assert argv[1] == "-c"
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(monitor_launch.subprocess, "run", run)
+    assert monitor_launch.main(["--open", "study-1", "--state-root", str(root),
+                                "--interval", "3", "--no-web"]) == 0
+    assert calls == ([] if inherited else ["list-panes"]) + ["-c", "-c", "new-window"]
+    assert capsys.readouterr().out == "monitor TUI started in tmux window @17\n"
+
+
+@pytest.mark.parametrize("panes", [
+    "$1 456\n",  # A single unrelated session is insufficient.
+    "$1 123\n$2 123\n",  # A linked window belongs to both sessions.
+    "invalid 123\n",
+    None,
+])
+def test_stripped_tmux_never_guesses_session(tmp_path, monkeypatch, capsys, panes):
+    root = tmp_path / "state" / "selected"
+    _failed_run(root)
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setattr(monitor_launch.shutil, "which", lambda _: "/bin/tmux")
+    monkeypatch.setattr(monitor_launch, "_ancestor_pids", lambda: {123})
+
+    def run(argv, **kwargs):
+        assert argv[1] == "list-panes"
+        if panes is None:
+            return subprocess.CompletedProcess(argv, 1, "", "Operation not permitted")
+        return subprocess.CompletedProcess(argv, 0, panes)
+
+    monkeypatch.setattr(monitor_launch.subprocess, "run", run)
+    assert monitor_launch.main(["--open", "study-1", "--state-root", str(root)]) == 0
+    output = capsys.readouterr()
+    assert output.out.startswith("cd -- ") and "study-1" in output.out
+    assert ("tmux_access_denied" in output.err) == (panes is None)
 
 
 @pytest.mark.parametrize("condition", ["absent", "ambiguous", "incomplete"])

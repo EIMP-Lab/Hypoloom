@@ -63,9 +63,13 @@ repository root with the exact run ID.
 ```
 
 Inside tmux this opens a TUI window. If it reports `@7`, use
-`tmux select-window -t @7` to switch to it. Outside tmux, run the printed
-command in an interactive terminal. Finished runs remain viewable after the
-Host exits. For ambiguous IDs, add `--state-root` with the exact absolute path.
+`tmux select-window -t @7` to switch to it. On Linux, if agy omits `TMUX`,
+the launcher checks which pane on the default tmux server started the command.
+It opens a window only when the parent processes identify a single session.
+If you see `tmux_access_denied`, retry from a terminal with access to tmux.
+If you get only a command, run it in an interactive terminal.
+Finished runs remain viewable after the Host exits. For ambiguous IDs, add
+`--state-root` with the exact absolute path.
 You can also start an observer directly.
 
 ```bash
