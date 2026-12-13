@@ -332,7 +332,8 @@ def test_external_init_reports_selection_compatibility_without_operating_pool(de
         assert "resource_selection/1" in result["gpu"]["pool"]["reason"]
 
 
-def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, monkeypatch, capsys):
+@pytest.mark.parametrize("shared", [False, True])
+def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, monkeypatch, capsys, shared):
     from hypoloom import agent_routing, cli
 
     repo, profile, args, _ = prepared
@@ -348,17 +349,21 @@ def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, 
     with socket.socket() as relay:
         relay.bind(("127.0.0.1", 0))
         port = relay.getsockname()[1]
+        if shared:
+            config = repo / ".local/network.yaml"
+            config.parent.mkdir(exist_ok=True)
+            config.write_text(f"proxy:\n  url: http://127.0.0.1:{port}\n")
         path.write_text(json.dumps({
             "default_model": "gemini-local",
             "models": {"gemini-local": {"adapter": "antigravity", "executable": sys.executable}},
             "providers": {"antigravity": {"auth": "subscription", "login_file": str(login),
-                "subscription_proxy_url": f"http://127.0.0.1:{port}"}},
+                "subscription_proxy_url": "inherit" if shared else f"http://127.0.0.1:{port}"}},
         }))
         blocked = bootstrap_inspect.inspect(copy.deepcopy(args), repo)
         assert blocked["status"] == "blocked" and "launch_argv" not in blocked
         blocker, = blocked["blockers"]
         assert blocker["code"] == "subscription_proxy_unavailable"
-        assert blocker["location"] == "providers.antigravity.subscription_proxy_url"
+        assert blocker["location"] == ("network.yaml.proxy.url" if shared else "providers.antigravity.subscription_proxy_url")
         assert str(port) in blocker["message"] and "private-fixture" not in repr(blocked)
 
         relay.listen()
@@ -371,10 +376,18 @@ def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, 
         assert not ready["provider_probe_performed"]
         assert ready["effective_configuration"]["models"]["subscription"]["proxy_tcp_checked"] == ["antigravity"]
         assert ready["effective_configuration"]["models"]["subscription"]["proxy_modes"] == {"antigravity": "domain"}
+        network = ready["effective_configuration"]["models"]["network"]["antigravity"]
+        assert network["source"] == ("shared" if shared else "registry")
+        assert network["port"] == port
         argv = ready["launch_argv"]
         resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
         report = admit_profile(profile, run_id="run", allow_gpu=False, routing=agent_routing.from_args(resolved))
         commands = bootstrap.launch_arguments(resolved, repo, report, review={})
+        if shared:
+            for command in (argv, commands["profile_check"], commands["host_start"], commands["start"]):
+                assert command.count("--network-config") == 1
+                assert command[command.index("--network-config") + 1] == str(config)
+                assert f"http://127.0.0.1:{port}" not in repr(command)
 
     with pytest.raises(agent_routing.SubscriptionProxyUnavailable):
         bootstrap.launch_arguments(resolved, repo, report, review={})
@@ -506,7 +519,7 @@ def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentia
         assert reply.status == "accepted", reply.error
         if subscription:
             with monkeypatch.context() as patch:
-                patch.setattr(runtime.plan, "check_subscription_proxies", lambda: pytest.fail("probe on replay"))
+                patch.setattr(runtime.plan, "check_agent_proxies", lambda: pytest.fail("probe on replay"))
                 assert host.handle(creation) == reply
         with pytest.raises(OperationalHalt, match="test stopped before process launch"):
             for _ in range(8):

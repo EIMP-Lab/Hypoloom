@@ -41,6 +41,8 @@ Semantic Scholar 按精确 DOI 查找公开副本。init 在各样本间复用�
 
 ## 检索后备与可选服务器代理
 
+私有 Profile 可将 `literature.proxy_url` 设为 `inherit`，复用项目的[共享代理地址](agent-runtimes.zh-CN.md#可选的订阅代理)。文献检索继续执行下述 IP 校验、域名策略和重试规则。
+
 新建在线 Host 在 OpenAlex 临时失败后，会自动尝试匿名 Crossref 关键词检索，
 两者共用原有检索期限。论文身份、语言、来源类型和三个年代层的检查仍然有效；
 后备结果不足时仍可能要求修改查询。OpenAlex 认证错误不会被后备掩盖。

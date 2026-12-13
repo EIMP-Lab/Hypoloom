@@ -85,7 +85,10 @@ def _correction(value):
 
 
 def _attribution(observation, terminal, correction, trace):
-    from .subscription_cli import AGY_TERMINAL_ERRORS, AGY_TRANSIENT_ERRORS
+    from .subscription_cli import (
+        SUBSCRIPTION_TERMINAL_ERRORS,
+        SUBSCRIPTION_TRANSIENT_ERRORS,
+    )
 
     code = observation.get("failure_code")
     if terminal in {"TIMED_OUT", "LOST"}:
@@ -95,9 +98,9 @@ def _attribution(observation, terminal, correction, trace):
         return {"category": "control", "confidence": "observed", "reason": "Cancelled, excluded from quality failure rates."}
     if code == "host_restart":
         return {"category": "framework", "confidence": "observed", "reason": "Recorded Host restart; not evidence of model failure."}
-    if code in AGY_TERMINAL_ERRORS or code in AGY_TRANSIENT_ERRORS:
+    if code in SUBSCRIPTION_TERMINAL_ERRORS or code in SUBSCRIPTION_TRANSIENT_ERRORS:
         return {"category": "service_boundary", "confidence": "observed",
-            "reason": AGY_TERMINAL_ERRORS.get(code) or AGY_TRANSIENT_ERRORS[code]}
+            "reason": SUBSCRIPTION_TERMINAL_ERRORS.get(code) or SUBSCRIPTION_TRANSIENT_ERRORS[code]}
     if code in {"subscription_proxy_unavailable", "subscription_proxy_tunnel_failed"}:
         return {"category": "service_boundary", "confidence": "observed",
             "reason": "The local subscription proxy refused the connection." if code == "subscription_proxy_unavailable"

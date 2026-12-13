@@ -28,21 +28,41 @@ Edit the ignored local copy of the [example](../../config/agent-runtimes.example
 
 ### Optional local proxy for subscriptions
 
-If the signed-in CLI relies on a local HTTP CONNECT proxy, set `subscription_proxy_url` in the appropriate provider entry in the private JSON registry. For example, set `providers.antigravity.subscription_proxy_url` to `http://127.0.0.1:7891` if that is the proxy listening on the Host. Only `127.0.0.1` and `[::1]` with an explicit port are accepted. Omit the setting for a direct connection.
+Copy [the example](../../config/network.example.yaml) to `.local/network.yaml` and set the HTTP CONNECT listener used by your terminal. The file stays local to the project. A minimal example follows.
 
-Set `subscription_proxy_mode` alongside `subscription_proxy_url` to choose how Antigravity, Codex or Claude Code requests a tunnel.
+```yaml
+proxy:
+  url: http://127.0.0.1:7893
+  mode: domain
+  providers:
+    codex: inherit
+    antigravity: inherit
+    claude: inherit
+  api: []
+```
 
-- `"domain"` is the default, including for existing registries. The Host sends `CONNECT <hostname>:443` so the same local proxy can apply the interactive CLI's domain rules. Use a trusted proxy because it resolves the final destination and may choose a different IP from the Host's DNS results.
-- `"ip"` preserves the previous behavior. The Host sends a numeric address from its validated DNS results. The proxy must support CONNECT to IP addresses.
+Only credential-free HTTP origins on `127.0.0.1` or `[::1]` with an explicit port are accepted. `url: auto` opts into the terminal's HTTPS proxy variables, then HTTP if HTTPS is absent. Uppercase and lowercase variants must agree. Missing, conflicting or unsafe values stop startup. The managed launcher passes only the validated local origin to the Host.
 
-In both modes the Host checks the provider allowlist, requires port 443 and rejects the request if any local DNS answer is nonpublic. The official CLI verifies TLS. If the tunnel fails, the Host never switches modes or falls back to a direct connection. The Host does not import shell proxy settings. API calls, literature retrieval and notifications keep their own network settings.
+**Selection order for signed-in clients**
 
-For selected subscription providers with a proxy, `inspect`, launch preview and `profile-check` connect to the configured loopback TCP port, including with `--offline`. This check sends no HTTP request or credentials. A listening port alone cannot confirm HTTPS tunnel support or account access. Check `effective_configuration.models.subscription.proxy_modes` in the preview and `subscription_proxy_mode` in the attempt diagnostics.
+1. An explicit `providers.<provider>.subscription_proxy_url` in the JSON registry takes precedence. Its optional `subscription_proxy_mode` defaults to `"domain"`. Replace the URL with `"inherit"` and remove the mode to require the shared file.
+2. In the YAML, each provider may use `inherit`, `direct` or an override such as `{url: "http://127.0.0.1:7895", mode: ip}`. Omitted fields inherit the shared values.
+3. Other subscriptions use the shared default. Without a file or an explicit proxy, the route is direct. `enabled: false` disables shared agent routing. Use `--network-config PATH` to select a different agent network file. Managed commands carry the selected path to the Host. Reinspect and use a new run ID after changes.
 
-- `subscription_proxy_unavailable` means the local proxy port is unreachable. Check the local service and the provider's `subscription_proxy_url`. This blocks a fresh start. A local connection refusal during a run stops automatic retries for the affected node.
-- `subscription_proxy_tunnel_failed` means the proxy could not establish an HTTPS tunnel. Check upstream connectivity and whether the proxy supports CONNECT to the selected target type. Infrastructure retry limits apply.
+The Host checks the provider allowlist and every local DNS answer for public addresses on port 443. The official CLI verifies TLS. In `domain` mode, the Host sends `CONNECT <hostname>:443` so the proxy can apply domain rules. Use a trusted proxy because it resolves the final destination and may choose a different IP. In `ip` mode, CONNECT uses a public IP validated by the Host. A failed agent tunnel never switches mode or falls back to direct.
 
-When switching ports, check the provider registry, `literature.proxy_url` in `methodology.yaml` and `proxy_url` in `notify.yaml` separately. Use a new run ID after changing the registry.
+**Other traffic**
+
+- `api: [codex, antigravity, claude]` opts in the named API routes in the agent registry. Add only the providers you need. Proxied API endpoints require HTTPS on port 443 and domain mode. Custom gateway endpoints and API credentials stay with the respective provider. Separate legacy Claude launches keep their original route.
+- To share only the endpoint, set `literature.proxy_url: inherit` in private `methodology.yaml` or top-level `proxy_url: inherit` in `notify.yaml`. These settings use the project’s enabled `.local/network.yaml`. Literature retains its own domain policy and IP checks. Notification delivery keeps its independent retries. An explicit URL in either file is still supported.
+
+**Verification**
+
+`inspect`, launch preview and `profile-check` test each distinct selected agent listener, even with `--offline`. This TCP check sends no credentials or HTTP request. In `effective_configuration.models.network`, compare the selected mode, source and port with the terminal. `matches_interactive` checks endpoint equality only. The TUI and Web show the configured mode per attempt. Actual provider access is checked when the official CLI runs.
+
+- `subscription_proxy_unavailable` or `api_proxy_unavailable` indicates an unreachable local listener. Check the source named by the blocker.
+- `subscription_proxy_tunnel_failed` indicates a failed CONNECT. Check target support and upstream connectivity. Infrastructure retry limits apply.
+- `models.subscription.codex` compares selected models with the local CLI cache and the executable on PATH. The cache can be stale or absent. `not_listed` is advisory. Use the current CLI path and a model available to the signed-in account. A confirmed unsupported model stops retries for that node. Network failures and rate limits keep bounded retries.
 
 ### Antigravity subscription errors
 

@@ -2793,6 +2793,7 @@
       appendDefinition(grid, t("failure code"), attempt.failure_code || "—");
       appendDefinition(grid, t("return code"), attempt.returncode ?? "—");
       appendDefinition(grid, "diagnostic", attempt.diagnostic_summary || "—");
+      if (attempt.proxy_mode) appendDefinition(grid, t("Proxy mode"), attempt.proxy_mode);
       if (attempt.wall_seconds != null) appendDefinition(grid, t("Hard time limit"), compactDuration(attempt.wall_seconds) + " · " + attempt.wall_source);
       if (attempt.soft_wall_seconds != null) appendDefinition(grid, t("Progress window"), compactDuration(attempt.soft_wall_seconds) + " · budget.agent_invocation.wall_seconds");
       if (attempt.authoring?.progress_due_at) appendDefinition(grid, t("Progress deadline"), formatTimestamp(attempt.authoring.progress_due_at));

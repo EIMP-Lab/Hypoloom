@@ -134,7 +134,14 @@ def read_credentials_file(value: object) -> dict[str, str]:
         for _, fields, node in _sections(document, name):
             for field, key in fields.items():
                 if field in node:
-                    entries[key] = node[field]
+                    entry = node[field]
+                    if field == "proxy_url" and entry == "inherit":
+                        from .network_config import profile_proxy
+                        try:
+                            entry = profile_proxy(value)
+                        except ValueError as exc:
+                            raise CredentialError(str(exc)) from None
+                    entries[key] = entry
         return entries
     text = _private_text(value, max_bytes=CREDENTIALS_FILE_MAX_BYTES)
     entries: dict[str, str] = {}

@@ -265,7 +265,7 @@ def inspect(args, repository: Path) -> dict:
                 result["literature_preflight"] = bootstrap._literature_preflight(args)
                 if missing and routing is not None:
                     # A partial inspection cannot run the full launch checks yet.
-                    routing.check_subscription_proxies()
+                    routing.check_agent_proxies()
                 if not missing:
                     review = {}
                     bootstrap.launch_arguments(args, repository, report, review=review)
@@ -282,7 +282,7 @@ def inspect(args, repository: Path) -> dict:
                         from .bootstrap_session import supported
                         if supported(args, review):
                             result["init_session_argv"] = _launch_argv(args, repository, action="session")
-            except bootstrap.agent_routing.SubscriptionProxyUnavailable as exc:
+            except bootstrap.agent_routing.AgentProxyUnavailable as exc:
                 blockers.append({"code": exc.code, "location": exc.location, "message": str(exc)})
             except (ValueError, OSError) as exc:
                 blockers.append({"code": "launch_preflight_failed", "message": str(exc)})

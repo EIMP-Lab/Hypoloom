@@ -189,6 +189,13 @@ def _exit_detail(observation, diagnostics):
     return None
 
 
+def agent_proxy_mode(observation):
+    diagnostics = observation.get("diagnostics") or {}
+    preflight = observation.get("preflight_diagnostics") or {}
+    mode = diagnostics.get("proxy_mode", diagnostics.get("subscription_proxy_mode", preflight.get("proxy_mode")))
+    return mode if mode in ("direct", "domain", "ip") else None
+
+
 def terminal_diagnostic_summary(observation):
     return _exit_detail(observation, observation.get("diagnostics") or {}) or diagnostic_summary(observation)
 

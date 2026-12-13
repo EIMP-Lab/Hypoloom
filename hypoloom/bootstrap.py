@@ -372,8 +372,10 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
             args.agent_adapter = adapter.adapter
             environment = adapter.environment(os.environ)
             adapter.preflight(model=adapter.default_model, provider_environment=environment)
-            proxy_checks = adapter.plan.check_subscription_proxies()
+            checked = adapter.plan.check_agent_proxies()
+            proxy_checks = [key for key in checked if key in adapter.plan.subscription_proxies]
             review["models"] = model_review(contract, adapter.default_model)
+            review["models"]["network"] = adapter.plan.network_review()
             if not review["models"]["routes"]:
                 raise ValueError("routed agents require a v4 expert-loop Profile")
             for row in review["models"]["routes"]:
@@ -395,6 +397,8 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
                     "excluded_from_usd_budget": ["plan_fees", "overages", "automatic_purchases"],
                     "api_fallback": False,
                 }
+                if codex := adapter.codex_review():
+                    review["models"]["subscription"]["codex"] = codex
             review["models"]["runtimes"] = {name: route.adapter for name, route in adapter.routes.items()}
             memory = contract.get("methodology", {}).get("controls", {}).get("product", {}).get("methodology", {}).get("memory", {})
             review["context_windows"] = {name: window_policy(memory,
@@ -587,7 +591,8 @@ def start_fresh(commands: dict, payload: dict) -> dict:
         if code == 0 and result.get("admitted") is True and result.get("create_run_payload") == payload:
             return None
         for blocker in result.get("blockers") or ():
-            if isinstance(blocker, dict) and blocker.get("code") == agent_routing.SubscriptionProxyUnavailable.code:
+            if isinstance(blocker, dict) and blocker.get("code") in (
+                    agent_routing.SubscriptionProxyUnavailable.code, agent_routing.AgentProxyUnavailable.code):
                 return finish(blocker["code"], blocker=blocker)
         return finish(changed_status)
 
@@ -655,6 +660,7 @@ def compact_result(result: dict) -> dict:
         "models": {"host_default_model": models.get("host_default_model"),
             **({"selection": models["selection"]} if "selection" in models else {}),
             **({"subscription": models["subscription"]} if "subscription" in models else {}),
+            **({"network": models["network"]} if "network" in models else {}),
             **({"runtimes": models["runtimes"]} if "runtimes" in models else {}),
             "profile_models_overriding_host_default": models.get("profile_models_overriding_host_default", []),
             "overrides": [r for r in routes if r.get("route") == "verifier" or r.get("model") != models.get("host_default_model") or r.get("effort") is not None]},

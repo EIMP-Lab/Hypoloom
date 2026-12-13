@@ -261,8 +261,8 @@ def subscription_failure(output, route, *, proxy_failure=None):
     """Decode only errors emitted by the trusted runner, never vendor stderr."""
     from .subscription_cli import (
         AGY_STATUSES,
-        AGY_TERMINAL_ERRORS,
-        AGY_TRANSIENT_ERRORS,
+        SUBSCRIPTION_TERMINAL_ERRORS,
+        SUBSCRIPTION_TRANSIENT_ERRORS,
         token_counters,
     )
 
@@ -272,7 +272,9 @@ def subscription_failure(output, route, *, proxy_failure=None):
     error = packet.get("subscription_failure")
     if error in ("sign_in", "client_exit") and proxy_failure:
         if proxy_failure == SubscriptionProxyUnavailable.code:
-            message = str(SubscriptionProxyUnavailable(route.adapter, route.subscription_proxy))
+            message = str(SubscriptionProxyUnavailable(
+                route.adapter, route.subscription_proxy, getattr(route, "subscription_proxy_source", "registry")
+            ))
         elif proxy_failure == "subscription_proxy_tunnel_failed":
             message = (
                 f"{route.adapter} subscription proxy could not establish an HTTPS tunnel. "
@@ -298,10 +300,10 @@ def subscription_failure(output, route, *, proxy_failure=None):
         }
     if error == "client_exit" and type(packet.get("exit_code")) is int:
         code = packet.get("code")
-        messages = AGY_TERMINAL_ERRORS | AGY_TRANSIENT_ERRORS
-        if route.adapter == "antigravity" and isinstance(code, str) and code in messages:
+        messages = SUBSCRIPTION_TERMINAL_ERRORS | SUBSCRIPTION_TRANSIENT_ERRORS
+        if route.adapter in ("codex", "antigravity") and isinstance(code, str) and code in messages:
             detail = {"code": code, "exit_code": packet["exit_code"]}
-            if packet.get("source") in ("AGY_ERROR", "result", "stderr"):
+            if packet.get("source") in ("AGY_ERROR", "result", "stderr", "turn.failed", "error"):
                 detail["source"] = packet["source"]
             if isinstance(packet.get("status"), str) and packet["status"] in AGY_STATUSES:
                 detail["status"] = packet["status"]
@@ -310,7 +312,9 @@ def subscription_failure(output, route, *, proxy_failure=None):
             http = packet.get("http_status")
             if type(http) is int and 400 <= http <= 599:
                 detail["http_status"] = http
-            prefix = "Antigravity" + (f" HTTP {http}" if "http_status" in detail else "")
+            prefix = ("Codex" if route.adapter == "codex" else "Antigravity")
+            if "http_status" in detail:
+                prefix += f" HTTP {http}"
             return {"subscription_client_error": detail, "provider_diagnostic": f"{prefix}. {messages[code]}"}
         return {"provider_diagnostic": f"{route.adapter} exited with code {packet['exit_code']}"}
     return {}

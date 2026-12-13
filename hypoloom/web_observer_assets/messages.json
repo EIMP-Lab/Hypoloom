@@ -692,6 +692,8 @@
   "execution role": "执行角色",
   "terminal reason": "终止原因",
   "Hard time limit": "硬时限",
+  "   Proxy mode · {0}": "   代理模式 · {0}",
+  "Proxy mode": "代理模式",
   "Progress window": "进展时限",
   "Progress deadline": "当前进展截止时间",
   "Last verified check": "最近通过的检查",

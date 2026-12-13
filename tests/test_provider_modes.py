@@ -418,6 +418,7 @@ else:
     "adapter,failure",
     [
         ("codex", None),
+        ("codex", "unsupported_model"),
         ("claude", None),
         ("antigravity", None),
         ("antigravity", "usage"),
@@ -465,6 +466,13 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
     client.request("CONNECT", "oauth2.googleapis.com:443")
     assert client.getresponse().status == 502
     sys.exit("do-not-forward")""")
+    elif failure == "unsupported_model":
+        script = script.replace('assert "LEADER"', '''
+message = "The model is not supported when using Codex with a ChatGPT account. do-not-forward"
+print(json.dumps({"type":"error","message":message}))
+print(json.dumps({"type":"turn.failed","error":{"message":message}}))
+sys.exit(1)
+assert "LEADER"''')
     elif failure == "client_exit":
         script = script.replace('assert "LEADER"', "sys.exit('do-not-forward')\nassert 'LEADER'")
     elif failure in ("region", "result_only"):
@@ -526,6 +534,12 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
             elif failure == "token_limit":
                 assert observed.failure_code == "token_budget_exceeded"
                 assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 80001
+            elif failure == "unsupported_model":
+                assert observed.failure_code == "subscription_model_unavailable"
+                error = observed.diagnostics["subscription_client_error"]
+                assert error["source"] == "turn.failed" and error["retryable"] is False
+                assert "Codex" in observed.diagnostics["provider_diagnostic"]
+                assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
             elif failure in ("region", "result_only"):
                 assert observed.failure_code == "subscription_region_unsupported"
                 error = observed.diagnostics["subscription_client_error"]

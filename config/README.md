@@ -267,7 +267,7 @@ budget:
 
 | Optional literature field | Meaning |
 | --- | --- |
-| `literature.proxy_url` | Server-side HTTP CONNECT proxy, such as `http://127.0.0.1:7890`. Configure it together with `auto`, `proxy_only` or a nonempty `proxy_domains` list. It is separate from model and notification proxies. |
+| `literature.proxy_url` | HTTP CONNECT origin, such as `http://127.0.0.1:7890`, or `inherit` for the [shared local endpoint](../docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions). Configure it together with `auto`, `proxy_only` or a nonempty `proxy_domains` list. |
 | `literature.proxy_domains` | Exact public HTTPS hostnames that must use the proxy. No schemes, paths, ports or wildcards. |
 | `literature.direct_domains` | Exact public HTTPS hostnames that must connect directly; must not overlap `proxy_domains`. |
 | `literature.semantic_scholar_api_key` | Optional key for the default Semantic Scholar DOI fallback. Empty/omitted at startup uses anonymous lookup. |
@@ -444,7 +444,7 @@ Optional notification settings:
 
 | Field | Meaning |
 | --- | --- |
-| `proxy_url` | Top-level server HTTP CONNECT proxy for notifications only, such as `http://127.0.0.1:7891`. Configure before init. |
+| `proxy_url` | Set this top-level notification field before init. Use an explicit HTTP CONNECT origin or `inherit` for the [shared local endpoint](../docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions). |
 | `sinks.webhook.enabled` | Enable an explicitly approved webhook destination. |
 | `sinks.webhook.url` | Private destination URL: HTTPS, or HTTP only for a loopback receiver; omit embedded credentials and fragments. |
 | `sinks.webhook.token` | Optional bearer token for that destination. |

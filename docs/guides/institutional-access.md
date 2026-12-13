@@ -55,6 +55,8 @@ they are distinct from a single unavailable publisher PDF.
 
 ## Search backup and optional server proxy
 
+Set `literature.proxy_url` to `inherit` in the private Profile to use the [shared local endpoint](agent-runtimes.md#optional-local-proxy-for-subscriptions). This shares the address only. Literature keeps the IP checks, domain policy and retry rules below.
+
 New online Hosts automatically try anonymous Crossref keyword discovery after
 transient OpenAlex failures. Both share the search deadline. Existing metadata,
 language, source-type and three-period coverage checks still apply; sparse backup

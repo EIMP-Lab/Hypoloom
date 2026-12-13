@@ -475,10 +475,10 @@ class WorkflowHost:
                 self.agent_runtime.route(entry["model"]).selector(entry.get("effort"))
             # Recheck fresh admissions without depending on proxy availability for replay or recovery.
             if self.store.get_run(run_id) is None:
-                from .agent_routing import SubscriptionProxyUnavailable
+                from .agent_routing import AgentProxyUnavailable
                 try:
-                    self.agent_runtime.plan.check_subscription_proxies()
-                except SubscriptionProxyUnavailable as exc:
+                    self.agent_runtime.plan.check_agent_proxies()
+                except AgentProxyUnavailable as exc:
                     return ControlResponse.failure(request.request_id, "rejected", exc.code, str(exc))
         if _uses_expert_loop(contract) and self.agent_runtime is not None and (self.literature_io is None or self.literature_io.configuration.get("adapter") != "openalex"):
             raise ValueError("real ACI-7 expert loop requires a qualified OpenAlex literature adapter")
@@ -1270,10 +1270,11 @@ class WorkflowHost:
             return stopping
         self._expert_agent_step(run_id, run_id, task, "grounding", "grounding")
         return self._expert_success(task) is not None
-    def _blocked_report_source(self, request: AgentRequest) -> str | None:
+    def _blocked_report_source(self, request: AgentRequest):
         """Only the immediately preceding refusal on the same route can block dispatch."""
         failures = self._expert_final_failures(request.run_id)
-        if not failures or failures[-1].get("failure_code") != "subscription_region_unsupported":
+        if not failures or failures[-1].get("failure_code") not in (
+                "subscription_region_unsupported", "subscription_model_unavailable"):
             return None
         rows = self.store.inspect(
             "SELECT attempt_id,observation_json FROM execution_attempts WHERE run_id=? AND kind='AGENT' "
@@ -1286,9 +1287,9 @@ class WorkflowHost:
         if (prior["required_model_identity"] == request.required_model_identity
                 and prior["required_adapter_version"] == request.required_adapter_version
                 and diagnostics.get("auth_mode") == "subscription"
-                and diagnostics.get("runtime_adapter") == "antigravity"
-                and diagnostics.get("subscription_client_error", {}).get("code") == "subscription_region_unsupported"):
-            return rows[0]["attempt_id"]
+                and diagnostics.get("runtime_adapter") in ("antigravity", "codex")
+                and diagnostics.get("subscription_client_error", {}).get("code") == failures[-1]["failure_code"]):
+            return rows[0]["attempt_id"], diagnostics["runtime_adapter"], failures[-1]["failure_code"]
         return None
     def _final_report_inputs(self, run_id: str, task: AuxiliaryTask) -> tuple[EmbeddedInput, ...]:
         attempts = self._expert_attempts(task)
@@ -2524,6 +2525,9 @@ class WorkflowHost:
                     time.gmtime(time.time() + request_budget.wall_seconds)), max_input_bytes=4 * 1024 * 1024,
                 required_model_identity=selected_model,
                 required_adapter_version=adapter_version)
+            if isinstance(self.agent_runtime, RoutedRuntime):
+                adapter = self.agent_runtime.route(selected_model).adapter
+                preflight_diagnostics["proxy_mode"] = self.agent_runtime.plan.proxy_mode(adapter)
             intent = {"request": request.to_dict(), **({"preflight_diagnostics": preflight_diagnostics} if preflight_diagnostics else {})}
             if real and request.schema_version >= 11:
                 intent["session_binding"] = AgentSessions.binding(request, attempts[-1] if attempts else None,
@@ -2542,11 +2546,13 @@ class WorkflowHost:
             self._agent_failure(request, AttemptTerminalReason.FAILED, literature_failure[0], retryable=literature_failure[2],
                 details=literature_failure[1]); return
         if (command is AgentCommand.FINAL_REPORT and ordinal == 1 and run_state == RunState.ACTIVE.value
-                and (source := self._blocked_report_source(request))):
-            self._agent_failure(request, AttemptTerminalReason.FAILED, "subscription_region_unsupported", retryable=False,
+                and (refusal := self._blocked_report_source(request))):
+            source, adapter, code = refusal
+            reason = "for this request location" if code == "subscription_region_unsupported" else "as unavailable"
+            self._agent_failure(request, AttemptTerminalReason.FAILED, code, retryable=False,
                 details={"failure_stage": "subscription_preflight", "diagnostics": {
-                    "blocked_by_attempt_id": source, "auth_mode": "subscription", "runtime_adapter": "antigravity",
-                    "provider_diagnostic": "Final report skipped. Antigravity just rejected the same model for this request location."}})
+                    "blocked_by_attempt_id": source, "auth_mode": "subscription", "runtime_adapter": adapter,
+                    "provider_diagnostic": f"Final report skipped. {adapter.title()} just rejected the same model {reason}."}})
             return
         self._crash("after_agent_intent_before_start")
         if self.agent_runtime is None:
@@ -2741,6 +2747,9 @@ class WorkflowHost:
                 required_model_identity=str(self.agent_model) if real else self.local_agent_model,
                 required_adapter_version=CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter)
             intent = {"request": request.to_dict()}
+            if isinstance(self.agent_runtime, RoutedRuntime):
+                adapter = self.agent_runtime.route(request.required_model_identity).adapter
+                intent["preflight_diagnostics"] = {"proxy_mode": self.agent_runtime.plan.proxy_mode(adapter)}
             if real and request.schema_version >= 11:
                 intent["session_binding"] = AgentSessions.binding(request)
             tx.open_attempt({"attempt_id": attempt_id, "run_id": run_id, "workflow_id": owner_id,

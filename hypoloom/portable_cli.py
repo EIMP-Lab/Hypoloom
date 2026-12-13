@@ -333,6 +333,7 @@ def run(options):
                 SubscriptionUsageError,
                 antigravity_failure,
                 check_account,
+                codex_failure,
                 diagnostic_stderr,
                 observe,
             )
@@ -376,8 +377,9 @@ def run(options):
                     if options["adapter"] in ("codex", "claude")
                     else json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
                 )
-                agy = native and options["adapter"] == "antigravity"
-                capture = diagnostic_stderr(agy) if native else nullcontext((None, None))
+                classify = ({"antigravity": antigravity_failure, "codex": codex_failure}.get(options["adapter"])
+                            if native else None)
+                capture = diagnostic_stderr(bool(classify)) if native else nullcontext((None, None))
                 with capture as (stderr, tail):
                     proc = subprocess.run(
                         command,
@@ -388,7 +390,7 @@ def run(options):
                         check=False,
                         stderr=stderr,
                     )
-                if agy and (failure := antigravity_failure(events, tail, proc.returncode)):
+                if classify and (failure := classify(events, tail, proc.returncode)):
                     _subscription_failure("client_exit", exit_code=proc.returncode, **failure)
                 if native and proc.returncode:
                     _subscription_failure("client_exit", exit_code=proc.returncode)

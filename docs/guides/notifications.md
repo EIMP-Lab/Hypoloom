@@ -199,6 +199,8 @@ Add this **top-level** field to the existing private `notify.yaml`, alongside
 proxy_url: "http://127.0.0.1:7891"
 ```
 
+To share the project's [local proxy](agent-runtimes.md#optional-local-proxy-for-subscriptions), use `proxy_url: inherit` instead. The notification service reads the shared endpoint at startup and retains its own delivery and retry settings.
+
 Start a new init after saving. Preflight validates this configuration without
 connecting; it still reports delivery as unverified. The connection check above
 proves network access only. `--test` below separately checks Bot authentication

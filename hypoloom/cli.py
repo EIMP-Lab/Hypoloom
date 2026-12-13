@@ -781,8 +781,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             if report.admitted and routing is not None:
                 try:
-                    routing.check_subscription_proxies()
-                except agent_routing.SubscriptionProxyUnavailable as exc:
+                    routing.check_agent_proxies()
+                except agent_routing.AgentProxyUnavailable as exc:
                     report = replace(report, blockers=(ProfileBlocker(exc.code, exc.location, str(exc)),),
                                      create_run_payload=None)
             if args.subcommand == "profile-check" or not report.admitted:

@@ -6,8 +6,10 @@ per request, including retries. Never discover a different installed CLI on fail
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -64,6 +66,7 @@ class Route:
     login_file: Path | None = None
     subscription_proxy: tuple[str, int] | None = None
     subscription_proxy_mode: str | None = None
+    subscription_proxy_source: str = "registry"
 
     def check_login(self):
         if self.auth != "subscription":
@@ -90,6 +93,7 @@ class Route:
     def parse(
         cls, model, spec, *, auth="api", login_file=None, subscription_proxy=None,
         subscription_proxy_mode=DEFAULT_SUBSCRIPTION_PROXY_MODE,
+        subscription_proxy_source="registry",
     ):
         validate_claude_model_selector(model)
         if not isinstance(spec, dict) or set(spec) - {
@@ -150,6 +154,7 @@ class Route:
             login_file,
             subscription_proxy if auth == "subscription" else None,
             subscription_proxy_mode if auth == "subscription" and subscription_proxy is not None else None,
+            subscription_proxy_source,
         )
 
     def selector(self, effort):
@@ -186,21 +191,24 @@ class RoutedRuntime:
                 name, spec, auth=mode, login_file=plan.login_path(key) if mode == "subscription" else None,
                 subscription_proxy=plan.subscription_proxies.get(key),
                 subscription_proxy_mode=plan.subscription_proxy_modes.get(key),
+                subscription_proxy_source=plan.proxy_sources.get(key, "registry"),
             )
         self.adapter = self.routes[self.default_model].adapter
         if adapter is not None and adapter != self.adapter:
             raise ValueError("--agent-adapter must match the default model runtime")
         self.bwrap_path = Path(bwrap)
+        network_files = (plan.network.path,) if plan.network.path else ()
         self.runtime_files = tuple(
-            dict.fromkeys((self.path, self.bwrap_path, *(r.executable for r in self.routes.values())))
+            dict.fromkeys((self.path, *network_files, self.bwrap_path, *(r.executable for r in self.routes.values())))
         )
         self.instances = {}
-        protected_paths = tuple({r.login_file for r in self.routes.values() if r.login_file})
+        protected_paths = (*network_files, *{r.login_file for r in self.routes.values() if r.login_file})
         for name, route in self.routes.items():
             kwargs = {
                 "executable": route.executable,
                 "bwrap_path": self.bwrap_path,
                 "protected_paths": protected_paths,
+                "api_proxy": plan.api_proxies.get(route.adapter),
             }
             if route.auth == "subscription":
                 kwargs.update(route=route, allowed_environment_names=())
@@ -266,9 +274,39 @@ class RoutedRuntime:
             return runtime + "-subscription-bwrap/1", "agent-" + runtime + "-subscription/1"
         return VERSIONS[runtime], PROFILES[runtime]
 
+    def codex_review(self):
+        """Read local hints only. A stale or absent cache cannot deny access."""
+        routes = [r for r in self.routes.values() if r.adapter == "codex" and r.auth == "subscription"]
+        if not routes:
+            return {}
+        slugs = set()
+        root = Path.home() / ".codex"
+        cache = root / "models_cache.json"
+        if all(r.login_file == root / "auth.json" for r in routes):
+            try:
+                if not cache.is_symlink() and cache.is_file() and cache.stat().st_size <= 4 * 1024 * 1024:
+                    data = json.loads(cache.read_bytes())
+                    if isinstance(data, dict) and isinstance(data.get("models"), list):
+                        slugs = {m["slug"] for m in data["models"]
+                                 if isinstance(m, dict) and isinstance(m.get("slug"), str)}
+            except (ValueError, OSError, RecursionError):
+                pass
+        command = shutil.which("codex")
+        return {r.model: {
+            "local_catalog": ("listed" if r.model in slugs else "not_listed") if slugs else "unknown",
+            "matches_path_cli": Path(command).resolve() == r.executable if command else None,
+        } for r in routes}
+
     def preflight(self, *, model, provider_environment):
         if self.path.read_bytes() != self.content:
             raise AgentHostError("agent configuration changed after loading")
+        try:
+            self.plan.network.check_current()
+        except (ValueError, OSError):
+            raise AgentHostError("network.yaml changed or disappeared after loading. Inspect again.") from None
+        if "claude" in self.plan.api_proxies:
+            from .provider_relay import validate_proxy_target
+            validate_proxy_target(provider_environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))
         self.route(model)
         self.environment(provider_environment)
         for name, instance in self.instances.items():
