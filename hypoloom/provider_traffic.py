@@ -5,6 +5,7 @@ from collections import deque
 import threading
 import time
 
+from .agent_budget import profile_effect_capacity
 from .provider_observation import PROVIDER_OPERATOR_REQUIRED, PROVIDER_TRANSIENT, PROVIDER_UNAVAILABLE, empty_generation_response, is_generation, provider_failure, provider_retry_delay
 
 
@@ -171,11 +172,12 @@ class ProviderTraffic:
 
 def for_run(host, run_id):
     if run_id not in host._provider_traffic:
-        budget = host._research_contract(run_id).document.get('budget', {})
+        document = host._research_contract(run_id).document
+        budget = document.get('budget', {})
         resumed = bool(host.store.inspect('SELECT 1 FROM execution_attempts WHERE run_id=? '
             "AND kind='AGENT' AND host_generation != ? LIMIT 1", (run_id, host.generation)))
         host._provider_traffic[run_id] = ProviderTraffic(rpm_limit=budget.get('provider_rpm_limit'),
-            max_in_flight=budget.get('provider_max_in_flight'),
+            max_in_flight=profile_effect_capacity(document, 'AGENT'),
             auth_cooldown=budget.get('provider_auth_cooldown_seconds', 18000), resumed=resumed)
     return host._provider_traffic[run_id]
 

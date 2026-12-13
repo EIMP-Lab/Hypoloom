@@ -54,8 +54,9 @@ For public Profiles, configure budgets under `methodology.yaml.budget`:
 | `total_budget_usd`, `per_expert_budget_usd` | Run and expert cost limits |
 | `wallclock_hours`, `experiment_timeout` | Run time in hours; individual experiment time in seconds |
 | `agent_invocation` | Per-call turns, tokens, output bytes, time, cost and token enforcement |
-| `max_active_agents`, `max_active_processes`, `max_active_reviews` | Independent concurrency limits |
-| `provider_rpm_limit`, `provider_max_in_flight` | This run's request pacing per model |
+| `max_active_agents` | Total concurrent Agents across models. Each model inherits this limit for concurrent requests. |
+| `max_active_processes`, `max_active_reviews` | Separate Process and Review limits |
+| `provider_rpm_limit` | Requests per minute per model |
 
 Cost limits govern dispatch; responses already in flight can exceed the remaining
 allowance. Unknown charges retain reservations. Token observation mode does not

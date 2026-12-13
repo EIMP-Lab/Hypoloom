@@ -98,27 +98,27 @@ frozen runtime; updating the checkout does not migrate them.
 
 ## Run RPM and request concurrency
 
-New Profile admission supplies these defaults; override them in
-`methodology.yaml` to allocate this run a different share:
+Set Agent concurrency and the per-model request rate in `methodology.yaml`.
+This example allows up to 12 Agents in total, even when they use different models.
 
 ```yaml
 budget:
   provider_rpm_limit: 60
   max_active_agents: 12
-  # provider_max_in_flight: 4  # Optional independent override.
 ```
 
-When omitted, `provider_max_in_flight` follows the admitted `max_active_agents`
-(12 in this example). An explicit value overrides that default. A lower value
-queues model calls without reducing the number of research chains; `max_forks`
-and hypothesis counts remain independent. These are local limits per model,
-not discovered account limits. Experts,
-Grounding and reading assistants share admission. The rolling 60-second count
-includes outbound attempts, retries, remote token-count calls and connection
-failures. Locally queued or locally rejected requests do not count. Requests
-are spaced before forwarding; an in-flight slot remains occupied through the
-end of a streaming response. `max_active_agents` independently limits Agent
-tasks. Queue time consumes their existing Agent/run deadlines.
+Each model inherits `max_active_agents` for concurrent requests (12 here).
+Remove `provider_max_in_flight` from older Profiles. Admission warns and ignores
+the old limit. Existing runs keep their frozen settings. `max_forks` and
+hypothesis counts remain independent.
+
+Experts, Grounding and reading assistants share each model's slots and request
+rate within the run. The default rate is 60 requests per rolling minute.
+For API calls, outbound attempts include retries, remote token counts and
+connection failures. A slot stays occupied until the response ends, including
+streaming. For subscriptions, the gateway counts one CLI invocation from its
+first connection until it closes. Locally queued or rejected requests do not
+count toward RPM. Queue time counts toward Agent and run deadlines.
 
 Other CC sessions, machines and independent Hosts are not visible to this
 coordinator. Allocate separate shares when they use the same account. A low

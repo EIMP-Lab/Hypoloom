@@ -49,8 +49,9 @@
 | `total_budget_usd`、`per_expert_budget_usd` | 运行与专家费用限制 |
 | `wallclock_hours`、`experiment_timeout` | 运行时限（小时）、单个实验时限（秒） |
 | `agent_invocation` | 单次调用的轮数、token、输出字节、时间、费用及 token 执行模式 |
-| `max_active_agents`、`max_active_processes`、`max_active_reviews` | 相互独立的并发上限 |
-| `provider_rpm_limit`、`provider_max_in_flight` | 本运行按模型分配的请求速率与并发 |
+| `max_active_agents` | 所有模型共享的 Agent 总并发上限。每个模型的请求并发上限也取此值。 |
+| `max_active_processes`、`max_active_reviews` | 实验进程和评审各自的并发上限 |
+| `provider_rpm_limit` | 每个模型每分钟的请求上限 |
 
 费用限制约束派发，在途响应仍可能超过剩余额度。未知费用保留预留。
 token 观测模式不放宽费用、时间或资源限制；延长实验时限不延长 Agent 截止时间。

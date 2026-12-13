@@ -99,12 +99,11 @@ limits in `methodology.yaml.budget`.
 Define a roster and the defaults inherited by its members.
 
 Declare one or more experts with unique IDs. There is no fixed upper limit on
-the roster size. Experts share the run's finite Agent, Process, review and
-provider capacities; adding an expert does not require an additional concurrent
-slot. When expanding the roster, set those capacities explicitly if you want
+the roster size. Experts share the run's Agent, Process and review slots.
+When expanding the roster, set those capacities explicitly if you want
 to keep resource use fixed. If omitted, Agent/Process/review capacities default
-to the sum of the experts' effective `max_forks` values, and provider concurrency
-defaults to Agent capacity. The template's three experts are an example.
+to the sum of the experts' effective `max_forks` values. Request concurrency
+for each model always follows Agent capacity. The template's three experts are an example.
 
 ```yaml
 defaults:
@@ -234,9 +233,8 @@ budget:
     GROUNDING: 1800
   max_experiments: 96
   max_active_hypotheses: 6
-  max_active_agents: 3
+  max_active_agents: 3  # Also sets the request concurrency limit for each model.
   provider_rpm_limit: 60  # This run's allocation per model; not the account's observed limit.
-  # provider_max_in_flight: 3  # Optional override; otherwise follows max_active_agents.
   max_active_processes: 2
   max_active_reviews: 3
   max_retries: 2
@@ -332,9 +330,8 @@ GPU reserves may also be zero.
 | `budget.experiment_timeout` | Maximum duration of one experiment Process, in seconds; template: 1800. |
 | `budget.max_experiments` | Run-wide experiment-count ceiling. |
 | `budget.max_active_hypotheses` | Concurrent active hypothesis ceiling. |
-| `budget.max_active_agents` | Concurrent Agent ceiling, including proposal arguments and reading assistants. Waiting parent Agents still occupy slots. |
+| `budget.max_active_agents` | Run-wide Agent limit and the request concurrency limit for each model. Proposal arguments, reading assistants and waiting parent Agents all occupy Agent slots. |
 | `budget.provider_rpm_limit` | This run's request allocation per model, in requests per minute. It is not a discovered account quota. |
-| `budget.provider_max_in_flight` | Optional simultaneous provider-request limit; omitted in the template, so it follows `max_active_agents`. |
 | `budget.max_active_processes` | Concurrent experiment Process ceiling. |
 | `budget.max_active_reviews` | Concurrent Review ceiling. |
 | `budget.max_retries` | Additional attempts after eligible model/output failures; `2` permits up to two retries beyond the initial attempt. |

@@ -79,8 +79,9 @@ Host 读取原私有文件，凭据明文不会进入 Agent 输入。不要通�
 | `wallclock_hours` | 运行时限，单位为小时 |
 | `experiment_timeout` | 单次实验时限，单位为秒 |
 | `agent_invocation` | 单次模型调用限制 |
-| `max_active_agents`、`max_active_processes`、`max_active_reviews` | 各类任务的独立并发上限 |
-| `provider_rpm_limit`、`provider_max_in_flight` | 按模型分配的请求速率与并发上限 |
+| `max_active_agents` | 所有模型共享的 Agent 总并发上限。每个模型的请求并发上限也取此值。 |
+| `max_active_processes`、`max_active_reviews` | 实验进程和评审各自的并发上限 |
+| `provider_rpm_limit` | 每个模型每分钟的请求上限 |
 
 专家名单至少包含一位且 ID 唯一，总人数没有固定上限。并发和预算仍独立限制
 资源用量；默认并发规则见[专家配置](../config/README.zh-CN.md#expertsyaml)。
