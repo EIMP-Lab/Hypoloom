@@ -58,6 +58,17 @@ records and maintainer context. For the public version, see
 
 ## 🆕 Feature updates
 
+### 2026-12-13 · Subscription proxy checks and tmux monitoring
+
+- Before creating a run, Hypoloom checks that each selected
+  [subscription proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions)
+  accepts local TCP connections. If you change ports, also check the separate
+  literature and [notification](docs/guides/notifications.md) settings.
+- In Claude Code or Antigravity CLI, use `/autoresearch-monitor RUN_ID` to
+  [open the TUI](USAGE.md#tui-web-and-human-decisions). On Linux, if the shell
+  omits `TMUX`, the launcher can still open a window when the command's parent
+  processes identify a single tmux session on the default server.
+
 ### 2026-11-14 · Independent implementation verification
 
 Select a verifier model during init. The Host requests independent code checks,
@@ -172,8 +183,9 @@ Then enter the skill command:
 /autoresearch init
 ```
 
-Select the existing `my-topic` Profile. Confirm the model, credentials, time and
-cost limits, CPU/GPU allocation and notification recipients. Choose **Prepare only**
+Select the existing `my-topic` Profile. Confirm the model, credentials, time
+limits, CPU/GPU allocation and notification recipients. Subscription runs track
+tokens and turns. Dollar limits apply to API calls. Choose **Prepare only**
 to save the configuration, or **Start now** to begin research. The setup checks
 do not make a paid model call.
 
@@ -186,6 +198,7 @@ In Claude Code or Antigravity CLI, enter the monitor shortcut.
 ```
 
 Select your run, or use the terminal/Web commands returned by initialization.
+In Codex, ask to open the TUI for a specific run ID.
 For a known run ID, the [direct TUI command](USAGE.md#tui-web-and-human-decisions)
 also works in Antigravity CLI's Bash mode without a model call.
 **q / Leave monitor** keeps research running. **x / End run** requests cancellation
@@ -299,8 +312,8 @@ Read [Contributing](CONTRIBUTING.md) before changing code or running qualificati
 Current directions, in no fixed order — plans, not commitments; sequencing
 depends on implementation and qualification results.
 
-- **Cross-runtime verification.** Check research outputs, recovery behavior and
-  cost estimates on small live Codex and Antigravity topics.
+- **Cross-runtime verification.** Check research outputs, recovery behavior,
+  token counts and API cost estimates on small live Codex and Antigravity topics.
 - **Research benchmarks.** Explore adapting Hypoloom to AutoResearch benchmark
   tasks and designing comparative studies of research processes and outcomes.
 
@@ -312,10 +325,10 @@ to the exact tested candidate and environment; model/provider compatibility is
 established per sampled binding. Read the [qualification record](docs/qualification.md)
 for completed checks, failures and limitations.
 
-Begin with a small topic and explicit time and cost limits. Public templates are
-configuration examples, not scientific benchmarks. Successful execution or
-qualification does not prove a scientific claim; inspect the experiment records,
-measurements and final report.
+Begin with a small topic. Set a time limit and, for API calls, a cost limit.
+Public templates illustrate configuration only. Successful execution or
+qualification alone cannot prove a scientific claim. Inspect the experiment
+records, measurements and final report.
 
 Preserved runs use their own runtime bundle and configuration. Updating this
 checkout does not upgrade them; cross-version run migration is unsupported.
