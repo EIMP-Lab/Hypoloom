@@ -50,7 +50,9 @@ def launch_binding(arguments: list[str]) -> dict | None:
     secrets = tuple(os.environ[k] for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY") if os.environ.get(k))
     if any(sanitize_text(value, secrets) != value for value in arguments):
         return None  # Never store redacted, non-replayable input or a secret.
-    return {"python": sys.executable, "arguments": arguments, "working_directory": str(Path.cwd())}
+    from .host_settings import runtime_environment_id
+    return {"python": sys.executable, "arguments": arguments, "working_directory": str(Path.cwd()),
+            "bundle_id": runtime_environment_id(Path(__file__).resolve().parent, ())}
 
 
 def read_target(root: Path, run: str, revision: int | None = None, *, allow_pending: bool = False, retire: bool = False) -> dict:
@@ -98,7 +100,7 @@ def read_target(root: Path, run: str, revision: int | None = None, *, allow_pend
             "launch": config.get("host_launch"), "gpu_pool": binding}
 
 
-def recovery_launch(target: dict) -> tuple[list[str], str, str]:
+def recovery_launch(target: dict, *, paused: bool = False) -> tuple[list[str], str, str]:
     root = Path(target["state_root"])
     launch = target["launch"]
     if not isinstance(launch, dict) or not (root / "bundle/hypoloom/pool_run_recovery.py").is_file():
@@ -107,16 +109,16 @@ def recovery_launch(target: dict) -> tuple[list[str], str, str]:
     if not isinstance(values, list) or not all(isinstance(v, str) for v in values) or values[:1] != ["serve"]:
         raise ValueError("original_recovery_launch_invalid")
     # The bundled CLI validates every option again; no shell or new invocation
-    # defaults are substituted. Only settings-based and fake Hosts are replayable.
+    # defaults are substituted. Pool cancellation still prohibits environment auth.
     from .cli import build_parser
     try:
         args = build_parser().parse_args(values)
     except SystemExit:
         raise ValueError("original_recovery_launch_invalid") from None
-    if (Path(args.state_root).resolve() != root.resolve() or args.cancel_run_id is not None
+    if (Path(args.state_root).resolve() != root.resolve() or args.cancel_run_id is not None or args.wake_run_id is not None
             or not args.exit_when_terminal or args.fault_point is not None):
         raise ValueError("original_recovery_launch_invalid")
-    if args.agent_adapter != "fake" and not args.claude_settings:
+    if not paused and args.agent_adapter != "fake" and not args.claude_settings:
         raise ValueError("original_environment_auth_unavailable")
     python = Path(launch["python"])
     directory = Path(launch["working_directory"])
@@ -129,7 +131,8 @@ def recovery_launch(target: dict) -> tuple[list[str], str, str]:
             raise ValueError("original_recovery_launch_invalid")
         values = list(values)
         values[index + 1] = str(root / PRIVATE_SETTINGS_NAME)
-    return [str(python), "-m", "hypoloom.cli", *values], str(directory), "settings" if args.claude_settings else "none"
+    transport = "settings" if args.claude_settings else "none" if args.agent_adapter == "fake" else "environment"
+    return [str(python), "-m", "hypoloom.cli", *values], str(directory), transport
 
 
 def review(dependencies: dict, values=(), *, retire_values=(), timeout: float = 8) -> dict:

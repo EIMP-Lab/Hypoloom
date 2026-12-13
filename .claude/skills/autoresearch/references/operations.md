@@ -6,8 +6,9 @@
 | `profile-check <profile> --run-id <id>` | Read and compile the six-file profile without contacting the Host |
 | `start <profile> --run-id <id>` | Repeat admission, then submit its exact `CREATE_RUN` payload |
 | `status <run-id>` | Request the current projection from the resident Host |
-| `pause <run-id> [--expert <role>] [--component <id>] [--chain <id>]` | Explicitly authorized participant pause through the resident Host; admitted work may finish |
-| `resume <run-id> [--expert <role>] [--component <id>] [--chain <id>]` | Remove only the operator pause reason; never start/resume a stopped Host implicitly |
+| `pause [run-id]` / `resume [run-id]` | Interactive selection, exact review and confirmation for the whole run |
+| `pause <run-id> --expert <role> [--component <id>] [--chain <id>]` | Explicitly authorized participant pause through the resident Host |
+| `resume <run-id> --expert <role> [--component <id>] [--chain <id>]` | Remove a scoped operator pause only |
 | `inject <run-id> --expert <role> "text"` | Submit one operator note for that expert's next eligible node |
 | `provider-retry-clear <run-id>` | Confirm credential recovery after a provider 401/403; clears the dispatch cooldown immediately, never edits attempts or resumes a stopped Host |
 | `plugin-pin/revert/unpin --run-id <id> --expert <role> [--owner-kind grounding] [--commit <full-sha>]` | Explicit Host control for future-cycle plugin selection; pin/revert lock until unpin, existing requests stay frozen |
@@ -473,15 +474,17 @@ observations, not Leader decisions, scheduling authority or run controls.
 
 ## 3a. Participant controls and graph
 
-The fidelity-first candidate adds `pause`, `resume` and `inject` to the existing
-Host socket. These are state-changing operations: require the exact run and
+For a whole run, use the [shared interactive procedure](../../../../.agents/skills/autoresearch/SKILL.md#pause-and-resume).
+An offline restart needs explicit confirmation and a verified original managed runtime.
+
+Participant controls use the existing Host socket. Require the exact run and
 scope from the user, never infer them from a monitor or stale active pointer.
 `resume` here removes an operator pause; it does not restart a Host, migrate a
 retained run, reopen terminal state or clear a Leader/Debate pause reason.
 This development slice's exact Host/recovery verification is tracked in STATUS;
 the presence of these verbs alone is not a qualification claim.
 
-For `/autoresearch pause|resume <run-id>`, route the same verb to
+For `/autoresearch pause|resume <run-id> --expert <role>`, route the same verb to
 `hypoloom.cli` with explicit `--state-root` and `--run-id`. Forward
 optional `--expert`, `--component` and `--chain` without inventing a participant.
 A component requires an expert; a chain also requires a component. Obtain a

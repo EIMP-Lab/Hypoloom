@@ -137,7 +137,7 @@ LIT literature → HYP hypothesis → DES design → RUN execution → ANA analy
 [b #63d9ff]● OPEN[/] is recorded work, not a heartbeat; amber OPEN means Host unconfirmed/absent. Stages show current work, not goal progress.
 [b #70e1c1]✓ SUCCEEDED[/] effect closed · [b #ff6b7a]! FAILED / ⌛ TIMED_OUT[/] · [b #ffb86b]⊘ CANCELLED / ↻ LOST[/].
 SUPPORTED/REFUTED/PENDING are scientific assessments; PRUNED is control. COMPLETED means lifecycle settled, not scientific success.
-q leaves Host and tasks running; End run / x opens confirmation to cancel the run and finish cleanup.
+s reviews a pause or resume. q leaves the monitor. End run / x opens confirmation to cancel the run and finish cleanup.
 p: model API recovery · g: GPU recheck · l: literature retry · n: Telegram delivery retry.
 """
 
@@ -789,12 +789,30 @@ def _oracle_observation_label(oracle):
     return '[b ' + ('#70e1c1' if oracle.get('ok') else '#ff6b7a') + ']' + label + '[/]'
 
 
+def _pause_progress(pause):
+    if pause.get("pending_cleanup") and not pause.get("open_attempts"):
+        return tr("Pausing · waiting for GPU cleanup")
+    return tr("Pausing · draining {0} attempts", pause.get("open_attempts", 0))
+
+
+def _research_state(snapshot):
+    live = snapshot.status.get("research_pause")
+    stored = (snapshot.overview or {}).get("research_pause") or {}
+    legacy = live is None and _has_host_status(snapshot) and not stored.get("revision")
+    return (live or stored), legacy, bool(stored.get("legacy_requested") if legacy else (live or stored).get("requested"))
+
+
 class SummaryPanel(CockpitPanel):
     def update_snapshot(self, snapshot: MonitorSnapshot) -> None:
         status, overview = snapshot.status, snapshot.overview or {}
         run_state = str(status.get("run_state") or "UNKNOWN")
         state_label = tr(_RUN_STATE_LABELS.get(run_state, run_state.replace("_", " ").title()))
         host = overview.get("host_observation", {})
+        pause, legacy, held = _research_state(snapshot)
+        if held and run_state in {"CREATED", "ACTIVE", "WAITING_HUMAN"}:
+            state_label = (tr("Exploration paused · clock running") if legacy else
+                _pause_progress(pause)
+                if pause.get("phase") == "PAUSING" else tr("Research paused"))
         if run_state not in {"COMPLETED", "CANCELLED", "FAILED"}:
             if host.get("availability") == "absent":
                 state_label += tr(" · HOST ABSENT (orphaned)")
@@ -1773,6 +1791,8 @@ class HypoloomVNextMonitor(App):
     NARROW_WIDTH = 88
     BINDINGS = (
         Binding("q", "quit", "Leave monitor"),
+        Binding("s", "research_control", "Pause / resume"),
+        Binding("S", "research_control", "Pause / resume", show=False),
         Binding("x", "end_run", "End run"),
         Binding("r", "refresh", "Refresh"),
         Binding("w", "web_access", "Web / local access"),
@@ -1831,7 +1851,7 @@ class HypoloomVNextMonitor(App):
         background: #352519;
     }
 
-    #language-button, #help-button, #support-help-button, #end-run-button {
+    #language-button, #help-button, #support-help-button, #research-button, #end-run-button {
         width: auto;
         height: 3;
         min-width: 8;
@@ -1844,6 +1864,9 @@ class HypoloomVNextMonitor(App):
 
     #language-button { width: 6; min-width: 6; }
     #language-button:focus { text-style: bold; }
+    #research-button { color: #70e1c1; }
+    #research-button:hover, #research-button:focus { background: #1a6077; color: #ffffff; }
+    Screen.narrow #observer-bar Button { margin: 0; }
     #end-run-button { color: #ffb86b; }
     #monitor-exit-help { height: 1; padding: 0 1; color: #9ab0bf; }
 
@@ -1978,6 +2001,7 @@ class HypoloomVNextMonitor(App):
         self._expert_roles: tuple[str, ...] = ()
         self._human_drafts: dict[str, dict] = {}
         self._end_run_draft: dict = {}
+        self._research_draft: dict = {}
         self._provider_resume_draft: dict = {}
 
     def compose(self) -> ComposeResult:
@@ -1992,6 +2016,7 @@ class HypoloomVNextMonitor(App):
             yield Button(tr("Report Issue"), id="support-help-button", tooltip=tr(
                 "Preview and export a support bundle (b)"
             ))
+            yield Button(tr("Pause research"), id="research-button", disabled=True, tooltip=tr("Pause / resume"))
             yield Button(tr("End run"), id="end-run-button", tooltip=tr(
                 "Review cancellation (x); q only leaves the monitor"
             ))
@@ -2042,12 +2067,27 @@ class HypoloomVNextMonitor(App):
         human_button = self.query_one("#human-decision-button", Button)
         human_button.display = bool(pending)
         human_button.label = tr("{0} decision pending · Review and answer · h", len(pending))
+        from .research_control_tui import ResearchControlScreen, title
+        pause, legacy, held = _research_state(snapshot)
+        button = self.query_one("#research-button", Button)
+        button.disabled = snapshot.status.get("run_state") not in {"CREATED", "ACTIVE"}
+        button.label = title("resume" if held else "pause", legacy)
+        help_text = tr("q: leave monitor; Host and tasks continue. x: end run…")
+        if held and not button.disabled:
+            if legacy:
+                help_text = tr("Exploration paused · clock running")
+            else:
+                from .ui_i18n import format_local_time
+                help_text = tr("Paused since {0}", format_local_time(pause.get("since")))
+                if pause.get("phase") == "PAUSING":
+                    help_text = _pause_progress(pause)
+        self.query_one("#monitor-exit-help", Static).update(help_text)
         from .human_decision_tui import HumanDecisionScreen
         from .end_run_tui import EndRunScreen
         from .provider_resume_tui import ProviderResumeScreen
         from .literature_access_tui import LiteratureAccessScreen
         for screen in self.screen_stack:
-            if isinstance(screen, (HumanDecisionScreen, EndRunScreen, ProviderResumeScreen, LiteratureAccessScreen)) and screen.is_mounted:
+            if isinstance(screen, (HumanDecisionScreen, EndRunScreen, ProviderResumeScreen, LiteratureAccessScreen, ResearchControlScreen)) and screen.is_mounted:
                 screen.update_status(snapshot.status)
         selector = self.query_one("#expert-filter", Select)
         roles = tuple(item["role"] for item in snapshot.overview.get("experts", []))
@@ -2099,6 +2139,7 @@ class HypoloomVNextMonitor(App):
         for name, label, tooltip in (
             ("help-button", "Help", "Window guide and execution reliability (?)"),
             ("support-help-button", "Report Issue", "Preview and export a support bundle (b)"),
+            ("research-button", "Pause research", "Pause / resume"),
             ("end-run-button", "End run", "Review cancellation (x); q only leaves the monitor"),
         ):
             control = self.query_one(f"#{name}", Button)
@@ -2381,6 +2422,16 @@ class HypoloomVNextMonitor(App):
             content = content.replace(escape(self.web_access_url), escape(url))
         self.push_screen(WebAccessScreen(content, access_url=url, inside_tmux=bool(os.environ.get("TMUX"))))
 
+    def action_research_control(self) -> None:
+        from .research_control_tui import ResearchControlScreen
+        if self._last_snapshot is None or len(self.screen_stack) > 1:
+            return
+        if self._last_snapshot.status.get("run_state") not in {"CREATED", "ACTIVE"}:
+            self.notify(tr("Only a created or active run can be paused or resumed."))
+            return
+        _, _, held = _research_state(self._last_snapshot)
+        self.push_screen(ResearchControlScreen("resume" if held else "pause", self._research_draft))
+
     def action_end_run(self) -> None:
         from .end_run_tui import EndRunScreen
         if self._last_snapshot is None:
@@ -2497,6 +2548,8 @@ class HypoloomVNextMonitor(App):
             self.action_support_export()
         elif event.button.id == "human-decision-button":
             self.action_human_decision()
+        elif event.button.id == "research-button":
+            self.action_research_control()
         elif event.button.id == "end-run-button":
             self.action_end_run()
 

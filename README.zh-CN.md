@@ -181,6 +181,11 @@ claude
 选择要查看的研究运行，也可使用初始化返回的终端或 Web 命令。
 在 Codex 中，可以直接提供运行 ID，请它打开对应的 TUI。
 已知运行 ID 时，可在 Antigravity CLI 的 Bash 模式中[直接打开 TUI](USAGE.zh-CN.md#tuiweb-与人工决策)，无需调用模型。
+
+在 TUI 按 **s** 可确认暂停或恢复研究。也可在新会话中输入 `/autoresearch pause` 或
+`/autoresearch resume` 选择任务。旧版 Host 只能暂停新探索，研究仍会计时。
+详见[暂停与恢复研究](USAGE.zh-CN.md#暂停与恢复研究)。
+
 **q / Leave monitor** 只退出监控，研究继续；**x / End run** 请求取消并等待清理。
 人工答复与恢复操作见[使用指南](USAGE.zh-CN.md)。
 

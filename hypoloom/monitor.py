@@ -1679,6 +1679,7 @@ _STATUS_COHERENCE_FIELDS = (
 )
 _HOST_STATUS_FIELDS = (
     "status_snapshot",
+    "research_pause",
     "quiescent_for_backup",
     "agent_usage",
     "agent_scheduling",

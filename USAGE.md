@@ -84,6 +84,7 @@ the observer automatically.
 | TUI action | Effect |
 | --- | --- |
 | **q / Leave monitor** | Close the observer; research continues. |
+| **s / Pause or resume** | Review a reversible hold on this run or continue it. |
 | **x / End run** | Confirm cancellation and wait for cleanup and the final-report attempt. |
 | **h** | Read and answer pending Grounding questions. |
 | **p / API recovery** | Inspect provider waits, retry or select a compatible connection. |
@@ -177,6 +178,41 @@ Initialization reviews any managed pool creation or maintenance before **Start n
 and are not taken over. Changing Profile values does not change existing runs.
 See [GPU resources](docs/guides/gpu-resource-planning.md) and
 [runtime recovery](docs/guides/runtime-recovery.md).
+
+## Pause and resume
+
+Press **s** in the TUI and review the action. In Claude Code, Antigravity or
+Codex, use the `autoresearch` skill with the same arguments. For example,
+in a client with slash commands, enter one of the following.
+
+```text
+/autoresearch pause
+/autoresearch resume
+/autoresearch resume RUN_ID --state-root /absolute/state/run
+```
+
+Choose the run, check the path and confirm. **Resume and monitor** also opens
+the observer. You can switch sessions or clients without creating a new run.
+Use **q** to leave the TUI. **x** requests permanent cancellation.
+
+On current Hosts the research clock and stage retry budgets freeze when the
+pause is accepted. **Pausing** means running agents and experiments can still
+finish and spend quota. New model tasks, retries and experiment launches wait.
+**Research paused** means no attempts remain open. Resume keeps the same run
+ID, results, token usage and separate participant holds. If a Grounding question
+arrived during the pause, answer it before resuming.
+
+The review checks local credentials, configured proxy listeners and GPU access.
+It cannot confirm remote login validity, remaining subscription quota or future
+GPU availability. If a managed Host is offline, approval can also restart its
+verified original bundle under user-systemd. This requires a single paused run,
+no open attempts and the original environment. Any failed check keeps the pause.
+Use **p** for provider recovery when needed.
+
+An older Host shows **Pause exploration**. Its other model work and time budget
+can continue. Reopening the TUI does not upgrade a frozen Host. The existing
+`hypoloom pause` and `hypoloom resume` CLI commands control participants.
+Add `--expert ROLE` to a skill command with an exact ID for a scoped hold.
 
 ## Ending a run
 

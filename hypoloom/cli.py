@@ -289,6 +289,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--gpu-pool-socket", help="connect this Host to an existing shared GPU pool socket")
     serve.add_argument("--gpu-pool-namespace", help="stable operator-assigned pool identity for this state root")
     serve.add_argument("--gpu-pool-server-uid", type=int, help="require the pool socket peer to have this OS UID")
+    serve.add_argument("--wake-run-id", help=argparse.SUPPRESS)
+    serve.add_argument("--wake-expected-revision", type=int, help=argparse.SUPPRESS)
     serve.add_argument("--cancel-run-id", help="cancel this sole retained run before recovering Attempts or dispatching work")
     serve.add_argument("--cancel-expected-revision", type=int, help="exact revision reviewed for cancellation recovery")
     serve.add_argument(
@@ -616,6 +618,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if result["ok"] else 2
         if args.subcommand == "serve":
             stop_request = None
+            wake_target = None
+            if args.wake_run_id is not None or args.wake_expected_revision is not None:
+                if (not args.wake_run_id or not args.wake_expected_revision or args.cancel_run_id is not None
+                        or not args.exit_when_terminal or not (_state_root(args.state_root) / "state.sqlite").is_file()):
+                    parser.error("reopening requires an existing paused run and revision")
+                wake_target = (args.wake_run_id, args.wake_expected_revision)
             if (args.cancel_run_id is None) != (args.cancel_expected_revision is None):
                 parser.error("cancellation recovery requires run ID and expected revision")
             if args.cancel_run_id is not None:
@@ -734,7 +742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 gpu_pool_socket=pool_socket, gpu_pool_namespace=args.gpu_pool_namespace,
                 gpu_pool_server_uid=args.gpu_pool_server_uid,
                 exit_when_terminal=args.exit_when_terminal,
-                stop_request=stop_request,
+                stop_request=stop_request, wake_target=wake_target,
                 host_launch=launch_binding(list(sys.argv[1:] if argv is None else argv)),
                 literature_io=literature_io,
                 **web_options,

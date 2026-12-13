@@ -641,12 +641,16 @@ def refresh_summary_clock(summary, run_state, observed_at):
     delta = max(0, observed_at - previous) if type(previous) in (int, float) else 0
     result["clock_observed_at"] = observed_at
     if run_state not in _TERMINAL:
-        if result.get("elapsed_seconds") is not None: result["elapsed_seconds"] += delta
+        pause = result.get("research_pause") or {}
+        if pause.get("requested"):
+            pause["paused_seconds"] += delta
+        charged = 0 if pause.get("requested") else delta
+        if result.get("elapsed_seconds") is not None: result["elapsed_seconds"] += charged
         if (efficiency := result.get("research_efficiency")) and result.get("elapsed_seconds"):
             efficiency["elapsed_seconds"] = result["elapsed_seconds"]
             for group in efficiency["outcomes"].values():
                 group["comparable_per_hour"] = group["comparable"] * 3600 / result["elapsed_seconds"]
-        if result.get("remaining_seconds") is not None: result["remaining_seconds"] = max(0, result["remaining_seconds"] - delta)
+        if result.get("remaining_seconds") is not None: result["remaining_seconds"] = max(0, result["remaining_seconds"] - charged)
         if run_state == "WAITING_HUMAN": result["waiting_human_seconds"] += delta
     # Compact views share some stage dictionaries; advance each object once.
     visited = set()
@@ -712,7 +716,9 @@ def build_run_summary(state_root: str | Path, run_id: str, *, facts, transitions
         first = next((row for row in run_rows if row.get("state") == "CREATED"), None)
         created = _time(first["created_at"]) if first else None
         notices.append("Run creation timestamp unavailable; elapsed time uses the CREATED transition when present.")
-    elapsed = None if created is None or finish is None else max(0.0, finish - created)
+    from .research_pause import fold_pause, legacy_holds
+    pause = fold_pause(run_rows)
+    elapsed = None if created is None or finish is None else max(0.0, finish - created - pause.seconds(finish))
     waiting = 0.0
     for index, row in enumerate(run_rows):
         if row.get("state") != "WAITING_HUMAN":
@@ -853,6 +859,8 @@ def build_run_summary(state_root: str | Path, run_id: str, *, facts, transitions
     verifier = {**auxiliary_group("run", "verifier"), **(verification if verification is not None else
         verification_view(goal.get("research_contract", {}), reading_commands, attempts, now=observed))}
     return {"run_id": run_id, "observed_at": observed_at, "elapsed_seconds": elapsed,
+        "research_pause": {**pause.view(sum(a["state"] == "OPEN" for a in attempts), now=observed),
+                           **legacy_holds(run_rows)},
         "concurrency": {key: value for key, value in concurrency.items() if key != "experts"},
         "global_tasks": auxiliary_group("run"), "unknown_tasks": auxiliary_group("unknown"),
         "grounding": grounding, "other_global_tasks": auxiliary_group("run", "other"),

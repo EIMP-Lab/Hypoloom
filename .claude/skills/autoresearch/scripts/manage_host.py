@@ -697,6 +697,25 @@ def _stop_scope_launcher(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _scope_environment(context, host_argv, supervisor_environment):
+    scope_environment = None
+    if context.auth_transport == "environment":
+        if "--agent-config" in host_argv:
+            from hypoloom.agent_runtime import RoutedRuntime
+            from hypoloom.agent_routing import options
+            from hypoloom.cli import build_parser
+            parsed = build_parser().parse_args(host_argv[3:])
+            runtime = RoutedRuntime(parsed.agent_config, adapter=parsed.agent_adapter,
+                bwrap=parsed.claude_bwrap or "/usr/bin/bwrap", **options(parsed))
+            try:
+                scope_environment = {**supervisor_environment, **runtime.environment(os.environ)}
+            finally:
+                runtime.close_diagnostics()
+        else:
+            scope_environment = _minimal_environment(include_api_key=True)
+    return scope_environment
+
+
 def start(args: argparse.Namespace, raw_arguments: Sequence[str]) -> Context:
     context = _path_context(args.state_root, args.auth_transport)
     if not args.host_argv or args.host_argv[0] != "--" or "--" not in raw_arguments:
@@ -716,21 +735,7 @@ def start(args: argparse.Namespace, raw_arguments: Sequence[str]) -> Context:
         if not _unit_is_absent(context, tools, supervisor_environment):
             raise ManagedHostError("unit_exists")
 
-        scope_environment = None
-        if context.auth_transport == "environment":
-            if "--agent-config" in host_argv:
-                from hypoloom.agent_runtime import RoutedRuntime
-                from hypoloom.agent_routing import options
-                from hypoloom.cli import build_parser
-                parsed = build_parser().parse_args(host_argv[3:])
-                runtime = RoutedRuntime(parsed.agent_config, adapter=parsed.agent_adapter,
-                    bwrap=parsed.claude_bwrap or "/usr/bin/bwrap", **options(parsed))
-                try:
-                    scope_environment = {**supervisor_environment, **runtime.environment(os.environ)}
-                finally:
-                    runtime.close_diagnostics()
-            else:
-                scope_environment = _minimal_environment(include_api_key=True)
+        scope_environment = _scope_environment(context, host_argv, supervisor_environment)
         _prepare_state_parent(context)
         _create_fresh_state_root(context)
 
@@ -793,6 +798,29 @@ def stop(args: argparse.Namespace) -> Context:
     except ManagedHostError as exc:
         exc.context = context
         raise
+    return context
+
+
+def wake(args: argparse.Namespace) -> Context:
+    """Reopen the reviewed paused Host, without creating a root or submitting RESUME."""
+    from hypoloom.paused_host import wake_launch
+    timeout = _validate_ready_timeout(args.ready_timeout)
+    argv, cwd, transport = wake_launch(Path(args.state_root), args.run_id, args.expected_revision)
+    context = _path_context(args.state_root, transport)
+    tools = _find_tools()
+    environment = _minimal_environment(include_api_key=False)
+    context = _derive_unit(context, tools, environment)
+    argv = _validate_host_argv(argv, context.state_root, transport)
+    if not _unit_is_absent(context, tools, environment):
+        raise ManagedHostError("unit_exists")
+    scope = _scope_environment(context, argv, environment)
+    launcher = None
+    if scope is None:
+        _launch_service(context, tools, Path(cwd), argv, environment)
+    else:
+        launcher = _launch_scope(context, tools, Path(cwd), argv, scope)
+    # Never stop a potentially healthy Host after an uncertain reply.
+    _wait_until_ready(context, tools, environment, timeout, launcher)
     return context
 
 
@@ -899,7 +927,7 @@ def build_parser() -> JsonArgumentParser:
         required=True,
         choices=("none", "settings", "environment"),
     )
-    for command in ("recover", "retire"):
+    for command in ("recover", "retire", "wake"):
         recovery = subparsers.add_parser(command, add_help=False)
         recovery.add_argument("--state-root", required=True)
         recovery.add_argument("--run-id", required=True)
@@ -938,6 +966,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "start":
             context = start(args, raw_arguments)
             status_value = "ready"
+        elif args.command == "wake":
+            context = wake(args)
+            status_value = "ready_paused"
         elif args.command == "recover":
             context = recover(args)
             status_value = "cancellation_pending"

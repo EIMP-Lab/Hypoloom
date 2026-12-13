@@ -52,6 +52,8 @@ worktrees and scoped tools; original target/data roots are read-only. Grounding
 may ask real human questions. Common acceptance, when selected, must be closed
 by one complete GOAL candidate, independently checked by Oracle.
 
+Use TUI **s** or the shared `/autoresearch pause` and `/autoresearch resume`
+review for a reversible hold. Older Hosts only pause new exploration.
 TUI q leaves monitoring and keeps the Host running. End run confirms cancellation
 and waits for cleanup. Do not kill a service merely because a monitor closed.
 External notifications and private support exports require their explicit scope.
