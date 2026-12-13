@@ -30,12 +30,17 @@ Edit the ignored local copy of the [example](../../config/agent-runtimes.example
 
 If the signed-in CLI relies on a local HTTP CONNECT proxy, set `subscription_proxy_url` in the appropriate provider entry in the private JSON registry. For example, set `providers.antigravity.subscription_proxy_url` to `http://127.0.0.1:7891` if that is the proxy listening on the Host. Only `127.0.0.1` and `[::1]` with an explicit port are accepted. Omit the setting for a direct connection.
 
-The Host checks the provider's domain list and public DNS addresses before requesting a tunnel to a numeric address on port 443. The official CLI verifies TLS. The proxy must support CONNECT to IP addresses. A failed tunnel stops the request. Shell proxy variables, notification proxies and API billing are independent of this setting.
+Set `subscription_proxy_mode` alongside `subscription_proxy_url` to choose how Antigravity, Codex or Claude Code requests a tunnel.
 
-For selected subscription providers with a proxy, `inspect`, launch preview and `profile-check` connect to the configured loopback TCP port, including with `--offline`. This check sends no HTTP request or credentials. A listening port alone cannot confirm HTTPS tunnel support or account access.
+- `"domain"` is the default, including for existing registries. The Host sends `CONNECT <hostname>:443` so the same local proxy can apply the interactive CLI's domain rules. Use a trusted proxy because it resolves the final destination and may choose a different IP from the Host's DNS results.
+- `"ip"` preserves the previous behavior. The Host sends a numeric address from its validated DNS results. The proxy must support CONNECT to IP addresses.
+
+In both modes the Host checks the provider allowlist, requires port 443 and rejects the request if any local DNS answer is nonpublic. The official CLI verifies TLS. If the tunnel fails, the Host never switches modes or falls back to a direct connection. The Host does not import shell proxy settings. API calls, literature retrieval and notifications keep their own network settings.
+
+For selected subscription providers with a proxy, `inspect`, launch preview and `profile-check` connect to the configured loopback TCP port, including with `--offline`. This check sends no HTTP request or credentials. A listening port alone cannot confirm HTTPS tunnel support or account access. Check `effective_configuration.models.subscription.proxy_modes` in the preview and `subscription_proxy_mode` in the attempt diagnostics.
 
 - `subscription_proxy_unavailable` means the local proxy port is unreachable. Check the local service and the provider's `subscription_proxy_url`. This blocks a fresh start. A local connection refusal during a run stops automatic retries for the affected node.
-- `subscription_proxy_tunnel_failed` means the proxy could not establish an HTTPS tunnel. Check upstream connectivity and support for CONNECT to public IP addresses. Infrastructure retry limits apply.
+- `subscription_proxy_tunnel_failed` means the proxy could not establish an HTTPS tunnel. Check upstream connectivity and whether the proxy supports CONNECT to the selected target type. Infrastructure retry limits apply.
 
 When switching ports, check the provider registry, `literature.proxy_url` in `methodology.yaml` and `proxy_url` in `notify.yaml` separately. Use a new run ID after changing the registry.
 

@@ -1047,6 +1047,8 @@ class ProcessAgentHost:
         if self.route is not None:
             diagnostics["runtime_adapter"] = self.route.adapter
             diagnostics["auth_mode"] = self.route.auth
+            if self.route.auth == "subscription" and self.route.subscription_proxy is not None:
+                diagnostics["subscription_proxy_mode"] = self.route.subscription_proxy_mode
             diagnostics["cost_source"] = "tokens_only" if self.route.auth == "subscription" else "configured_usd_per_million"
             # Never parse a CLI-supplied billing envelope, even on the failure path.
             try:

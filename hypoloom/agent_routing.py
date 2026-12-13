@@ -11,6 +11,7 @@ from pathlib import Path
 
 ADAPTERS = ("claude", "codex", "antigravity")
 AUTH = ("api", "subscription")
+DEFAULT_SUBSCRIPTION_PROXY_MODE = "domain"
 _MODEL_FIELDS = frozenset({"model", "api_model", "subscription_model"})
 STAGES = frozenset(
     {
@@ -369,15 +370,25 @@ class RoutingPlan:
         if not isinstance(self.providers, dict) or set(self.providers) - set(ADAPTERS):
             raise ValueError("invalid providers")
         self.subscription_proxies = {}
+        self.subscription_proxy_modes = {}
         for key, settings in self.providers.items():
             if (
                 not isinstance(settings, dict)
-                or set(settings) - {"auth", "api_model", "subscription_model", "login_file", "subscription_proxy_url"}
+                or set(settings) - {
+                    "auth", "api_model", "subscription_model", "login_file",
+                    "subscription_proxy_url", "subscription_proxy_mode",
+                }
                 or settings.get("auth", "api") not in AUTH
             ):
                 raise ValueError("invalid settings for " + key)
             if "subscription_proxy_url" in settings:
                 self.subscription_proxies[key] = _subscription_proxy(settings["subscription_proxy_url"])
+                mode = settings.get("subscription_proxy_mode", DEFAULT_SUBSCRIPTION_PROXY_MODE)
+                if mode not in ("domain", "ip"):
+                    raise ValueError(f"providers.{key}.subscription_proxy_mode must be domain or ip")
+                self.subscription_proxy_modes[key] = mode
+            elif "subscription_proxy_mode" in settings:
+                raise ValueError(f"providers.{key}.subscription_proxy_mode requires subscription_proxy_url")
             for field in ("api_model", "subscription_model"):
                 if field in settings and (
                     not isinstance(settings[field], str) or self.by_model.get(settings[field]) != key

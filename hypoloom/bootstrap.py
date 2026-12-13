@@ -388,6 +388,7 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
                 review["models"]["subscription"] = {
                     "preflight": "login_file_and_loopback_tcp" if proxy_checks else "login_file_only",
                     "proxy_tcp_checked": proxy_checks,
+                    "proxy_modes": {key: adapter.plan.subscription_proxy_modes[key] for key in proxy_checks},
                     "access_check": "official_cli_at_invocation",
                     "usage_source": "native_cli",
                     "accounting": "tokens_only",

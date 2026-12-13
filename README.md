@@ -58,12 +58,15 @@ records and maintainer context. For the public version, see
 
 ## 🆕 Feature updates
 
-### 2026-12-13 · Subscription proxy checks and tmux monitoring
+### 2026-12-13 · Subscription proxy routing and tmux monitoring
 
 - Before creating a run, Hypoloom checks that each selected
   [subscription proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions)
-  accepts local TCP connections. If you change ports, also check the separate
-  literature and [notification](docs/guides/notifications.md) settings.
+  accepts local TCP connections. Agents now send the hostname by default so
+  the proxy can apply the same domain rules as in an interactive CLI. Set
+  `subscription_proxy_mode` to `"ip"` to keep the previous behavior.
+  If you change ports, also check the separate literature and
+  [notification](docs/guides/notifications.md) settings.
 - [Antigravity diagnostics](docs/guides/agent-runtimes.md#antigravity-subscription-errors)
   distinguish regional restrictions from temporary service failures. If the
   final report fails, check `FAILURE_REPORT.md` in the run's projection.
