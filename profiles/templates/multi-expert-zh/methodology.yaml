@@ -53,6 +53,10 @@ budget:
   experiment_timeout: 1800  # seconds / 秒
   stage_wall_seconds:
     GROUNDING: 1800  # 各次重试共享此硬时限。通过新的框架检查可以续展下方的 600 秒进展时限。
+  # 可选的单次调用目标。请按课题的实测用量设置。
+  # stage_tokens:
+  #   VERIFY_IMPLEMENTATION.inspect: 60000
+  #   VERIFY_IMPLEMENTATION.review: 40000
   max_experiments: 96
   max_active_hypotheses: 6
   max_active_agents: 3  # 每个模型的请求并发上限也取此值。

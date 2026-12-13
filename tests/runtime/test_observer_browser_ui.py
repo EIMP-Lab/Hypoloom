@@ -792,6 +792,34 @@ def test_browser_final_node_failure_is_separate_from_live_state(browser):
     page.wait("document.querySelector('#node-failures').hidden")
 
 
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+def test_stage_tokens_separate_inspection_review_and_pending_usage(browser, language):
+    page = browser
+    if language == "zh-CN":
+        page.click("#language-toggle")
+        page.wait("document.documentElement.lang === 'zh-CN'")
+    page.evaluate("""Object.assign(fixture.snapshot.overview, {
+      accounting: {reported_tokens: 258887, observed_unsettled_tokens: 0},
+      stage_accounting: ['inspect','review'].map(subkind => ({
+        node:'VERIFY_IMPLEMENTATION', subkind,
+        accounting: {reported_tokens: 7130, failed_reported_tokens: 31, reserved_tokens: 3000000,
+                     observed_unsettled_tokens: 0},
+        context_recovery: {recovery_reported_tokens: 0},
+        efficiency: {reported_attempts: 27, pre_model_attempts: 7, over_target_attempts: 2,
+                     open_reserved_tokens: 1000000, unknown_closed_reserved_tokens: 2000000}
+      }))
+    })""")
+    page.wait("document.querySelector('#run-tokens').textContent === '≥258.88K'")
+    page.click("#stage-token-usage")
+    page.wait("document.querySelector('.stage-token-table')?.textContent.includes('VERIFY_IMPLEMENTATION')")
+    text = page.text(".stage-token-table")
+    assert "inspect" in text and "review" in text
+    labels = (["已报告", "已预留", "模型调用前失败 7 次", "超目标 2 次"] if language == "zh-CN"
+              else ["Reported", "Reserved", "pre-model 7", "over target 2"])
+    assert all(label in text for label in (*labels, "1M", "2M"))
+    assert page.evaluate("document.querySelector('.stage-token-table td[colspan]').colSpan") == 6
+
+
 def test_browser_run_hud_uses_observed_totals_without_reserves_or_filtering(browser, tmp_path):
     page = browser
     assert page.text('#run-tokens') == '—'

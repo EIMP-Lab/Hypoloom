@@ -10,6 +10,22 @@ An execution agent can submit its accepted design with `{"candidate_ref":"design
 
 Design retries receive a Host checkpoint with verified checks, artifact identity, the failing check and measured usage across attempts. `methodology.yaml` accepts `budget.design_retry_policy`. The default `shadow` records repeated deterministic failures. Select `enforce` to close a design node after a targeted repair repeats the same failure on the same evidence. Other chains continue and the batch receives the failed check. The observer run summary exposes `research_efficiency` with token categories from attempt diagnostics grouped by role, stage and requested model, metering gaps, and comparable results per hour by evaluation scope. Successful results and clean refutations both count.
 
+### Reducing repeated input and corrections
+
+In ACI 48 tool workspaces, large prior responses carrying files can appear as previews. The original response stays at the listed input path. When every candidate field in a hypothesis proposal matches a single supplied Host fact, the preview points to that fact. Otherwise the proposal keeps its usual rendering. Portable CLI corrections keep the task, latest rejected output and latest feedback.
+
+After a failed probe, the verifier can submit a local source edit when the review still permits a repair. For example, the `probe` field in `submit_review` can contain the following object.
+
+```json
+{"edits":[{"path":"verification/probe.py","old":"import json","new":"import json\nimport math"}]}
+```
+
+Each replacement must match exactly once in the current probe. The Host applies up to 64 edits in order, preserves the checks, command and timeout, and validates the expanded plan. Changes to the timeout or file list require a complete probe. The Host reruns the checks and requests independent review of the new evidence.
+
+If `submit_review` returns an amendment number, the verifier can send `{"amend_rejection":1,"summary":"Corrected summary"}` with the returned number and changed top-level fields. This works only for the latest rejection in that invocation. Normal validation, the correction limit and the final Stop check still apply.
+
+The TUI and web monitor separate inspection and review. They show reported tokens, over-target calls, failures before model dispatch and reservations for both open and unmetered closed calls. A confirmed subscription login failure consumes zero model tokens. An ambiguous client exit retains its reservation. See [budget settings](../../config/README.md) for optional stage targets.
+
 ## Project-specific engineering requirements
 
 Starting with ACI 45, a v4 Profile can give the independent verifier explicit requirements in `goal.yaml`. Each ID uses 1–64 ASCII letters, digits, underscores or hyphens. The Host reserves `formal_entrypoint` for the command sample.

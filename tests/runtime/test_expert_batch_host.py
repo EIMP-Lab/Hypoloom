@@ -91,7 +91,9 @@ class TwoCycleBatchAgent(BatchAgent):
                     WorkspaceArtifact.from_bytes(item.path, item.content_bytes().replace(b'"accuracy": 0.55', b'"accuracy": 0.50'))
                     for item in response.proposed_workspace_artifacts)))
             elif request.command is AgentCommand.HYPOTHESIS_UPDATE:
-                response = with_output_digest(replace(response, typed_candidate={**response.typed_candidate, "update_disposition": "REVISE_NEXT_CYCLE"}))
+                candidate = {**response.typed_candidate, "update_disposition": "REVISE_NEXT_CYCLE"}
+                candidate.pop("termination_reason", None)
+                response = with_output_digest(replace(response, typed_candidate=candidate))
         return response
 
 

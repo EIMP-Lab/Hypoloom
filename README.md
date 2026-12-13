@@ -198,6 +198,11 @@ tokens and turns. Dollar limits apply to API calls. Choose **Prepare only**
 to save the configuration, or **Start now** to begin research. The setup checks
 do not make a paid model call.
 
+The stage breakdown separates reported tokens, pending reservations and
+failures before model dispatch. You can set per-invocation targets with
+[`budget.stage_tokens`](config/README.md) in `methodology.yaml`. Existing
+profiles keep their current limits.
+
 ### 5. Monitor progress
 
 In Claude Code or Antigravity CLI, enter the monitor shortcut.

@@ -1502,7 +1502,8 @@
   function renderStageTokens(parent, values) {
     const table = element("table", "stage-token-table");
     const heading = element("tr", "");
-    ["Stage", "Reported", t("Failed calls"), t("Recovery calls"), t("Open observed"), "Reserved"].forEach((name) => heading.append(element("th", "", name)));
+    [t("Stage"), t("Reported"), t("Failed calls"), t("Recovery calls"), t("Open observed"), t("Reserved")]
+      .forEach((name) => heading.append(element("th", "", name)));
     table.append(heading);
     list(values).forEach((stage) => {
       const row = element("tr", "");
@@ -1513,6 +1514,17 @@
           row.append(element("td", "", index ? (Number.isInteger(value) ? compactNumber(value) : "unknown") : value)));
       row.title = t("Usage lower bounds; unknown closed calls: {0}; unavailable token records: {1}", usage.unknown_closed_attempts ?? '?', usage.unavailable_token_attempts ?? '?');
       table.append(row);
+      if (stage.efficiency) {
+        const e = stage.efficiency;
+        const detail = element("tr", "");
+        const cell = element("td", "panel-copy", t(
+          "  Metered {0} · pre-model {1} · over target {2} · reserved open {3} / closed unknown {4}",
+          e.reported_attempts, e.pre_model_attempts, e.over_target_attempts,
+          compactNumber(e.open_reserved_tokens), compactNumber(e.unknown_closed_reserved_tokens)));
+        cell.colSpan = heading.children.length;
+        detail.append(cell);
+        table.append(detail);
+      }
     });
     if (list(values).length) parent.append(table);
     else parent.append(element("p", "panel-copy", t("Stage token accounting unavailable.")));

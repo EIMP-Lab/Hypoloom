@@ -1687,6 +1687,11 @@ class EvidencePanel(CockpitPanel):
                         _count(usage.get('reserved_tokens')),
                         _count(usage.get('unknown_closed_attempts')),
                     ))
+                    if info := stage.get("efficiency"):
+                        lines.append(tr(
+                            "  Metered {0} · pre-model {1} · over target {2} · reserved open {3} / closed unknown {4}",
+                            *(_count(info.get(key)) for key in ("reported_attempts", "pre_model_attempts",
+                                "over_target_attempts", "open_reserved_tokens", "unknown_closed_reserved_tokens"))))
                 lines.append(tr("[dim]Open observed usage is unsettled; reserved tokens are not consumption.[/dim]"))
             for name in ("leader", "debate"):
                 lines.append(_interaction_line(name.title(), overview.get("totals", {}).get(name, {})))

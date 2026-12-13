@@ -345,6 +345,7 @@ GPU 预留量也允许为零。
 | `budget.stage_wall_seconds` | 可选映射，键为 `GROUNDING`、`EXPERIMENT_DESIGN_IMPLEMENT` 或 `VERIFY_IMPLEMENTATION`，值为正整数秒数。阶段从同一任务首次尝试开始计时，包含重试和等待。未显式配置 Grounding 时采用 `budget.roles.grounding-agent.timeout`。每次尝试还受整场运行剩余时间约束。 |
 | `budget.agent_invocation.max_cost` | 单次调用的美元费用上限，使用规范的非负十进制字符串，例如 `"1"` 或 `"0.5"`。付费任务应设置正额度，`"0"` 不表示无限；与整组费用分别约束。 |
 | `budget.agent_invocation.token_enforcement_mode` | `enforce` 执行 token 限额；`observe` 只记录 token 用量，不执行这一 token 上限，其他限制继续有效。除非明确只需观察，否则保留 `enforce`。 |
+| `budget.stage_tokens` | 可选映射，值为每次调用的 token 目标正整数。键使用 Agent 命令名，例如 `EXPERIMENT_EXECUTION`、`VERIFY_IMPLEMENTATION`。阶段专用键 `VERIFY_IMPLEMENTATION.inspect`、`VERIFY_IMPLEMENTATION.review` 分别覆盖检查和复核的通用目标，实际目标不超过该次调用的可用额度。`observe` 统计超出目标的次数，`enforce` 在收到用量时执行原有的限额检查。服务端实际返回的用量可能超过目标。 |
 
 ## language.yaml
 
