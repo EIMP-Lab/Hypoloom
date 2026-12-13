@@ -144,7 +144,7 @@ def test_stop_revalidates_semantics_after_tool_preflight(tmp_path):
         server.close()
 
 
-@pytest.mark.parametrize("version", [39, 40, 41])
+@pytest.mark.parametrize("version", [39, 40, 41, 48])
 def test_stdlib_mcp_advertises_versioned_schema_and_returns_field_corrections(tmp_path, version):
     request, output = _review(version)
     schema = _output_schema(request, tool_workspace=True)
@@ -152,6 +152,11 @@ def test_stdlib_mcp_advertises_versioned_schema_and_returns_field_corrections(tm
     path.write_text(json.dumps(schema))
     server = _server(tmp_path, version=version)
     arguments = output if version == 39 else {k: v for k, v in output["typed_candidate"].items() if k != "task_kind"}
+    if version == 48:
+        arguments = deepcopy(arguments)
+        probe = arguments["probe"]
+        probe["source"] = probe.pop("files")["verification/probe.py"]
+        assert "probe.timeout_seconds" in instructions(request) and "probe.source" in instructions(request)
     try:
         requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
@@ -176,6 +181,9 @@ def test_stdlib_mcp_advertises_versioned_schema_and_returns_field_corrections(tm
         else:
             assert set(advertised["required"]) == set(arguments) - {"probe"}
             assert advertised["properties"]["probe"]["type"] == ["object", "null"]
+            spec = advertised["properties"]["probe"]
+            assert {"source", "files"} <= set(spec["properties"])
+            assert set(spec["required"]) == {"argv", "timeout_seconds", "checks"}
             assert "probe" in schema["properties"]["typed_candidate"]["required"]
         assert rows[2]["result"]["isError"]
         assert ("typed_candidate" if version == 39 else "summary") in rows[2]["result"]["content"][0]["text"]
@@ -225,6 +233,30 @@ def test_no_probe_tool_verdict_restores_canonical_null_and_still_requires_stop(t
         assert server.terminal_review_failure() is None and not server.snapshot()["accepted"]
         assert _stop(server) == {}
         assert json.loads(server.accepted_text()) == output
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("defect", ["both", "empty", "timeout", "escape", "argv", "syntax", "no_checks", "coverage"])
+def test_single_probe_tool_still_enforces_canonical_contract(tmp_path, defect):
+    _, output = _review(48)
+    arguments = {k: v for k, v in output["typed_candidate"].items() if k != "task_kind"}
+    plan = arguments["probe"]
+    plan["source"] = plan.pop("files")["verification/probe.py"]
+    if defect == "both": plan["files"] = {}
+    if defect == "empty": plan["source"] = "  "
+    if defect == "timeout": del plan["timeout_seconds"]
+    if defect == "escape": plan["files"] = {"verification/../script.py": plan.pop("source")}
+    if defect == "argv": plan["argv"] = ["python", "script.py"]
+    if defect == "syntax": plan["source"] = "def bad("
+    if defect == "no_checks": plan["checks"] = []
+    if defect == "coverage": arguments["coverage"] = None
+    server = _server(tmp_path, version=48)
+    try:
+        result = _prepare(server, arguments)
+        assert not result["prepared"] and result["remaining_corrections"] == 2
+        if defect == "coverage": assert "covered and uncovered arrays" in result["error"]
+        assert _stop(server)["decision"] == "block"
     finally:
         server.close()
 

@@ -15,7 +15,7 @@ from .domain import AttemptTerminalReason
 from .expert_loop import AuxiliaryRequestKind, AuxiliaryTask, ResearchNodeKind, ResearchNodeSubkind, ResearchNodeTask
 from .literature import LiteratureQuery, admit_literature_query_plan
 from .provider_observation import PROVIDER_UNAVAILABLE
-from .subscription_cli import SUBSCRIPTION_TERMINAL_ERRORS, SUBSCRIPTION_TRANSIENT_ERRORS
+from .subscription_cli import SUBSCRIPTION_LOGIN_ERRORS, SUBSCRIPTION_TERMINAL_ERRORS, SUBSCRIPTION_TRANSIENT_ERRORS
 
 
 RETRYABLE_MODEL_FAILURES = frozenset({
@@ -34,6 +34,7 @@ RETRYABLE_MODEL_FAILURES = frozenset({
     "unexpected_workspace", "unsafe_path", "wrong_effect_identity",
 })
 RETRYABLE_INFRASTRUCTURE_FAILURES = frozenset({
+    *SUBSCRIPTION_LOGIN_ERRORS,
     *SUBSCRIPTION_TRANSIENT_ERRORS,
     "invalid_provider_envelope", "invalid_provider_metadata",
     "invalid_provider_type", "invalid_turn_usage", "malformed_json",
@@ -125,7 +126,7 @@ def agent_failure_stage(code: str, details: Mapping[str, Any] | None) -> str:
     if code == "invalid_tool_workspace": return "agent_workspace"
     if code == "host_restart": return "host_recovery"
     if code == "invalid_subscription_usage": return "provider_accounting"
-    if code in SUBSCRIPTION_TERMINAL_ERRORS: return "provider_admission"
+    if code in SUBSCRIPTION_TERMINAL_ERRORS or code in SUBSCRIPTION_LOGIN_ERRORS: return "provider_admission"
     if code in SUBSCRIPTION_TRANSIENT_ERRORS: return "provider_transport"
     if code in {"provider_transport_limit", "transport_output_too_large", "subscription_proxy_unavailable",
                 "subscription_proxy_tunnel_failed"}: return "provider_transport"

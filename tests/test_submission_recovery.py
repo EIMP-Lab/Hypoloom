@@ -320,6 +320,65 @@ class TwoChains(FakeAgent):
         return reply
 
 
+def test_subscription_login_wait_survives_restart_and_replays_the_same_expert_task(tmp_path, monkeypatch, batch_target):
+    from hypoloom import fake_agent, host_settings
+    from hypoloom.domain import AttemptTerminalReason
+    from hypoloom.provider_observation import AGY_SUBSCRIPTION
+
+    monkeypatch.setattr(fake_agent, "FAKE_ADAPTER_VERSION", AGY_SUBSCRIPTION)
+    monkeypatch.setattr(FakeAgent, "adapter_version", AGY_SUBSCRIPTION)
+    root = tmp_path / "state"
+    host = WorkflowHost(root)
+    host.initialize()
+    failed = []
+    try:
+        cpu_run(host, batch_target=batch_target, budget={"max_infrastructure_retries": 0})
+        finish = host._finish_fake_agent
+
+        def interrupt_login(request, raw):
+            if request.command is AgentCommand.LITERATURE_REVIEW and not failed:
+                failed.append(request)
+                code = "subscription_network_error"
+                return host._agent_failure(request, AttemptTerminalReason.FAILED, code, retryable=True,
+                    details={"diagnostics": {"provider_failure": {"code": code, "source": "antigravity_login"}}})
+            return finish(request, raw)
+
+        monkeypatch.setattr(host, "_finish_fake_agent", interrupt_login)
+        deadline = time.monotonic() + 10
+        while not failed and time.monotonic() < deadline:
+            host.tick()
+            assert not host.dispatch_errors
+            time.sleep(.01)
+        request, = failed
+        status = host._provider_retry_status(request.run_id)
+        assert status["state"] == "cooldown" and status["scope"] == "antigravity_login"
+        assert not host._expert_task_exhausted(request.run_id, request.task_context)
+    finally:
+        host.close()
+
+    host = WorkflowHost(root)
+    host.initialize()
+    try:
+        for _ in range(3):
+            host.tick()
+        assert host._provider_retry_status(request.run_id)["next_retry_at"] == status["next_retry_at"]
+        assert len(host._expert_attempts(request.task_context)) == 1
+        monkeypatch.setattr(host_settings, "time", SimpleNamespace(time=lambda: status["next_retry_at"] + 1))
+        deadline = time.monotonic() + 10
+        while not host._expert_success(request.task_context) and time.monotonic() < deadline:
+            host.tick()
+            assert not host.dispatch_errors
+            time.sleep(.01)
+        original, replay = host._expert_attempts(request.task_context)
+        assert replay["terminal_reason"] == "SUCCEEDED"
+        assert json.loads(original["observation_json"])["request"]["input_artifacts"] == json.loads(
+            replay["observation_json"])["request"]["input_artifacts"]
+        assert host._provider_retry_status(request.run_id)["state"] == "ready"
+        assert not host._expert_final_failures(request.run_id)
+    finally:
+        host.close()
+
+
 def test_repeated_design_failure_hands_off_one_chain_while_peer_delivers(tmp_path, monkeypatch, batch_target):
     from hypoloom.domain import AttemptTerminalReason
     from hypoloom.oracle import Oracle

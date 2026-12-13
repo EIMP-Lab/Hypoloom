@@ -61,10 +61,16 @@ Host 检查厂商白名单、443 端口和本机 DNS 返回的全部地址，发
 `inspect`、启动预览和 `profile-check` 对选中的 Agent 代理端口去重后进行 TCP 检查，`--offline` 也会执行。检查不发送 HTTP 请求或凭据。在 `effective_configuration.models.network` 核对模式、来源和端口，`matches_interactive` 仅表示地址是否匹配终端。TUI 和 Web 显示每次调用使用的模式。实际访问权限由官方 CLI 调用时确认。
 
 - `subscription_proxy_unavailable` 或 `api_proxy_unavailable` 表示本机端口不可达。请核对错误中指明的配置来源。
-- `subscription_proxy_tunnel_failed` 表示 CONNECT 失败。请核对代理对目标类型的支持及上游连通性。此类故障沿用基础设施重试上限。
+- `subscription_proxy_tunnel_failed` 表示 CONNECT 失败。请核对代理对目标类型的支持及上游连通性。AGY 订阅登录检查期间的故障按下文退避，其余调用沿用基础设施重试上限。
 - `models.subscription.codex` 显示所选模型是否在本机 CLI 缓存中，以及执行文件是否与 PATH 一致。缓存可能过期或缺失，`not_listed` 仅作提醒。请使用当前 CLI 和已登录账号可用的模型。明确不支持的模型会停止当前节点重试，网络故障和限流仍可有限重试。
 
 ### Antigravity 订阅调用失败
+
+新启动的 Host 会单独处理 `agy login --status` 的失败。监控中的 `scope=antigravity_login` 只暂停新的 AGY 订阅调用。Codex、其他服务和已启动的实验可继续工作。
+
+- 登录检查超时、临时限流、网络或服务故障以及 CONNECT 隧道失败时，等待 60、120、240、480、900 秒，此后每 15 分钟再试。并发失败合并成一轮。每轮先放行一个待办任务，成功后再恢复其余 AGY 调用。
+- 无法判断原因时显示 `subscription_login_unavailable`。达到 `max_infrastructure_retries` 允许的重试次数后转入 `waiting_operator`。明确需要重新登录时显示 `subscription_login_required` 并直接等待人工处理。检查本地代理和官方 CLI 登录状态，恢复访问后在 TUI 按 `p` 请求重试。
+- 等待期间保留任务输入，登录失败不耗尽节点的重试次数。运行及阶段时限、用量预算和最终报告的重试上限仍然有效。已订阅 `error` 的 Telegram 会收到等待、恢复和节点停止重试提醒。已记录最终失败的旧节点不会因更新代码或请求服务重试而重开。
 
 登录、配额和模型列表查询成功后，服务商仍可能拒绝推理请求。请在监控界面查看失败调用的诊断。Hypoloom 在沙箱内解析最终结果和长度受限的 CLI 错误输出，只保留已识别的类别、数字状态码、重试建议和固定说明。仅凭退出码无法判定地区限制。
 

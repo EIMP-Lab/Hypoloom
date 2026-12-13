@@ -131,7 +131,10 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
         failure = diagnostics.get("provider_failure", {})
         success = row.get("terminal_reason") == "SUCCEEDED" or (not failure and diagnostics.get("provider_observed_usage", {}).get("completed_requests", 0) > 0)
         if failure.get("code") not in PROVIDER_UNAVAILABLE and not success: continue
+        request = observation.get("request") or {}
         entry = {**failure, "attempt_id": row["attempt_id"], "started_at": row.get("started_at", row["ended_at"]),
+            "adapter_version": request.get("required_adapter_version"), "role": request.get("role"),
+            "node": request.get("command"), "component_id": request.get("component_id"),
             "ended_at": row["ended_at"], "state": "CLOSED", "provider_success": success}
         points.append((row["ended_at"], 0, row["attempt_id"], entry))
     for row in transitions:
@@ -140,6 +143,7 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
             points.append((clear["cleared_at"], 1, row["command_id"], row))
     points.sort(key=lambda p: (p[0], p[1], p[2]))
     events, entries, cleared, signature = [], [], None, ("ready", None)
+    login_wait = False
     for at, kind, identity, row in points:
         if kind == 1:
             cleared = at
@@ -153,11 +157,16 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
         current = (status["state"], status["reason"])
         if current == signature: continue
         if status["state"] == "ready" and signature[0] != "ready":
-            events.append(_event("provider", identity, 1, "provider_recovered", at, run_id))
+            events.append(_event("provider", identity, 1, "provider_recovered", at, run_id,
+                **({"scope": "antigravity_login"} if login_wait else {})))
+            login_wait = False
         elif status["state"] in {"cooldown", "waiting_operator"}:
+            login_wait = status.get("scope") == "antigravity_login"
+            context = {"scope": "antigravity_login", "role": row["role"], "node": row["node"],
+                       "component_id": row["component_id"]} if login_wait else {}
             events.append(_event("provider", identity, 1, "provider_waiting", at, run_id,
                 reason=status["reason"], requires_operator=status["requires_operator"],
-                next_retry_at=status["next_retry_at"], http_status=row.get("http_status")))
+                next_retry_at=status["next_retry_at"], http_status=row.get("http_status"), **context))
         signature = current
     return events
 
@@ -185,9 +194,12 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 if resource_failure is not None:
                     values.update(error_code="capacity_requires_revision", reason="GPU request cannot fit; resource revision required")
             result.append(_event("fact", row["fact_id"], 1, kind, row["created_at"], run_id, fact_id=row["fact_id"], **values))
+    final_attempts = set()
     for row in transitions:
         kind = None
         payload = _payload(row)
+        if payload.get("agent_final_failure") and payload.get("attempt_id"):
+            final_attempts.add(payload["attempt_id"])
         if row["workflow_kind"] == "RUN" and payload.get("kind") == "grounding_clarification":
             action = payload.get("human_decision_command")
             if action in {"OPEN_DECISION", "RESOLVE"}:
@@ -257,7 +269,12 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                     and update.get("commit") and update.get("commit") != update.get("base_commit")):
                 result.append(_event("attempt-expert-evolved", row["attempt_id"], 2, "expert_evolved",
                     row["ended_at"], run_id, plugin_update=update, **values))
-            if row["terminal_reason"] in {"FAILED", "LOST"} and not deferred_attempt(observation): extra.append("error")
+            final = row["attempt_id"] in final_attempts
+            login = (observation.get("diagnostics", {}).get("provider_failure") or {}).get("source") == "antigravity_login"
+            if final:
+                values.update(recovery_exhausted=True, component_id=request.get("component_id"))
+            if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not login and not deferred_attempt(observation)):
+                extra.append("error")
             if observation.get("failure_code") == "profile_budget_exhausted": extra.append("budget_warning")
             for kind in extra:
                 # Multiple views of one immutable source must have distinct

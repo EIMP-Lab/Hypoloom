@@ -259,8 +259,10 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
 
 def subscription_failure(output, route, *, proxy_failure=None):
     """Decode only errors emitted by the trusted runner, never vendor stderr."""
+    from .provider_observation import AGY_LOGIN_WAITS
     from .subscription_cli import (
         AGY_STATUSES,
+        SUBSCRIPTION_LOGIN_ERRORS,
         SUBSCRIPTION_TERMINAL_ERRORS,
         SUBSCRIPTION_TRANSIENT_ERRORS,
         token_counters,
@@ -270,6 +272,15 @@ def subscription_failure(output, route, *, proxy_failure=None):
     if not isinstance(packet, dict):
         return {}
     error = packet.get("subscription_failure")
+    login = error == "sign_in" and route.adapter == "antigravity"
+    def login_wait(code, detail):
+        # Only the trusted preflight envelope is eligible for a service wait.
+        # A failed generation still follows the ordinary task retry policy.
+        if not login or code not in AGY_LOGIN_WAITS:
+            return {}
+        return {"provider_failure": {"code": code, "source": "antigravity_login",
+            **({"http_status": detail["http_status"]} if "http_status" in detail else {})}}
+
     if error in ("sign_in", "client_exit") and proxy_failure:
         if proxy_failure == SubscriptionProxyUnavailable.code:
             message = str(SubscriptionProxyUnavailable(
@@ -282,7 +293,8 @@ def subscription_failure(output, route, *, proxy_failure=None):
             )
         else:
             return {}
-        return {"subscription_proxy_error": proxy_failure, "provider_diagnostic": message}
+        return {"subscription_proxy_error": proxy_failure, "provider_diagnostic": message,
+                **login_wait(proxy_failure, {})}
     if error == "usage":
         counts = token_counters(packet.get("counts"))
         summary = f"{route.adapter} returned missing or inconsistent subscription token counts"
@@ -293,16 +305,22 @@ def subscription_failure(output, route, *, proxy_failure=None):
             "provider_diagnostic": summary,
             "provider_accounting_error": summary,
         }
-    if error == "sign_in":
+    if error == "sign_in" and not login:
         return {
             "provider_diagnostic": f"{route.adapter} subscription sign-in unavailable. "
             "Check the CLI login and provider network access."
         }
-    if error == "client_exit" and type(packet.get("exit_code")) is int:
+    if login or (error == "client_exit" and type(packet.get("exit_code")) is int):
         code = packet.get("code")
         messages = SUBSCRIPTION_TERMINAL_ERRORS | SUBSCRIPTION_TRANSIENT_ERRORS
+        if login:
+            messages.update(SUBSCRIPTION_LOGIN_ERRORS)
+            if not isinstance(code, str) or code not in messages:
+                code = "subscription_login_unavailable"
         if route.adapter in ("codex", "antigravity") and isinstance(code, str) and code in messages:
-            detail = {"code": code, "exit_code": packet["exit_code"]}
+            detail = {"code": code}
+            if type(packet.get("exit_code")) is int:
+                detail["exit_code"] = packet["exit_code"]
             if packet.get("source") in ("AGY_ERROR", "result", "stderr", "turn.failed", "error"):
                 detail["source"] = packet["source"]
             if isinstance(packet.get("status"), str) and packet["status"] in AGY_STATUSES:
@@ -313,9 +331,13 @@ def subscription_failure(output, route, *, proxy_failure=None):
             if type(http) is int and 400 <= http <= 599:
                 detail["http_status"] = http
             prefix = ("Codex" if route.adapter == "codex" else "Antigravity")
+            if login:
+                detail["source"] = "login_status"
+                prefix += " sign-in check"
             if "http_status" in detail:
                 prefix += f" HTTP {http}"
-            return {"subscription_client_error": detail, "provider_diagnostic": f"{prefix}. {messages[code]}"}
+            return {"subscription_client_error": detail, "provider_diagnostic": f"{prefix}. {messages[code]}",
+                    **login_wait(code, detail)}
         return {"provider_diagnostic": f"{route.adapter} exited with code {packet['exit_code']}"}
     return {}
 

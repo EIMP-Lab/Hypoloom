@@ -330,6 +330,7 @@ def run(options):
         if native:
             from network_proxy import NetworkBridge
             from subscription_cli import (
+                SubscriptionLoginError,
                 SubscriptionUsageError,
                 antigravity_failure,
                 check_account,
@@ -365,6 +366,8 @@ def run(options):
         if native:
             try:
                 check_account(options["adapter"], environment)
+            except SubscriptionLoginError as exc:
+                _subscription_failure("sign_in", **exc.detail)
             except (ValueError, subprocess.TimeoutExpired):
                 _subscription_failure("sign_in")
         text = sys.stdin.read()

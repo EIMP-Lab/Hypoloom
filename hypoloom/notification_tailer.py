@@ -519,7 +519,9 @@ class NotificationTailer:
             try:
                 path = self.directory / "cursors" / (sink + ".json")
                 cursor = _read_cursor(path)
-                pending = [event for event in events if event["type"] in selected
+                pending = [event for event in events if (event["type"] in selected or
+                    ("error" in selected and event.get("payload", {}).get("scope") == "antigravity_login"
+                     and event["type"] in {"provider_waiting", "provider_recovered"}))
                     and event["revision"] > cursor.get(f"{event['source']}:{event['source_id']}", 0)]
                 if sink == "log":
                     level = _LEVELS[self.sinks["log"].get("level", "info").lower()]

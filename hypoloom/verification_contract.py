@@ -194,14 +194,16 @@ def validate_review(request, raw):
     if probe is not None:
         fields = {"files", "argv", "timeout_seconds"} | ({"checks"} if structured_probe(request) else set())
         if not isinstance(probe, dict) or set(probe) != fields:
-            raise ValueError("probe requires files, explicit Python argv and timeout_seconds")
+            raise ValueError("probe requires exactly " + ", ".join(sorted(fields)))
         files = probe["files"]
         if not isinstance(files, dict) or not 1 <= len(files) <= 8:
             raise ValueError("probe requires 1..8 independent source files")
         for path, source in files.items():
-            parts = PurePosixPath(path).parts
-            if not path.startswith("verification/") or ".." in parts or str(PurePosixPath(path)) != path or not isinstance(source, str) or not source.strip():
-                raise ValueError("probe sources must be nonempty text within verification/")
+            if (not isinstance(path, str) or not path.startswith("verification/") or "\x00" in path
+                    or ".." in PurePosixPath(path).parts or str(PurePosixPath(path)) != path):
+                raise ValueError('probe.files keys must be canonical relative paths under verification/ such as "verification/probe.py"')
+            if not isinstance(source, str) or not source.strip():
+                raise ValueError('probe.files values must be nonempty source strings, e.g. {"verification/probe.py":"<complete Python source>"}')
             if path in ctx["workspace_paths"]:
                 raise ValueError("probe cannot overwrite candidate files")
             if structured_probe(request):
@@ -216,7 +218,7 @@ def validate_review(request, raw):
             raise ValueError("probe source exceeds bounded output size")
         argv = probe["argv"]
         if not isinstance(argv, list) or len(argv) < 2 or argv[0] != "python" or argv[1] not in files or any(not isinstance(a, str) or "\x00" in a for a in argv):
-            raise ValueError("probe argv must directly invoke its Python source")
+            raise ValueError('probe.argv must start with ["python","verification/probe.py"] or name another exact probe.files key')
         if type(probe["timeout_seconds"]) not in {int, float} or not math.isfinite(probe["timeout_seconds"]) or not 0 < probe["timeout_seconds"] <= ctx["max_probe_seconds"]:
             raise ValueError("probe timeout exceeds Host allowance")
         if structured_probe(request):
@@ -396,7 +398,9 @@ def instructions(request):
         "only supplied prior report_ref#finding_id values, never input R aliases or current finding ids. "
         + ("No prior findings exist: resolved_refs=[] and followup_of=null. " if not ctx.get("finding_refs") else "See verification-context.finding_refs for prior findings. ")
         + ("changes_required requires a sourced blocker. In submit_review omit probe for passed, changes_required and inconclusive. "
-           "For probe_required supply probe as a JSON object with files, checks and argv=['python','verification/probe.py',...].\n"
+           "For probe_required supply a probe object with checks, argv, timeout_seconds and exactly one of source or files. "
+           "For a single script in submit_review use probe.source containing the complete Python code as a string. "
+           "The Host places it at verification/probe.py. Omit files when using source.\n"
            if verdict_scoped_review(request) else
            "changes_required requires a sourced blocker and probe=null. Only probe_required supplies probe files and argv=['python','verification/probe.py',...].\n"))
     result += ("Keep summaries and findings concise. Cite source locations without repeating source code or prior reports. "
@@ -404,6 +408,12 @@ def instructions(request):
         "Do not spend the invocation "
         "searching for files whose contents are already supplied in the captured source.\n")
     if structured_probe(request):
+        result += (
+            'Set probe.argv to ["python","verification/probe.py"] and include numeric probe.timeout_seconds '
+            f'in (0, {ctx["max_probe_seconds"]}]. '
+            'For multiple files or a full AgentResponse, probe.files maps relative paths to complete source strings, '
+            'e.g. {"verification/probe.py":"<complete Python source>"}. '
+            'Use the exact entrypoint key as argv[1]. All file keys must start with verification/.\n')
         result += PROBE_INSTRUCTIONS
     from .agent_aci import ENGINEERING_MEMORY_ACI_SCHEMA_VERSION
     if request.schema_version >= ENGINEERING_MEMORY_ACI_SCHEMA_VERSION:
@@ -451,7 +461,8 @@ an assertion helper; print-only checks are not evidence. The runner records PASS
 ERROR/NOT_RUN or MEASURED, timings and exceptions. Do not catch and conceal failures,
 call sys.exit, overwrite runner/results or claim that a measurement proves correctness.
 Reserved files: verification/_hypoloom_runner.py and verification/_hypoloom_plan.json.
-coverage={covered:[{condition,check_ids}],uncovered:[{condition,reason,blocking}]}.
+Always supply coverage at the report's top level, even for probe_required.
+It must be an object with both arrays: coverage={covered:[{condition,check_ids}],uncovered:[{condition,reason,blocking}]}.
 During inspect, covered=[] because nothing has executed. During review, cite actual
 successful check ids, account for every required check before passed, and list material
 untested conditions. Failed/missing required checks or blocking gaps prevent passed.
