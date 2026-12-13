@@ -9,6 +9,7 @@ import time
 from contextlib import closing
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,11 @@ from test_agent_runtimes import ANSWER, MODELS, prepare, route
 from hypoloom.agent_routing import LOGIN_FILES, RoutingPlan
 from hypoloom.agent_runtime import RoutedRuntime
 from hypoloom.domain import AgentCommand
-from hypoloom.subscription_cli import SubscriptionUsageError, observe
+from hypoloom.subscription_cli import (
+    SubscriptionUsageError,
+    antigravity_failure,
+    observe,
+)
 from hypoloom.subscription_runtime import normalize_subscription, subscription_failure
 
 
@@ -321,6 +326,65 @@ def test_subscription_tokens_settle_independently_of_api_costs():
     assert unpriced.source == "declared" and unpriced.cost == Decimal(1)
 
 
+@pytest.mark.parametrize("message,status,retryable,expected", [
+    ("User location is not supported for the API use.", 400, False, "subscription_region_unsupported"),
+    ("invalid model selection", 400, False, "subscription_model_unavailable"),
+    ("not authorized", 403, False, "subscription_access_denied"),
+    ("rate limit", 429, True, "subscription_rate_limited"),
+    ("quota exhausted", 429, False, "subscription_quota_exhausted"),
+    ("try again", 503, True, "subscription_service_unavailable"),
+    ("invalid request", 400, False, "subscription_request_rejected"),
+    ("unsupported settings", None, False, "subscription_client_error"),
+    ("connection reset", None, True, "subscription_network_error"),
+])
+def test_agy_error_evidence_is_bounded_and_classifies_retries(message, status, retryable, expected):
+    from hypoloom.agent_context import (
+        RETRYABLE_AGENT_FAILURES,
+        agent_failure_stage,
+        agent_retry_class,
+        operational_agent_failure,
+    )
+
+    marker = {"short_error": message + " secret", "retryable": retryable, "error_id": "secret",
+              "code_kind": "http", "error_code": status}
+    raw = b"AGY_ERROR: " + json.dumps(marker).encode()
+    failure = antigravity_failure(BytesIO(), raw, 3)
+    assert failure["code"] == expected and failure["source"] == "AGY_ERROR"
+    assert failure.get("http_status") == status and "secret" not in repr(failure)
+    packet = dict(subscription_failure="client_exit", exit_code=3, **failure, secret="secret")
+    diagnostics = subscription_failure(json.dumps(packet), SimpleNamespace(adapter="antigravity"))
+    assert "secret" not in repr(diagnostics)
+    assert diagnostics["subscription_client_error"]["retryable"] is retryable
+    assert agent_failure_stage(expected, {}) == ("provider_transport" if retryable else "provider_admission")
+    assert (expected in RETRYABLE_AGENT_FAILURES) is retryable
+    assert agent_retry_class(expected, {}, retryable=True) == ("INFRASTRUCTURE" if retryable else None)
+    assert operational_agent_failure({"failure_code": expected})
+
+
+def test_agy_failure_ignores_model_text_and_untrusted_fields():
+    phrase = "User location is not supported for the API use."
+    success = {"event": "result", "result": {"status": "SUCCESS", "response": phrase}}
+    marker = b'AGY_ERROR: {"error_code":400,"code_kind":"http","retryable":false}'
+    events = BytesIO(json.dumps(success).encode())
+    assert not antigravity_failure(events, marker, 0)
+    assert not antigravity_failure(events, b"AGY_ERROR: broken", 3)
+    assert not antigravity_failure(BytesIO(b"broken"), b"untrusted text", 3)
+    assert antigravity_failure(BytesIO(), b"error: HTTP 503 secret", 3) == {
+        "code": "subscription_service_unavailable", "source": "stderr", "http_status": 503}
+    assert antigravity_failure(BytesIO(), b"error: HTTP 429", 3)["code"] == "subscription_rate_limited"
+    assert antigravity_failure(BytesIO(), b"AGY_ERROR: not-json\nerror: HTTP 403", 3)["code"] == "subscription_access_denied"
+    assert not antigravity_failure(BytesIO(b"{}"), b'AGY_ERROR: {"status":[],"error_code":true}', 3)
+    # Old messages outside the bounded tail cannot override a newer failure.
+    assert not antigravity_failure(BytesIO(), marker + b"\n" + b"x" * 70000, 3)
+    result = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "HTTP 503"}})
+    events = BytesIO(b"x" * 70000 + b"\n" + result.encode())
+    assert antigravity_failure(events, b"", 3)["code"] == "subscription_service_unavailable"
+    assert events.tell() == len(events.getvalue())
+    packet = {"subscription_failure": "client_exit", "exit_code": 3, "code": "arbitrary private string"}
+    assert subscription_failure(json.dumps(packet), SimpleNamespace(adapter="antigravity")) == {
+        "provider_diagnostic": "antigravity exited with code 3"}
+
+
 _CLI = r"""#!/usr/bin/python3
 import sys, os, subprocess, json
 from pathlib import Path
@@ -361,6 +425,8 @@ else:
         ("antigravity", "subscription_proxy_unavailable"),
         ("antigravity", "subscription_proxy_tunnel_failed"),
         ("antigravity", "client_exit"),
+        ("antigravity", "region"),
+        ("antigravity", "result_only"),
         ("antigravity", "token_limit"),
     ],
 )
@@ -401,6 +467,18 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
     sys.exit("do-not-forward")""")
     elif failure == "client_exit":
         script = script.replace('assert "LEADER"', "sys.exit('do-not-forward')\nassert 'LEADER'")
+    elif failure in ("region", "result_only"):
+        # A full stderr pipe must not block a client that has not read stdin yet.
+        script = script.replace('assert "LEADER"', '''
+print("do-not-forward" * 100000, file=sys.stderr)
+message = "INVALID_ARGUMENT (code 400): User location is not supported for the API use. do-not-forward"
+if MARKER:
+    print("AGY_ERROR: " + json.dumps(dict(short_error=message, status="INVALID_ARGUMENT",
+        code_kind="http", error_code=400, retryable=False, error_id="do-not-forward")), file=sys.stderr)
+assert "LEADER" in sys.stdin.read()
+print(json.dumps({"event":"result","result":{"status":"ERROR","error":message,"response":"do-not-forward"}}))
+sys.exit(3 if MARKER else 0)
+assert "LEADER"'''.replace("MARKER", str(failure == "region")))
     cli.write_text(
         script.replace("LOGIN", repr("/home/agent/" + LOGIN_FILES[adapter])).replace(
             "ANSWER", repr(ANSWER.replace("PAPER_READ", "LEADER"))
@@ -448,6 +526,18 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
             elif failure == "token_limit":
                 assert observed.failure_code == "token_budget_exceeded"
                 assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 80001
+            elif failure in ("region", "result_only"):
+                assert observed.failure_code == "subscription_region_unsupported"
+                error = observed.diagnostics["subscription_client_error"]
+                assert error["http_status"] == 400 and error["code"] == observed.failure_code
+                assert error["source"] == ("AGY_ERROR" if failure == "region" else "result")
+                if failure == "region":
+                    assert error["exit_code"] == 3 and error["status"] == "INVALID_ARGUMENT"
+                    assert error["retryable"] is False
+                assert "HTTP 400" in observed.diagnostics["provider_diagnostic"]
+                assert "location" in observed.diagnostics["provider_diagnostic"]
+                assert "provider_accounting" not in observed.diagnostics
+                assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
             elif failure.startswith("subscription_proxy_"):
                 from hypoloom.agent_context import (
                     RETRYABLE_AGENT_FAILURES,

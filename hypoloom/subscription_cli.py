@@ -4,15 +4,134 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 _SOCKET = "/bridge/tools.sock"
+
+# For failed calls only fixed categories and allowlisted metadata leave the
+# account sandbox. The Host renders explanations without raw provider text.
+AGY_TERMINAL_ERRORS = {
+    "subscription_region_unsupported": "The provider does not support this request location. Check regional availability or select another provider.",
+    "subscription_model_unavailable": "The selected model is unavailable. Check the selector against agy models.",
+    "subscription_access_denied": "Access denied. Check subscription sign-in and model permissions.",
+    "subscription_quota_exhausted": "Subscription quota exhausted. Check agy usage before starting a new run.",
+    "subscription_request_rejected": "The provider rejected the request. Check the selected model and request settings.",
+    "subscription_client_error": "The client reported a non-retryable error. Check the CLI installation and settings.",
+}
+AGY_TRANSIENT_ERRORS = {
+    "subscription_rate_limited": "The provider temporarily rate-limited the request.",
+    "subscription_service_unavailable": "The provider reported a temporary service failure.",
+    "subscription_network_error": "The client could not reach the provider. Check network and proxy connectivity.",
+}
+_ERROR_BYTES = 64 * 1024
+AGY_STATUSES = frozenset({
+    "INVALID_ARGUMENT", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED",
+    "NOT_FOUND", "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "FAILED_PRECONDITION",
+})
+
+
+@contextmanager
+def diagnostic_stderr(enabled):
+    """Drain concurrently with stdin. Keep only a bounded tail in memory."""
+    tail = bytearray()
+    if not enabled:
+        yield subprocess.DEVNULL, tail
+        return
+    read_fd, write_fd = os.pipe()
+
+    def drain():
+        with os.fdopen(read_fd, "rb", buffering=0) as pipe:
+            while chunk := pipe.read(8192):
+                tail.extend(chunk)
+                del tail[:-_ERROR_BYTES]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    try:
+        with os.fdopen(write_fd, "wb") as writer:
+            reader.start()
+            yield writer, tail
+    finally:
+        # A descendant can briefly inherit stderr after the CLI exits.
+        reader.join(timeout=1)
+
+
+def _error_json(raw):
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def antigravity_failure(events, stderr, exit_code):
+    """Extract terminal error evidence only. Assistant output is never diagnostic input."""
+    offset = max(0, events.seek(0, os.SEEK_END) - _ERROR_BYTES)
+    events.seek(offset)
+    lines = events.read(_ERROR_BYTES).splitlines()
+    if offset:
+        lines = lines[1:]  # Never parse a partial line as a terminal event.
+    result = {}
+    for line in reversed(lines):
+        event = _error_json(line)
+        if event.get("event") == "result" and isinstance(event.get("result"), dict):
+            result = event["result"]
+            break
+    if not exit_code and not (result.get("status") == "ERROR" or result.get("error")):
+        return {}
+    marker = {}
+    plain = ""
+    for line in reversed(bytes(stderr[-_ERROR_BYTES:]).splitlines()):
+        if line.startswith(b"AGY_ERROR:"):
+            marker = _error_json(line[len(b"AGY_ERROR:"):])
+            if marker:
+                break
+        if not plain and line.startswith(b"error: "):
+            plain = line.decode(errors="replace")
+    text = " ".join(v.lower() for v in (marker.get("short_error"), result.get("error")) if isinstance(v, str))
+    if not text:
+        text = plain.lower()
+    status = marker.get("status")
+    http = marker.get("error_code") if marker.get("code_kind") == "http" else None
+    if type(http) is not int or not 400 <= http <= 599:
+        match = re.search(r"\b(?:code |http )([45][0-9]{2})\b", text)
+        http = int(match[1]) if match else None
+    permanent = marker.get("retryable") is False
+    if "user location is not supported for the api use" in text:
+        code = "subscription_region_unsupported"
+    elif "invalid model selection" in text or "unknown model" in text or ("model" in text and http == 404):
+        code = "subscription_model_unavailable"
+    elif http in (401, 403) or status in ("PERMISSION_DENIED", "UNAUTHENTICATED"):
+        code = "subscription_access_denied"
+    elif "quota exhausted" in text or "quota exceeded" in text:
+        code = "subscription_quota_exhausted"
+    elif http == 429 or status == "RESOURCE_EXHAUSTED":
+        code = "subscription_request_rejected" if permanent else "subscription_rate_limited"
+    elif http in (400, 404, 422) or status == "INVALID_ARGUMENT":
+        code = "subscription_request_rejected"
+    elif permanent:
+        code = "subscription_client_error"
+    elif http == 408 or (http and http >= 500) or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"):
+        code = "subscription_service_unavailable"
+    elif any(term in text for term in ("connection refused", "connection reset", "i/o timeout", "no such host")):
+        code = "subscription_network_error"
+    else:
+        return {}
+    fields = {"code": code, "source": "AGY_ERROR" if marker else "result" if result.get("error") else "stderr"}
+    if http:
+        fields["http_status"] = http
+    if isinstance(status, str) and status in AGY_STATUSES:
+        fields["status"] = status
+    if type(marker.get("retryable")) is bool:
+        fields["retryable"] = marker["retryable"]
+    return fields
 
 
 def supervise(ready, size, *args):
