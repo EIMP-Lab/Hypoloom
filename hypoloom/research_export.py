@@ -120,6 +120,25 @@ def hypothesis_markdown(hypothesis: HypothesisView, details: Mapping[str, Any] |
     )
 
 
+def _failure_report(snapshot: MonitorSnapshot) -> bytes | None:
+    """Render local diagnostics only, separate from validated scientific reports."""
+    if snapshot.status.get("run_state") != "FAILED":
+        return None
+    failed = sorted((item for item in snapshot.attempts if item.kind == "AGENT"
+        and item.state == "CLOSED" and item.terminal_reason not in (None, "SUCCEEDED")), key=lambda item: item.started_at)
+    if not any(item.task_kind == "FINAL_REPORT" for item in failed):
+        return None
+    lines = ["# Run failure summary", "", f"Run `{snapshot.run_id}` ended in `FAILED`.",
+        "No final research report was accepted. This local summary uses recorded attempts only.",
+        "", f"The recorded goal verdict is `{snapshot.status.get('goal_verdict') or 'unavailable'}`.",
+        "", "## Recent failed attempts", ""]
+    for item in failed[-10:]:
+        lines.append(f"- `{item.task_kind or item.command}` · `{item.attempt_id}` · `{item.failure_code or item.terminal_reason}`")
+        if item.diagnostic_summary:
+            lines.extend(("", "      " + " ".join(item.diagnostic_summary.splitlines()), ""))
+    return ("\n".join(lines) + "\n").encode()
+
+
 def research_view_files(
     snapshot: MonitorSnapshot, attempts: Sequence[Mapping[str, Any]],
     transitions: Sequence[Mapping[str, Any]] = (),
@@ -133,6 +152,8 @@ def research_view_files(
     try:
         if report := accepted_report_view(snapshot.run_id, attempts):
             files["FINAL_REPORT.md"] = report["markdown"].encode("utf-8")
+        elif failure := _failure_report(snapshot):
+            files["FAILURE_REPORT.md"] = failure
     except (KeyError, TypeError, ValueError) as exc:
         raise ResearchExportError(f"cannot render successful final report: {exc}") from exc
     from .observation_api import product_graph

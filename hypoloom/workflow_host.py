@@ -1270,6 +1270,26 @@ class WorkflowHost:
             return stopping
         self._expert_agent_step(run_id, run_id, task, "grounding", "grounding")
         return self._expert_success(task) is not None
+    def _blocked_report_source(self, request: AgentRequest) -> str | None:
+        """Only the immediately preceding refusal on the same route can block dispatch."""
+        failures = self._expert_final_failures(request.run_id)
+        if not failures or failures[-1].get("failure_code") != "subscription_region_unsupported":
+            return None
+        rows = self.store.inspect(
+            "SELECT attempt_id,observation_json FROM execution_attempts WHERE run_id=? AND kind='AGENT' "
+            "AND state='CLOSED' ORDER BY ended_at DESC, rowid DESC LIMIT 1", (request.run_id,))
+        if not rows or rows[0]["attempt_id"] != failures[-1]["attempt_id"]:
+            return None
+        previous = json.loads(rows[0]["observation_json"])
+        prior = previous["request"]
+        diagnostics = previous.get("diagnostics", {})
+        if (prior["required_model_identity"] == request.required_model_identity
+                and prior["required_adapter_version"] == request.required_adapter_version
+                and diagnostics.get("auth_mode") == "subscription"
+                and diagnostics.get("runtime_adapter") == "antigravity"
+                and diagnostics.get("subscription_client_error", {}).get("code") == "subscription_region_unsupported"):
+            return rows[0]["attempt_id"]
+        return None
     def _final_report_inputs(self, run_id: str, task: AuxiliaryTask) -> tuple[EmbeddedInput, ...]:
         attempts = self._expert_attempts(task)
         if attempts:
@@ -2521,6 +2541,13 @@ class WorkflowHost:
         if literature_failure is not None:
             self._agent_failure(request, AttemptTerminalReason.FAILED, literature_failure[0], retryable=literature_failure[2],
                 details=literature_failure[1]); return
+        if (command is AgentCommand.FINAL_REPORT and ordinal == 1 and run_state == RunState.ACTIVE.value
+                and (source := self._blocked_report_source(request))):
+            self._agent_failure(request, AttemptTerminalReason.FAILED, "subscription_region_unsupported", retryable=False,
+                details={"failure_stage": "subscription_preflight", "diagnostics": {
+                    "blocked_by_attempt_id": source, "auth_mode": "subscription", "runtime_adapter": "antigravity",
+                    "provider_diagnostic": "Final report skipped. Antigravity just rejected the same model for this request location."}})
+            return
         self._crash("after_agent_intent_before_start")
         if self.agent_runtime is None:
             if command is AgentCommand.EXPERIMENT_EXECUTION:
