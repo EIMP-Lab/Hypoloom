@@ -65,6 +65,12 @@ ACI 39 的工具以结构化参数提交完整报告，
 探针源码仍沿用 256 KiB 上限。旧运行保留冻结协议，更新工作目录不会改变它。
 
 从 ACI 41 起，向 `submit_review` 提交 `probe_required` 时提供探针对象。
+单文件探针可直接把完整 Python 源码字符串放进 `probe.source`，并设置
+`probe.argv=["python","verification/probe.py"]`。多文件探针使用 `probe.files`
+把 `verification/` 下的相对路径映射到源码字符串。两种写法选其一，均须提供
+`probe.checks` 和不超过当前限制的正数 `probe.timeout_seconds`。
+Host 把单文件源码还原为文件映射后执行完整校验。直接返回完整报告时仍使用 `probe.files`。
+
 提交 `passed`、`changes_required` 或 `inconclusive` 时可省略该字段，Host
 会补入 JSON 空值，再根据实际证据校验结论。纠错额度耗尽或校验器失效时，Host
 在下一次轮询结束这次尝试并回收进程组，后续重试沿用原有预算。独立复审的证据概览

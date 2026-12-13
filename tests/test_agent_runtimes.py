@@ -173,6 +173,10 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
         review = FakeAgent().invoke(default_request(task)).typed_candidate
         report = {k: v for k, v in review.items() if k != "task_kind"}
         report["supporting_refs"] = ["R1"]
+        if adapter == "antigravity":
+            probe = dict(report["probe"])
+            probe["source"] = probe.pop("files")["verification/probe.py"]
+            report["probe"] = probe
         tool = ("verifier-output", "submit_review", report)
         answer, marker = '{"review_submitted":true}', "prepared"
     elif task == AgentCommand.LEADER:
@@ -252,6 +256,8 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
                 )
             assert marker in str(documents[-1].get("contents", documents[-1].get("input"))[-1])
             assert result.response
+            if task == AgentCommand.VERIFY_IMPLEMENTATION:
+                assert result.response.typed_candidate["probe"] == review["probe"]
             assert result.diagnostics["context"]["last_observed_input_tokens"] == 84
             assert result.diagnostics["model_runtime"]["generation_count"] == turns
             assert result.response.adapter_version == VERSIONS[adapter]

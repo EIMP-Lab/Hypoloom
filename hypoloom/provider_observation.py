@@ -15,9 +15,14 @@ INPUT_TOO_LONG_PHRASES = (
     "prompt is too long", "prompt too long", "context length exceeded",
     "maximum context length", "input is too long")
 
-PROVIDER_TRANSIENT = frozenset({"rate_limited", "service_unavailable", "usage_window_exhausted"})
-PROVIDER_OPERATOR_REQUIRED = frozenset({"subscription_expired", "access_denied"})
-PROVIDER_UNAVAILABLE = PROVIDER_TRANSIENT | PROVIDER_OPERATOR_REQUIRED | {"auth_failed", "quota_exhausted"}
+AGY_SUBSCRIPTION = "antigravity-subscription-bwrap/1"
+AGY_LOGIN_TRANSIENT = frozenset({"subscription_login_timeout", "subscription_network_error",
+    "subscription_service_unavailable", "subscription_rate_limited", "subscription_proxy_tunnel_failed"})
+AGY_LOGIN_WAITS = AGY_LOGIN_TRANSIENT | {"subscription_login_required", "subscription_login_unavailable"}
+PROVIDER_TRANSIENT = frozenset({"rate_limited", "service_unavailable", "usage_window_exhausted"}) | AGY_LOGIN_TRANSIENT
+PROVIDER_OPERATOR_REQUIRED = frozenset({"subscription_expired", "access_denied", "subscription_login_required"})
+PROVIDER_BACKOFF = PROVIDER_TRANSIENT | {"subscription_login_unavailable"}
+PROVIDER_UNAVAILABLE = PROVIDER_BACKOFF | PROVIDER_OPERATOR_REQUIRED | {"auth_failed", "quota_exhausted"}
 # Local queue expiry retries its task without claiming a remote outage.
 PROVIDER_DEFERRED = PROVIDER_UNAVAILABLE | {"local_request_queue"}
 PROVIDER_RETRY_DELAYS = (60, 120, 240, 480, 900)
@@ -161,6 +166,14 @@ def provider_status_text(status, *, language="en"):
         return tr("API retry scheduled for {0} ({1}s remaining). Automatic retries paused; submitted experiments continue.",
             format_local_time(schedule["retry_at"]), seconds)
     if state == "ready": return tr("API dispatch available.")
+    if status.get("scope") == "antigravity_login":
+        if state == "recovering":
+            return tr("One AGY subscription task can check recovery. Other providers can continue.")
+        if status.get("requires_operator"):
+            return tr("AGY sign-in blocked ({0}). Check agy login --status and the proxy, then request a retry.",
+                      status.get("reason"))
+        return tr("AGY sign-in paused ({0}). Next check at {1}. Other providers can continue.",
+                  status.get("reason"), format_local_time(status.get("next_retry_at")))
     if state == "recovering": return tr("Trying API recovery with one pending task; access is not yet confirmed.")
     reason = {"auth_failed": "authentication rejected", "rate_limited": "rate limit (quota cause unconfirmed)",
         "usage_window_exhausted": "usage window quota exhausted",
@@ -391,6 +404,17 @@ def _retry_started(row):
     return float(value) if type(value) in (int, float) and math.isfinite(value) else 0.0
 
 
+def _unconfirmed_login(entries):
+    """Keep the login scope across a manual retry until an AGY call succeeds."""
+    failure = max((row for row in entries if row.get("code") in AGY_LOGIN_WAITS),
+                  key=_retry_started, default=None)
+    if failure and not any(row.get("adapter_version") == AGY_SUBSCRIPTION
+                           and row.get("provider_success") and _retry_started(row) > _retry_started(failure)
+                           for row in entries):
+        return failure
+    return None
+
+
 def compact_retry_history(entries, *, cleared_at):
     """Discard inputs the existing reducer permanently excludes after recovery.
 
@@ -398,13 +422,24 @@ def compact_retry_history(entries, *, cleared_at):
     rows for the reducer's independent in-flight calculation; never cache a
     clock-dependent gate or invent a provider outcome.
     """
-    eligible = [row for row in entries if cleared_at is None or _retry_started(row) >= cleared_at]
-    recovery = max((row for row in eligible if type(row.get("ended_at")) in (int, float)
-        and math.isfinite(row["ended_at"]) and row.get("provider_success")),
-        key=lambda row: (_retry_started(row), row["ended_at"]), default=None)
-    if recovery is None:
-        return eligible
-    return [row for row in eligible if row.get("state") == "OPEN" or _retry_started(row) >= _retry_started(recovery)]
+    entries = list(entries)
+    unconfirmed = _unconfirmed_login(entries)
+    # Keep one pre-clear success to reject a late close from an even older
+    # AGY call. The reducer itself still excludes all pre-clear attempts.
+    agy_success = max((row for row in entries if row.get("adapter_version") == AGY_SUBSCRIPTION
+                       and row.get("provider_success")), key=_retry_started, default=None)
+    eligible = [row for row in entries if cleared_at is None or _retry_started(row) >= cleared_at
+                or row is unconfirmed or row is agy_success]
+    # Retain the last AGY success too. A late failure from before that
+    # invocation must not reopen a recovered login when another route succeeds.
+    successes = [row for row in eligible if type(row.get("ended_at")) in (int, float)
+        and math.isfinite(row["ended_at"]) and row.get("provider_success")]
+    latest = max(map(_retry_started, successes), default=float("-inf"))
+    login = max((_retry_started(row) for row in successes if row.get("adapter_version") == AGY_SUBSCRIPTION),
+                default=float("-inf"))
+    return [row for row in eligible if row.get("state") == "OPEN" or _retry_started(row) >= latest
+            or (_retry_started(row) >= login and (row.get("code") in AGY_LOGIN_WAITS
+                or row.get("adapter_version") == AGY_SUBSCRIPTION and row.get("provider_success")))]
 
 
 def provider_retry_history(entries, *, cooldown_seconds, cleared_at, attempt_limit=3):
@@ -414,6 +449,16 @@ def provider_retry_history(entries, *, cooldown_seconds, cleared_at, attempt_lim
     re-engage the gate. Earlier in-flight work is not a recovery invocation.
     """
     entries = list(entries)
+    options = {"cooldown_seconds": cooldown_seconds, "cleared_at": cleared_at, "attempt_limit": attempt_limit}
+    ordinary = _retry_history([r for r in entries if r.get("code") not in AGY_LOGIN_WAITS], **options)
+    if ordinary["gates"] or not _unconfirmed_login(entries):
+        return ordinary
+    login = _retry_history([r for r in entries if r.get("code") in AGY_LOGIN_WAITS
+                            or r.get("adapter_version") == AGY_SUBSCRIPTION], **options)
+    return {**login, "scope": "antigravity_login"}
+
+
+def _retry_history(entries, *, cooldown_seconds, cleared_at, attempt_limit):
     started = _retry_started
     # A clear applies to subsequent invocations, including after a connection
     # switch. Late responses from an older invocation cannot undo it.
@@ -430,11 +475,11 @@ def provider_retry_history(entries, *, cooldown_seconds, cleared_at, attempt_lim
         if recovery is not None and (started(row) < started(recovery) or row.get("attempt_id") == recovery.get("attempt_id")):
             continue
         until = None
-        if row.get("code") in PROVIDER_TRANSIENT | {"quota_exhausted"}:
+        if row.get("code") in PROVIDER_BACKOFF | {"quota_exhausted"}:
             retry_at = row.get("retry_at")
             if type(retry_at) in (int, float) and math.isfinite(retry_at):
                 until = float(retry_at)
-            elif row.get("code") in PROVIDER_TRANSIENT:
+            elif row.get("code") in PROVIDER_BACKOFF:
                 until = float(ended_at) + provider_retry_delay(1)
         elif row.get("code") == "auth_failed" and cooldown_seconds >= 0:
             until = float(ended_at) + cooldown_seconds
@@ -448,13 +493,17 @@ def provider_retry_history(entries, *, cooldown_seconds, cleared_at, attempt_lim
     # Concurrent failures belong to one dispatch wave. Only a subsequent
     # invocation spends another automatic recovery opportunity.
     rounds, last_end = 0, float("-inf")
+    unknown_rounds = set()
     for item in gates:
         if item["started_at"] >= last_end:
             rounds += 1
         last_end = max(last_end, item["attempt_ended_at"])
-        if item['class'] in PROVIDER_TRANSIENT:
+        if item['class'] in PROVIDER_BACKOFF:
             item['until'] = max(item['until'], item['attempt_ended_at'] + provider_retry_delay(rounds))
-    operator = (rounds >= attempt_limit and any(item['class'] not in PROVIDER_TRANSIENT for item in gates)
+        if item["class"] == "subscription_login_unavailable":
+            unknown_rounds.add(rounds)
+    operator = (len(unknown_rounds) >= attempt_limit
+        or rounds >= attempt_limit and any(item['class'] not in PROVIDER_BACKOFF for item in gates)
         or any(item["until"] is None for item in gates))
     first_failure = min((item["attempt_ended_at"] for item in gates), default=float("-inf"))
     boundary = max(first_failure, cleared_at if cleared_at is not None else float("-inf"))

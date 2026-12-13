@@ -61,10 +61,16 @@ The Host checks the provider allowlist and every local DNS answer for public add
 `inspect`, launch preview and `profile-check` test each distinct selected agent listener, even with `--offline`. This TCP check sends no credentials or HTTP request. In `effective_configuration.models.network`, compare the selected mode, source and port with the terminal. `matches_interactive` checks endpoint equality only. The TUI and Web show the configured mode per attempt. Actual provider access is checked when the official CLI runs.
 
 - `subscription_proxy_unavailable` or `api_proxy_unavailable` indicates an unreachable local listener. Check the source named by the blocker.
-- `subscription_proxy_tunnel_failed` indicates a failed CONNECT. Check target support and upstream connectivity. Infrastructure retry limits apply.
+- `subscription_proxy_tunnel_failed` indicates a failed CONNECT. Check target support and upstream connectivity. AGY subscription login checks use the backoff below. Other calls retain their infrastructure retry limits.
 - `models.subscription.codex` compares selected models with the local CLI cache and the executable on PATH. The cache can be stale or absent. `not_listed` is advisory. Use the current CLI path and a model available to the signed-in account. A confirmed unsupported model stops retries for that node. Network failures and rate limits keep bounded retries.
 
 ### Antigravity subscription errors
+
+New Hosts classify failures of `agy login --status` separately. A wait with `scope=antigravity_login` pauses new AGY subscription calls. Codex, other providers and submitted experiments can continue.
+
+- Login timeouts, temporary rate limits, network or service failures and failed CONNECT tunnels use 60, 120, 240, 480 and 900 second delays, then 15 minutes between retries. Concurrent failures count as one round. Each round admits one pending task to check access before resuming other AGY calls.
+- An unclassified failure shows `subscription_login_unavailable`. After the retries allowed by `max_infrastructure_retries`, the Host waits for the operator. A confirmed need to sign in again shows `subscription_login_required` and immediately enters `waiting_operator`. Check the proxy and official CLI login, restore access and press `p` in the TUI to request recovery.
+- A service wait preserves task inputs and retry allowances. Run and stage deadlines, usage budgets and final report retry limits still apply. Telegram subscriptions to `error` include waits, recovery and final task failures. Updating the checkout or requesting provider recovery cannot reopen a finalized task.
 
 Login, quota and model-list checks can succeed even when the provider refuses inference. For a failed call, check the monitor's attempt diagnostics. Hypoloom reads the terminal result and a bounded tail of CLI errors in the sandbox. It retains only recognized categories, numeric codes, retry guidance and fixed explanations. The exit code alone cannot identify a regional restriction.
 

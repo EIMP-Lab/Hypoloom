@@ -31,6 +31,11 @@ SUBSCRIPTION_TRANSIENT_ERRORS = {
     "subscription_service_unavailable": "The provider reported a temporary service failure.",
     "subscription_network_error": "The client could not reach the provider. Check network and proxy connectivity.",
 }
+SUBSCRIPTION_LOGIN_ERRORS = {
+    "subscription_login_timeout": "The subscription sign-in check timed out.",
+    "subscription_login_required": "The CLI requires a fresh sign-in. Restore the subscription login and request recovery.",
+    "subscription_login_unavailable": "The subscription sign-in check failed without a recognized cause.",
+}
 _ERROR_BYTES = 64 * 1024
 AGY_STATUSES = frozenset({
     "INVALID_ARGUMENT", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED",
@@ -142,6 +147,10 @@ def antigravity_failure(events, stderr, exit_code):
             break
     if not exit_code and not (result.get("status") == "ERROR" or result.get("error")):
         return {}
+    return _antigravity_error(result, stderr)
+
+
+def _antigravity_error(result, stderr, *, login=False):
     marker = {}
     plain = ""
     for line in reversed(bytes(stderr[-_ERROR_BYTES:]).splitlines()):
@@ -152,16 +161,25 @@ def antigravity_failure(events, stderr, exit_code):
         if not plain and line.startswith(b"error: "):
             plain = line.decode(errors="replace")
     text = " ".join(v.lower() for v in (marker.get("short_error"), result.get("error")) if isinstance(v, str))
-    if not text:
+    if login:
+        # Only login --status has no assistant output. Never treat arbitrary
+        # model output as evidence of an authentication or network failure.
+        text = text or bytes(stderr[-_ERROR_BYTES:]).decode(errors="replace").lower()
+    elif not text:
         text = plain.lower()
     status = marker.get("status")
     http = marker.get("error_code") if marker.get("code_kind") == "http" else None
     if type(http) is not int or not 400 <= http <= 599:
-        match = re.search(r"\b(?:code |http )([45][0-9]{2})\b", text)
+        match = re.search(r"\b(?:code|http(?:/\d(?:\.\d)?)?|status(?: code)?)[ :]+([45][0-9]{2})\b", text)
         http = int(match[1]) if match else None
     permanent = marker.get("retryable") is False
-    if "user location is not supported for the api use" in text:
+    if "user location is not supported for the api use" in text or (login and "unsupported region" in text):
         code = "subscription_region_unsupported"
+    elif login and (http == 401 or status == "UNAUTHENTICATED" or any(term in text for term in (
+        "invalid_grant", "invalid grant", "not logged in", "not signed in", "authentication expired",
+        "login required", "please log in", "please sign in", "refresh token has expired", "unauthenticated",
+    ))):
+        code = "subscription_login_required"
     elif "invalid model selection" in text or "unknown model" in text or ("model" in text and http == 404):
         code = "subscription_model_unavailable"
     elif http in (401, 403) or status in ("PERMISSION_DENIED", "UNAUTHENTICATED"):
@@ -172,6 +190,15 @@ def antigravity_failure(events, stderr, exit_code):
         code = "subscription_request_rejected" if permanent else "subscription_rate_limited"
     elif http in (400, 404, 422) or status == "INVALID_ARGUMENT":
         code = "subscription_request_rejected"
+    elif login and any(term in text for term in (
+        "connection refused", "connection reset", "no such host", "network is unreachable",
+        "temporary failure in name resolution", "tls handshake", "unexpected eof", "proxyconnect",
+    )):
+        code = "subscription_network_error"
+    elif login and (status == "DEADLINE_EXCEEDED" or any(term in text for term in (
+        "context deadline exceeded", "timeout", "timed out",
+    ))):
+        code = "subscription_login_timeout"
     elif permanent:
         code = "subscription_client_error"
     elif http == 408 or (http and http >= 500) or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"):
@@ -188,6 +215,14 @@ def antigravity_failure(events, stderr, exit_code):
     if type(marker.get("retryable")) is bool:
         fields["retryable"] = marker["retryable"]
     return fields
+
+
+class SubscriptionLoginError(ValueError):
+    """Carry only a fixed classification across the account check boundary."""
+
+    def __init__(self, **detail):
+        super().__init__("subscription sign-in unavailable")
+        self.detail = detail
 
 
 def supervise(ready, size, *args):
@@ -273,10 +308,20 @@ def check_account(adapter, env):
         "antigravity": ["/runtime/agy", "login", "--status"],
         "claude": ["/runtime/claude", "auth", "status", "--json"],
     }[adapter]
-    result = subprocess.run(
-        command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False
-    )
+    try:
+        result = subprocess.run(
+            command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False
+        )
+    except subprocess.TimeoutExpired:
+        if adapter != "antigravity":
+            raise
+        raise SubscriptionLoginError(code="subscription_login_timeout") from None
     if result.returncode:
+        if adapter == "antigravity":
+            tail = (result.stdout or b"")[-_ERROR_BYTES:] + b"\n" + (result.stderr or b"")[-_ERROR_BYTES:]
+            failure = _antigravity_error({}, tail, login=True)
+            failure.setdefault("code", "subscription_login_unavailable")
+            raise SubscriptionLoginError(exit_code=result.returncode, **failure)
         raise ValueError("subscription sign-in unavailable. Check the CLI login and provider network access")
     if adapter == "codex" and b"chatgpt" not in (result.stdout + result.stderr).lower():
         raise ValueError("Codex requires Sign in with ChatGPT")

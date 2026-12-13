@@ -2299,7 +2299,10 @@ class WorkflowHost:
         if error: raise HostConfigurationError(error)
         return environment
     def _provider_retry_pending(self, run_id: str) -> bool:
-        return bool(self._provider_retry_status(run_id)["pending"])
+        # A scoped wait is checked against the task's own route, including
+        # paper readers whose parent can use a different provider.
+        status = self._provider_retry_status(run_id)
+        return bool(status["pending"] and not status.get("scope"))
 
     def _expert_agent_step(self, run_id: str, owner_id: str, task: ResearchNodeTask | AuxiliaryTask,
                            role: str, component_id: str, method_family_id: str | None = None) -> None:
@@ -2315,7 +2318,8 @@ class WorkflowHost:
         run_state = self.store.latest_transition(run_id)["state"]
         if run_state in _TERMINAL_RUNS: return note("run_stopped")
         if task.command_id in self.resource_recovery.blocked(run_id): return note("resource_recovery")
-        if run_state == RunState.ACTIVE.value and self._provider_retry_pending(run_id): return note("provider_backoff")
+        retry = self._provider_retry_status(run_id) if run_state == RunState.ACTIVE.value else {}
+        if retry.get("pending") and retry.get("scope") != "antigravity_login": return note("provider_backoff")
         if run_state == RunState.STOPPING.value and not (self._batch_enabled(run_id) and isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.FINAL_REPORT): return note("run_stopped")
         command = (AgentCommand.PAPER_READ if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.PAPER_READ
             else AgentCommand.GRAPH_EVOLVE if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.GRAPH_EVOLVE
@@ -2361,6 +2365,18 @@ class WorkflowHost:
             inputs = replay_request.input_artifacts; immutable_context_refs = replay_request.immutable_context_refs
         else:
             inputs = self._expert_inputs(run_id, task, component_id, role, method_family_id)
+        # Resolve the same frozen route for admission and launch. A login
+        # outage must not pause a different subscription or an API binding.
+        from .profile_v4 import request_node_runtime
+        from .provider_observation import AGY_SUBSCRIPTION
+        real = self.agent_runtime is not None
+        selected_model = (replay_request.required_model_identity if replay_request is not None else
+            validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
+        routed_identity = self.agent_runtime.identity(selected_model) if isinstance(self.agent_runtime, RoutedRuntime) else None
+        adapter_version = routed_identity[0] if routed_identity else CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
+        if retry.get("pending") and adapter_version == AGY_SUBSCRIPTION:
+            return note("provider_backoff")
+        if replay_request is None:
             if isinstance(task, ResearchNodeTask) and command in {AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT, AgentCommand.EXPERIMENT_EXECUTION, AgentCommand.RESULT_ANALYSIS}:
                 inputs += self.verification.feedback(run_id, role, component_id, task.command_id)
             if self.agent_runtime is not None:
@@ -2484,10 +2500,6 @@ class WorkflowHost:
             run_scoped = self._batch_enabled(run_id) and isinstance(task, AuxiliaryTask) and task.kind in {
                 AuxiliaryRequestKind.VERIFY_IMPLEMENTATION, AuxiliaryRequestKind.GRAPH_EVOLVE, AuxiliaryRequestKind.OBSERVER,
                 AuxiliaryRequestKind.GROUNDING, AuxiliaryRequestKind.GROUNDING_QUERY_PLAN, AuxiliaryRequestKind.FINAL_REPORT, AuxiliaryRequestKind.DEBATE_JUDGE}
-            real = self.agent_runtime is not None
-            from .profile_v4 import request_node_runtime
-            selected_model = (replay_request.required_model_identity if replay_request is not None else
-                validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
             tokens_only = (isinstance(self.agent_runtime, RoutedRuntime)
                            and self.agent_runtime.route(selected_model).auth == "subscription")
             request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget,
@@ -2510,9 +2522,8 @@ class WorkflowHost:
             permission_profile = (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE
                 if command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT and real
                 else CLAUDE_AGENT_TOOL_PERMISSION_PROFILE if real else capabilities_for(command).profile)
-            adapter_version = CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
-            if isinstance(self.agent_runtime, RoutedRuntime):
-                adapter_version, permission_profile = self.agent_runtime.identity(selected_model)
+            if routed_identity:
+                permission_profile = routed_identity[1]
             request = AgentRequest(schema_version=EXPERT_LOOP_ACI_SCHEMA_VERSION,
                 run_id=run_id, owner_workflow_id=owner_id, command=command,
                 task_context=task, command_id=task.command_id, attempt_id=attempt_id,

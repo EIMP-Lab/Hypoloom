@@ -100,6 +100,14 @@ def event_text(event, observation):
     def tr(cn, en): return cn if zh else en
     kind, payload = event["type"], event.get("payload", {})
     icon, cn, en = _TITLES.get(kind, ("🔔", kind, kind))
+    login = payload.get("scope") == "antigravity_login"
+    exhausted = kind == "error" and payload.get("recovery_exhausted") is True
+    if exhausted:
+        icon, cn, en = "⛔", "专家节点已停止重试", "Agent task recovery ended"
+    elif login and kind == "provider_waiting":
+        icon, cn, en = "⚠️", "AGY 订阅登录检查受阻", "AGY subscription sign-in blocked"
+    elif login and kind == "provider_recovered":
+        icon, cn, en = "✅", "AGY 订阅已恢复", "AGY subscription recovered"
     if kind == "new_best_result" and "previous_outcome_id" in payload:
         icon, cn, en = (("📏", "首次有效测量", "First valid measurement") if payload["previous_outcome_id"] is None else
                         ("📈", "同组指标刷新", "Comparable metric improved"))
@@ -161,7 +169,24 @@ def event_text(event, observation):
                         "Submitted experiments continue. Repair the bound GPU pool, then use TUI g or hypoloom resource-recheck."))
     if kind == "resource_rechecked":
         items.append(tr("受阻节点可在原有预算内重试。", "Blocked nodes may retry within their existing budgets."))
-    if kind in {"provider_auth_cooldown", "provider_waiting"}:
+    if exhausted or login:
+        if payload.get("component_id"):
+            items.append(tr("研究组件 ", "Component ") + str(payload["component_id"]))
+        key = (payload.get("task") or {}).get("key") or {}
+        if key.get("chain"):
+            items.append(tr("研究路线 ", "Research chain ") + str(key["chain"]))
+    if exhausted:
+        items.append(tr("此节点已结束自动恢复。其他独立任务仍可继续，恢复服务后也不会自动重开这个节点。",
+            "Automatic recovery ended for this task. Independent work can continue. Restoring access will not reopen the task."))
+    if login and kind == "provider_waiting":
+        items.append(tr("登录检查错误 ", "Sign-in error ") + str(payload["reason"]))
+        if payload.get("requires_operator"):
+            items.append(tr("请检查 agy login --status 和代理，恢复访问后在 TUI 按 p 请求重试。",
+                "Check agy login --status and the proxy. After restoring access, press p in the TUI to request a retry."))
+        else:
+            items.append(tr("下次尝试 ", "Next attempt ") + _when(payload.get("next_retry_at"), zh))
+        items.append(tr("受影响的节点保留待执行状态，其他服务可继续。", "Affected tasks remain pending. Other providers can continue."))
+    elif kind in {"provider_auth_cooldown", "provider_waiting"}:
         when = _when(payload.get("next_retry_at", payload.get("cooldown_until")), zh)
         items.extend([tr("API 不可用：", "API unavailable: ") + f"{payload.get('reason', 'auth_failed')} (HTTP {payload.get('http_status')})",
             tr(f"下次恢复尝试：{when}。这不是额度重置时间。", f"Next recovery attempt: {when}. This is not a quota reset estimate."),
@@ -169,7 +194,10 @@ def event_text(event, observation):
             tr("切换 API 时，使用 --settings 选择受保护的连接配置文件。", "To switch API, select a protected connection file with --settings.")])
     if kind in {"provider_auth_resumed", "provider_retry_requested"}:
         items.append(tr("已请求重试；尚未确认恢复，需等待实际成功响应。", "Provider retry requested by operator. Access is not yet confirmed; awaiting a successful response."))
-    if kind == "provider_recovered":
+    if kind == "provider_recovered" and login:
+        items.append(tr("已确认 AGY 订阅调用成功，待执行节点可在预算内继续。",
+            "An AGY subscription call succeeded. Pending tasks can continue within budget."))
+    elif kind == "provider_recovered":
         items.append(tr("已收到成功的 API 响应；研究进度仍受任务和预算限制。", "API response received; provider availability recovered. Research progress remains subject to task and budget limits."))
     if kind.startswith("literature_"):
         items.append(tr("文献服务：", "Literature service: ") + f"{payload.get('active_service', payload.get('service', 'openalex'))}; {payload.get('reason') or kind}")

@@ -230,6 +230,7 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     cleared_at = float(cleared) if type(cleared) in (int, float) and math.isfinite(cleared) else None
     def history():
         rows = host.store.inspect("SELECT attempt_id, started_at, ended_at, state, "
+            "json_extract(observation_json,'$.request.required_adapter_version') AS adapter_version, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.code') AS code, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.retry_at') AS retry_at, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.http_status') AS http_status, "
@@ -243,13 +244,14 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     traffic.select(cleared)
     boundary = max([cleared or 0, *(gate['attempt_ended_at'] for gate in status['gates'])])
     recovered_at = traffic.recovered_after(boundary)
-    if (all(gate['class'] in PROVIDER_TRANSIENT for gate in status['gates'])
+    if (not status.get("scope") and all(gate['class'] in PROVIDER_TRANSIENT for gate in status['gates'])
             and recovered_at is not None):
         status.update(pending=False, state='ready', requires_operator=False,
             reason=None, next_retry_at=None, recovered_at=recovered_at,
             recovery_attempts=0, gates=[])
     _, error = host._provider_connection(run_id)
     if error:
+        status.pop("scope", None)
         status.update(pending=True, state="waiting_operator", requires_operator=True,
             reason="connection_configuration", connection_error=error, next_retry_at=None)
     from .provider_recovery import scheduled_retry
@@ -257,6 +259,7 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     status.update(scheduling_supported=True, scheduled_retry=schedule)
     traffic.schedule(None if schedule is None else schedule["retry_at"])
     if schedule is not None:
+        status.pop("scope", None)
         status.update(pending=True, state="cooldown", requires_operator=False, next_retry_at=schedule["retry_at"])
     return status
 

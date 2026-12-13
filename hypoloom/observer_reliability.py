@@ -86,6 +86,7 @@ def _correction(value):
 
 def _attribution(observation, terminal, correction, trace):
     from .subscription_cli import (
+        SUBSCRIPTION_LOGIN_ERRORS,
         SUBSCRIPTION_TERMINAL_ERRORS,
         SUBSCRIPTION_TRANSIENT_ERRORS,
     )
@@ -98,6 +99,8 @@ def _attribution(observation, terminal, correction, trace):
         return {"category": "control", "confidence": "observed", "reason": "Cancelled, excluded from quality failure rates."}
     if code == "host_restart":
         return {"category": "framework", "confidence": "observed", "reason": "Recorded Host restart; not evidence of model failure."}
+    if code in SUBSCRIPTION_LOGIN_ERRORS:
+        return {"category": "service_boundary", "confidence": "observed", "reason": SUBSCRIPTION_LOGIN_ERRORS[code]}
     if code in SUBSCRIPTION_TERMINAL_ERRORS or code in SUBSCRIPTION_TRANSIENT_ERRORS:
         return {"category": "service_boundary", "confidence": "observed",
             "reason": SUBSCRIPTION_TERMINAL_ERRORS.get(code) or SUBSCRIPTION_TRANSIENT_ERRORS[code]}

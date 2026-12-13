@@ -423,6 +423,9 @@ else:
         ("antigravity", None),
         ("antigravity", "usage"),
         ("antigravity", "sign_in"),
+        ("antigravity", "login_network"),
+        ("antigravity", "login_expired"),
+        ("antigravity", "login_region"),
         ("antigravity", "subscription_proxy_unavailable"),
         ("antigravity", "subscription_proxy_tunnel_failed"),
         ("antigravity", "client_exit"),
@@ -446,6 +449,10 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
         script = script.replace('"total_tokens":20', '"total_tokens":80001')
     elif failure == "sign_in":
         script = script.replace("sys.exit(0)", "sys.exit('do-not-forward')")
+    elif failure and failure.startswith("login_"):
+        marker = {"login_network": "dial tcp: connection reset by peer", "login_expired": "invalid_grant",
+                  "login_region": "User location is not supported for the API use"}[failure]
+        script = script.replace("sys.exit(0)", f"sys.exit('do-not-forward {marker}')")
     elif failure and failure.startswith("subscription_proxy_"):
         from hypoloom.network_proxy import PublicNetworkTransport
 
@@ -552,6 +559,17 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
                 assert "location" in observed.diagnostics["provider_diagnostic"]
                 assert "provider_accounting" not in observed.diagnostics
                 assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
+            elif failure in ("sign_in", "login_network", "login_expired", "login_region"):
+                code = {"sign_in": "subscription_login_unavailable", "login_network": "subscription_network_error",
+                        "login_expired": "subscription_login_required", "login_region": "subscription_region_unsupported"}[failure]
+                assert observed.failure_code == code
+                assert observed.diagnostics["subscription_client_error"]["source"] == "login_status"
+                if failure == "login_region":
+                    assert "provider_failure" not in observed.diagnostics
+                else:
+                    assert observed.diagnostics["provider_failure"] == {"code": code, "source": "antigravity_login"}
+                assert "sign-in" in observed.diagnostics["provider_diagnostic"]
+                assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
             elif failure.startswith("subscription_proxy_"):
                 from hypoloom.agent_context import (
                     RETRYABLE_AGENT_FAILURES,
@@ -575,7 +593,7 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
                     assert agent_retry_class(failure, {}, retryable=True) == "INFRASTRUCTURE"
             else:
                 assert observed.failure_code == "nonzero_exit"
-                message = "sign-in" if failure == "sign_in" else "exited with code 1"
+                message = "exited with code 1"
                 assert message in observed.diagnostics["provider_diagnostic"]
             return
         if not observed.response:

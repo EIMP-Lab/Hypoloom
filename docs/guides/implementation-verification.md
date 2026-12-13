@@ -82,6 +82,14 @@ to 16 KiB in total, with 2048-character summary/finding/coverage fields and
 Older runs keep their frozen protocol; updating the checkout does not change them.
 
 From ACI 41, supply a probe object to `submit_review` for `probe_required`.
+For a single script, supply the complete Python text as `probe.source` and set
+`probe.argv=["python","verification/probe.py"]`. For multiple files use
+`probe.files` to map relative paths under `verification/` to source strings.
+Choose one representation and supply both `probe.checks` and a positive
+`probe.timeout_seconds` within the current limit. The Host converts a single
+source into the file map before full validation. Complete JSON reports still
+require `probe.files`.
+
 For `passed`, `changes_required` and `inconclusive`, omit the field. The Host
 fills in JSON null and validates the verdict against the evidence. When a review
 exhausts its correction allowance or the validator becomes unavailable, the

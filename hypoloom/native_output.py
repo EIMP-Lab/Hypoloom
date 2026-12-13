@@ -177,8 +177,23 @@ def _prepare_review_probe(report: dict[str, Any]) -> None:
             except ValueError:
                 probe = None
         if not isinstance(probe, dict):
-            raise ValueError("/probe: probe_required needs a JSON object with files, argv, timeout_seconds and checks")
+            raise ValueError('/probe: probe_required needs a JSON object at the top level of submit_review. '
+                             'Inside probe supply source (complete Python text), argv=["python","verification/probe.py"], '
+                             'numeric timeout_seconds and checks. Supply coverage alongside probe.')
+        # Some tool clients cannot represent arbitrary path keys. Only the
+        # compact tool accepts this spelling. The stored report and the Stop
+        # validator always see the original, fully checked file map.
+        if "source" in probe:
+            if "files" in probe:
+                raise ValueError("/probe: supply either source or files, never both")
+            source = probe.pop("source")
+            if not isinstance(source, str) or not source.strip():
+                raise ValueError("/probe/source: provide a nonempty Python source string")
+            probe["files"] = {"verification/probe.py": source}
         report["probe"] = probe
+    if "coverage" in report and report["coverage"] is None:
+        raise ValueError("/coverage: supply an object with covered and uncovered arrays. "
+                         "During inspection use covered=[] and describe any gaps in uncovered.")
 
 
 def _encode(document: Any) -> bytes:
@@ -917,7 +932,13 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
             # JSON null compatibility. The Host enforces the verdict dependency.
             probe = next(branch for branch in schema["properties"]["probe"]["anyOf"] if branch["type"] == "object")
             schema["properties"]["probe"] = {**probe, "type": ["object", "null"],
-                "description": "Supply a JSON object for probe_required. Omit this field for all other verdicts."}
+                "description": "For probe_required include argv, timeout_seconds, checks and exactly one of source or files. Omit probe for other verdicts.",
+                "properties": {**probe["properties"],
+                    "source": {"type": "string", "minLength": 1,
+                        "description": "Complete Python source for verification/probe.py. Use argv [\"python\",\"verification/probe.py\"]."},
+                    "files": {**probe["properties"]["files"],
+                        "description": "For multiple files map each verification/ path to its complete source string."}},
+                "required": [key for key in probe["required"] if key != "files"]}
             schema["required"].remove("probe")
     tool = {"name": "submit_review", "description": (
         ("Prepare the Verifier report fields directly. " if compact_review else
