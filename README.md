@@ -54,6 +54,17 @@ runtime, budgets and permissions. Start with an English or Chinese
 
 ## 🆕 Feature updates
 
+### 2026-12-13 · Subscription proxy checks and tmux monitoring
+
+- Before creating a run, Hypoloom checks that each selected
+  [subscription proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions)
+  accepts local TCP connections. If you change ports, also check the separate
+  literature and [notification](docs/guides/notifications.md) settings.
+- In Claude Code or Antigravity CLI, use `/autoresearch-monitor RUN_ID` to
+  [open the TUI](USAGE.md#tui-web-and-human-decisions). On Linux, if the shell
+  omits `TMUX`, the launcher can still open a window when the command's parent
+  processes identify a single tmux session on the default server.
+
 ### 2026-11-14 · Independent implementation verification
 
 Select a verifier model during init. The Host requests independent code checks,
@@ -168,8 +179,9 @@ Then enter the skill command:
 /autoresearch init
 ```
 
-Select the existing `my-topic` Profile. Confirm the model, credentials, time and
-cost limits, CPU/GPU allocation and notification recipients. Choose **Prepare only**
+Select the existing `my-topic` Profile. Confirm the model, credentials, time
+limits, CPU/GPU allocation and notification recipients. Subscription runs track
+tokens and turns. Dollar limits apply to API calls. Choose **Prepare only**
 to save the configuration, or **Start now** to begin research. The setup checks
 do not make a paid model call.
 
@@ -182,6 +194,7 @@ In Claude Code or Antigravity CLI, enter the monitor shortcut.
 ```
 
 Select your run, or use the terminal/Web commands returned by initialization.
+In Codex, ask to open the TUI for a specific run ID.
 For a known run ID, the [direct TUI command](USAGE.md#tui-web-and-human-decisions)
 also works in Antigravity CLI's Bash mode without a model call.
 **q / Leave monitor** keeps research running. **x / End run** requests cancellation
@@ -278,18 +291,18 @@ Each guide links its Chinese translation at the top. The
 Current directions, in no fixed order — plans, not commitments; sequencing
 depends on implementation and validation.
 
-- **Cross-runtime verification.** Check research outputs, recovery behavior and
-  cost estimates on small live Codex and Antigravity topics.
+- **Cross-runtime verification.** Check research outputs, recovery behavior,
+  token counts and API cost estimates on small live Codex and Antigravity topics.
 - **Research benchmarks.** Explore adapting Hypoloom to AutoResearch benchmark
   tasks and designing comparative studies of research processes and outcomes.
 
 ## 🚧 Current scope
 
-Hypoloom is under active development. Begin with a small topic with explicit
-time and cost limits on your own model and environment before arranging a long
-experiment. Successful execution does not establish a scientific claim: inspect
-the experiment records, measurements and final report. Public templates are
-configuration examples, not scientific benchmarks.
+Hypoloom is under active development. Before a long experiment, try a small topic
+on your own model and environment. Set a time limit and, for API calls, a cost
+limit. Successful execution alone cannot establish a scientific claim. Inspect
+the experiment records, measurements and final report. Public templates
+illustrate configuration only.
 
 An existing run retains its own runtime bundle and configuration. Updating this
 checkout does not upgrade that run; cross-version run migration is not supported.
