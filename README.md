@@ -60,6 +60,9 @@ runtime, budgets and permissions. Start with an English or Chinese
   [subscription proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions)
   accepts local TCP connections. If you change ports, also check the separate
   literature and [notification](docs/guides/notifications.md) settings.
+- [Antigravity diagnostics](docs/guides/agent-runtimes.md#antigravity-subscription-errors)
+  distinguish regional restrictions from temporary service failures. If the
+  final report fails, check `FAILURE_REPORT.md` in the run's projection.
 - In Claude Code or Antigravity CLI, use `/autoresearch-monitor RUN_ID` to
   [open the TUI](USAGE.md#tui-web-and-human-decisions). On Linux, if the shell
   omits `TMUX`, the launcher can still open a window when the command's parent

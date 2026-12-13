@@ -51,6 +51,8 @@ Hypoloom 是一个开源的自主研究框架，支持文献调研、假设提�
 
 - 创建任务前，Hypoloom 会检查所选[订阅代理](docs/guides/agent-runtimes.zh-CN.md#可选的订阅代理)的本机 TCP 端口是否可连接。
   切换端口时，也请核对文献检索和[通知](docs/guides/notifications.zh-CN.md)各自的代理配置。
+- [Antigravity 调用诊断](docs/guides/agent-runtimes.zh-CN.md#antigravity-订阅调用失败)
+  可区分地区限制与临时服务故障。最终报告生成失败时，可在运行的 `projection` 目录查看 `FAILURE_REPORT.md`。
 - 在 Claude Code 或 Antigravity CLI 中输入 `/autoresearch-monitor RUN_ID` 即可
   [打开 TUI](USAGE.zh-CN.md#tuiweb-与人工决策)。在 Linux 上，如果命令环境缺少 `TMUX`，
   启动器会通过父进程在默认 tmux 服务器上查找所属会话，匹配到唯一会话后自动开窗。
