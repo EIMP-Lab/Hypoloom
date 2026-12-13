@@ -689,8 +689,11 @@
     document.documentElement.dataset.rpmFresh = String(fresh);
     renderConcurrency(snapshot, fresh);
     const valid = value => Number.isInteger(value) && value >= 0;
+    const hasSubscription = list(snapshot.attempts).some(a => a.context?.subscription_adapter);
     const describe = counts => fresh && valid(counts.rpm)
-      ? t("Last 60 seconds: {0} outbound API attempts · in flight {1} · queued {2}. This run only; includes retries, not other account clients.", counts.rpm, counts.in_flight ?? "?", counts.queued ?? "?")
+      ? t(hasSubscription
+        ? "Last 60 seconds: {0} network admissions · in flight {1} · queued {2}. Each subscription invocation counts at most once. API calls include retries."
+        : "Last 60 seconds: {0} outbound API attempts · in flight {1} · queued {2}. This run only; includes retries, not other account clients.", counts.rpm, counts.in_flight ?? "?", counts.queued ?? "?")
       : t("Live RPM unavailable; no fresh Host traffic observation.");
     const fill = (node, counts) => {
       if (!node) return;
@@ -3096,6 +3099,10 @@
 
   function render(snapshot, product) {
     state.snapshot = snapshot;
+    if (trendsDialog.open && trendsData && restoreSubscriptionStarts(trendsData, snapshot)) {
+      trendOverviewData = null;
+      renderTrends();
+    }
     if (product) state.product = {...product, summary: snapshot.overview || product.summary};
     populateFilters(snapshot);
     renderHud(snapshot);
@@ -5050,6 +5057,10 @@
   let trendCustomWindow = null, trendSelectedAt = null;
   let trendPointIndex = 0, trendInputValues = null;
   let trendNavigation = null, trendDrag = null, trendDragFrame = null, trendOverviewData = null;
+  let trendPreferStarts = false;
+  const trendUsesStarts = () => Boolean(trendsData?.coverage?.subscription_starts
+    && (trendPreferStarts || !trendsData.coverage.api_attempts));
+  const trendRateField = () => trendUsesStarts() ? "subscription_starts_per_minute" : "rpm";
   const trendColors = ["#78dcff", "#e5b66f", "#b69cff", "#73e0b1", "#ff97bd", "#b3ce70", "#8aafff", "#efa07e"];
   const trendTime = at => new Date(at * 1000).toLocaleString(uiLanguage, {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit"});
   const trendNumber = value => value == null ? "—" : Number(value).toLocaleString(uiLanguage, {maximumFractionDigits:2});
@@ -5116,11 +5127,12 @@
     trendOverviewData = trendsData;
     const overview = byId("trends-overview"); overview.replaceChildren();
     const svg = trendSvg("svg", {viewBox:"0 0 1000 76", preserveAspectRatio:"none"});
-    const ceiling = Math.max(1, ...points.map(p => Number.isFinite(p.rpm) ? p.rpm : 0));
+    const rate = trendRateField();
+    const ceiling = Math.max(1, ...points.map(p => Number.isFinite(p[rate]) ? p[rate] : 0));
     let path = "", connected = false;
     points.forEach(p => {
-      if (!Number.isFinite(p.rpm)) { connected = false; return; }
-      const x = percent((p.at+p.until)/2)*10, y = 69-p.rpm/ceiling*62;
+      if (!Number.isFinite(p[rate])) { connected = false; return; }
+      const x = percent((p.at+p.until)/2)*10, y = 69-p[rate]/ceiling*62;
       if (!connected) svg.append(trendSvg("circle", {cx:x, cy:y, r:2, fill:trendColors[0]}));
       path += `${connected ? "L" : "M"}${x},${y} `; connected = true;
     });
@@ -5144,7 +5156,7 @@
     const values = series.flatMap(s => trendIndices.map(i => s.values[i])).filter(v => Number.isFinite(v));
     const ceiling = Math.max(1, Math.ceil(values.reduce((highest, value) => Math.max(highest, value), 0)));
     const svg = trendSvg("svg", {viewBox:`0 0 ${width} ${height}`, role:"img", tabindex:0, "aria-describedby":"trends-point-help",
-      "aria-label":id === "trends-rpm" ? t("Requests per minute") : t("Experiment and Agent concurrency")});
+      "aria-label":id === "trends-rpm" ? byId("trends-rate-title").textContent : t("Experiment and Agent concurrency")});
     const x = j => left + (trendIndices.length < 2 ? .5 : j / (trendIndices.length - 1)) * plotWidth;
     const y = value => top + plotHeight * (1 - value / ceiling);
     for (let i = 0; i <= 4; i++) {
@@ -5228,7 +5240,8 @@
     trendSeries.forEach(s => {
       const row = rows.get(s.key); if (!row) return;
       const value = s.values[index], known = Number.isFinite(value), lower = s.lower[index];
-      const label = known ? `${trendNumber(value)} RPM` : Number.isFinite(lower) ? `≥${trendNumber(lower)} RPM` : "—";
+      const label = trendUsesStarts() ? t("{0} starts/min", trendNumber(value))
+        : known ? `${trendNumber(value)} RPM` : Number.isFinite(lower) ? `≥${trendNumber(lower)} RPM` : "—";
       const detail = known ? label : t("unknown; recorded ≥{0} RPM", trendNumber(lower));
       const field = row.querySelector(".trend-metric-value"); field.textContent = label;
       field.title = detail; field.setAttribute("aria-label", detail);
@@ -5258,10 +5271,19 @@
       Intl.DateTimeFormat().resolvedOptions().timeZone, trendsData.interval_seconds);
     byId("trends-window").textContent = trendIndices.length ? t("Displayed recorded buckets: {0} – {1} · {2} buckets.",
       trendTime(trendsData.points[trendIndices[0]].at), trendTime(trendsData.points[trendIndices.at(-1)].until), trendIndices.length) : "";
-    const coverage = object(trendsData.coverage);
-    byId("trends-coverage").textContent = t("{0} s buckets · {1} recorded requests · {2} Attempts with incomplete capture. Gaps are unknown; known lower bounds remain available below. Data is included in Report issue.",
-      trendsData.interval_seconds, coverage.request_count ?? 0, coverage.incomplete_attempts ?? 0);
-    if (coverage.loading) byId("trends-coverage").textContent += " " + t("History is still loading for {0} Attempts. Unread intervals are not confirmed missing data.", coverage.pending_attempts ?? 0);
+    const coverage = object(trendsData.coverage), starts = trendUsesStarts(), rate = trendRateField();
+    const mixed = coverage.api_attempts > 0 && coverage.subscription_starts > 0;
+    const switcher = byId("trends-rate-switch");
+    switcher.hidden = !mixed;
+    switcher.textContent = starts ? t("Show API RPM") : t("Show subscription starts");
+    byId("trends-rate-title").textContent = starts ? t("Subscription Agent starts per minute")
+      : mixed ? t("API requests per minute") : t("Requests per minute");
+    byId("trends-overview-label").textContent = starts ? t("Subscription starts · entire run") : t("Total RPM · entire run");
+    byId("trends-coverage").textContent = starts
+      ? t("{0} s buckets · {1} subscription Agent starts, including retries and login checks. The CLI does not expose individual request times.", trendsData.interval_seconds, coverage.subscription_starts)
+      : t("{0} s buckets · {1} recorded requests · {2} Attempts with incomplete capture. Gaps are unknown; known lower bounds remain available below. Data is included in Report issue.",
+        trendsData.interval_seconds, coverage.request_count ?? 0, coverage.incomplete_attempts ?? 0);
+    if (!starts && coverage.loading) byId("trends-coverage").textContent += " " + t("History is still loading for {0} Attempts. Unread intervals are not confirmed missing data.", coverage.pending_attempts ?? 0);
     renderTrendNavigator(since, until);
     if (!trendIndices.length) return;
     const concurrency = [
@@ -5274,10 +5296,10 @@
       {...s, values:trendsData.points.map(p => p[s.key])},
       {...s, dashed:true, values:trendsData.points.map(p => p[s.key+"_peak"])},
     ]));
-    trendSeries = [{key:"run", label:t("Total RPM"), color:trendColors[0],
-      values:trendsData.points.map(p => p.rpm), lower:trendsData.points.map(p => p.rpm_lower_bound)},
-      ...trendsData.experts.map((s, i) => ({key:`expert:${s.role}`, label:s.role, color:trendColors[(i+1)%trendColors.length], values:s.rpm, lower:s.rpm_lower_bound})),
-      ...["grounding", "verifier", "other"].filter(key => trendsData[key]).map(key => ({key, label:key === "grounding" ? "Grounding" : key === "verifier" ? "Verifier" : t("Other run tasks"), color:{grounding:"#8cabbc",verifier:"#b695da",other:"#df9b9b"}[key], values:trendsData[key].rpm, lower:trendsData[key].rpm_lower_bound}))];
+    trendSeries = [{key:"run", label:starts ? t("All subscription starts") : mixed ? t("API RPM") : t("Total RPM"), color:trendColors[0],
+      values:trendsData.points.map(p => p[rate]), lower:trendsData.points.map(p => p.rpm_lower_bound)},
+      ...trendsData.experts.map((s, i) => ({key:`expert:${s.role}`, label:s.role, color:trendColors[(i+1)%trendColors.length], values:s[rate], lower:s.rpm_lower_bound})),
+      ...["grounding", "verifier", "other"].filter(key => trendsData[key]).map(key => ({key, label:key === "grounding" ? "Grounding" : key === "verifier" ? "Verifier" : t("Other run tasks"), color:{grounding:"#8cabbc",verifier:"#b695da",other:"#df9b9b"}[key], values:trendsData[key][rate], lower:trendsData[key].rpm_lower_bound}))];
     const rpmLegend = byId("trends-rpm-legend"); rpmLegend.replaceChildren();
     trendSeries.forEach(s => {
       const button = element("button", "", s.label); button.type="button"; button.style.color=s.color;
@@ -5302,6 +5324,39 @@
     trendPointIndex = selected;
     inspectTrendPoint();
   }
+  // An already running monitor can serve new assets while its Python process
+  // still has the relay-only trends reader. Recover *only* a fully matched
+  // native run from this run's snapshot. Never fill an API capture gap.
+  function restoreSubscriptionStarts(data, snapshot) {
+    const coverage = data.coverage;
+    if (!coverage || coverage.subscription_starts !== undefined || coverage.loading
+        || coverage.request_count !== 0 || !coverage.incomplete_attempts
+        || coverage.reasons?.capture_unavailable !== coverage.incomplete_attempts
+        || !snapshot || snapshot.run_id !== data.run_id || !data.points.length) return;
+    const rows = list(snapshot.attempts).filter(a => a.kind === "AGENT"
+      && a.process_group_id != null && a.started_at >= data.started_at && a.started_at <= data.ended_at);
+    if (rows.length !== coverage.incomplete_attempts
+        || !rows.every(a => a.context?.subscription_adapter)
+        || new Set(rows.map(a => a.attempt_id)).size !== rows.length) return;
+    const groups = [...data.experts, data.grounding, data.verifier, data.other].filter(Boolean);
+    const experts = new Map(data.experts.map(s => [s.role, s]));
+    const target = a => a.task_scope === "expert" ? experts.get(a.owner_role)
+      : a.task_kind === "VERIFY_IMPLEMENTATION" ? data.verifier
+      : ["GROUNDING", "GROUNDING_QUERY_PLAN"].includes(a.task_kind) ? data.grounding : data.other;
+    if (!rows.every(target)) return;
+    const totals = data.points.map(() => 0);
+    const counts = new Map(groups.map(group => [group, data.points.map(() => 0)]));
+    for (const row of rows) {
+      const i = Math.min(totals.length - 1, Math.floor((row.started_at - data.started_at) / data.interval_seconds));
+      totals[i]++;
+      counts.get(target(row))[i]++;
+    }
+    const rate = (n, i) => n * 60 / Math.max(1, data.points[i].until - data.points[i].at);
+    data.points.forEach((p, i) => { p.subscription_starts_per_minute = rate(totals[i], i); });
+    for (const [group, starts] of counts) group.subscription_starts_per_minute = starts.map(rate);
+    coverage.subscription_starts = rows.length;
+    return true;
+  }
   async function loadTrends() {
     if (!trendsDialog.open || trendsController) return;
     clearTimeout(trendsTimer);
@@ -5316,6 +5371,7 @@
       const data = await response.json();
       if (!trendsDialog.open || controller.signal.aborted) return;
       finishTrendDrag();
+      restoreSubscriptionStarts(data, state.snapshot);
       trendsData = data;
       renderTrends();
       byId("trends-status").textContent = object(data.coverage).loading
@@ -5333,6 +5389,11 @@
   byId("close-trends").addEventListener("click", () => trendsDialog.close());
   trendsDialog.addEventListener("close", () => { finishTrendDrag(); clearTimeout(trendsTimer); trendsController?.abort(); });
   byId("refresh-trends").addEventListener("click", loadTrends);
+  byId("trends-rate-switch").addEventListener("click", () => {
+    trendPreferStarts = !trendUsesStarts();
+    trendOverviewData = null;
+    renderTrends();
+  });
   byId("trends-range").addEventListener("change", () => {
     byId("trends-range-error").textContent = ""; renderTrends();
     if (trendsData) syncTrendInputs();

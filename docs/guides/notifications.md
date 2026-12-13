@@ -108,7 +108,9 @@ It does not transmit research prose, question/answer bodies or operator notes.
 
 The optional PNG uses the existing Web trend projection for the **last 12 hours**:
 total and expert RPM (at most the 8 busiest experts, with all included in total),
-Grounding/other activity, and recorded Agent/experiment occupancy and bucket peaks.
+Grounding, verifier and other activity, and recorded Agent/experiment occupancy and bucket peaks.
+Subscription runs show Agent starts per minute. For mixed runs, the chart
+shows subscription starts separately and the expert lines cover API requests.
 RPM includes retries, uses explicit bucket averages and leaves missing capture
 as gaps with a known lower bound. Occupancy is recorded bound Attempts, not an OS
 liveness check. UTC timestamps and bucket width are printed on the chart. Summary

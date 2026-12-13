@@ -19,6 +19,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
+from .agent_aci import subscription_adapter
 from .observer_scope import attempt_scopes
 from .state_store import StateStore
 
@@ -157,10 +158,11 @@ def build_run_trends(state_root, run_id, *, now=None, max_points=1440,
             raise ValueError("run unavailable")
         transitions = [dict(row) for row in db.execute("SELECT state, created_at FROM workflow_transitions "
             "WHERE run_id=? AND workflow_kind='RUN' ORDER BY revision", (run_id,))]
-        # Only ownership fields are needed; avoid decoding prompts, workspaces,
+        # Only ownership and adapter fields are needed; avoid decoding prompts, workspaces,
         # transcripts, and scientific results on a chart request.
         attempts = [dict(row) for row in db.execute("""SELECT attempt_id, run_id, command_id, kind,
             state, started_at, ended_at, process_group_id,
+            json_extract(observation_json,'$.request.required_adapter_version') AS adapter,
             json_object('request', json_object(
                 'command', json_extract(observation_json,'$.request.command'),
                 'role', json_extract(observation_json,'$.request.role'),
@@ -218,9 +220,22 @@ def build_run_trends(state_root, run_id, *, now=None, max_points=1440,
                 cursor += 1
             point[key], point[key + "_peak"] = active, peak
 
+    # A subscription CLI may make many opaque upstream calls. Count bound
+    # Agent starts separately, using the same durable intervals as occupancy.
+    # Never interpret login checks, token reports or turns as API requests.
+    all_groups = [*groups.values(), *run_groups.values()]
+    native = any(row["kind"] == "AGENT" and row["process_group_id"] is not None
+                 and subscription_adapter(row["adapter"]) for row in attempts)
+    if native:
+        for point in points:
+            point["subscription_starts"] = 0
+        for group in all_groups:
+            group["subscription_starts"] = [0] * count
+            group["subscription_starts_per_minute"] = [0] * count
     cache = capture_cache if capture_cache is not None else TrendCaptureCache()
     budget = dict(deadline=time.monotonic() + inspection_seconds, limit=max_files, inspected=0, cached=0)
     coverage = dict(availability="recorded", inspected_files=0, request_count=0,
+                    api_attempts=0, subscription_starts=0,
                     incomplete_attempts=0, pending_attempts=0, loading=False, reasons={})
     for row in (reversed(attempts) if capture_cache is not None else attempts):
         if row["kind"] != "AGENT":
@@ -228,7 +243,17 @@ def build_run_trends(state_root, run_id, *, now=None, max_points=1440,
         scope = scopes[row["attempt_id"]]
         group = (groups[scope["owner_role"]] if scope["task_scope"] == "expert" else
                  run_groups.get(scope["run_group"], run_groups["other"]))
+        if subscription_adapter(row["adapter"]):
+            when = row["started_at"]
+            if row["process_group_id"] is not None and started <= when <= ended:
+                index = min(count - 1, int((when - started) // step))
+                points[index]["subscription_starts"] += 1
+                group["subscription_starts"][index] += 1
+                coverage["subscription_starts"] += 1
+            continue
         timestamps, reasons = cache.scan(root, run_id, row, budget)
+        if row["process_group_id"] is not None or timestamps or reasons:
+            coverage["api_attempts"] += 1
         for when in timestamps:
             if not started <= when <= ended: continue
             index = min(count - 1, int((when - started) // step))
@@ -249,9 +274,18 @@ def build_run_trends(state_root, run_id, *, now=None, max_points=1440,
     coverage["cached_files"] = budget["cached"]
     for i, point in enumerate(points):
         duration = max(1, point["until"] - point["at"])
+        if native:
+            point["subscription_starts_per_minute"] = round(point["subscription_starts"] * 60 / duration, 3)
+            for group in all_groups:
+                group["subscription_starts_per_minute"][i] = round(group["subscription_starts"][i] * 60 / duration, 3)
+            if not coverage["api_attempts"]:
+                point["rpm"] = point["rpm_lower_bound"] = None
+                for group in all_groups:
+                    group["rpm"][i] = group["rpm_lower_bound"][i] = None
+                continue
         point["rpm_lower_bound"] = round(point["requests"] * 60 / duration, 3)
         point["rpm"] = None if point["incomplete_attempts"] else point["rpm_lower_bound"]
-        for group in [*groups.values(), *run_groups.values()]:
+        for group in all_groups:
             group["rpm_lower_bound"][i] = round(group["requests"][i] * 60 / duration, 3)
             group["rpm"][i] = None if group["incomplete_attempts"][i] else group["rpm_lower_bound"][i]
     if coverage["incomplete_attempts"]:
@@ -268,16 +302,19 @@ def trends_csv(trends):
     """Long-form export keeps disposable public role aliases out of field names."""
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
+    fields = ("requests", "rpm", "rpm_lower_bound", "incomplete_attempts")
+    if trends.get("coverage", {}).get("subscription_starts"):
+        fields += ("subscription_starts", "subscription_starts_per_minute")
     writer.writerow(["at", "until", "scope", "role", "experiments", "experiments_peak",
-                     "agents", "agents_peak", "requests", "rpm", "rpm_lower_bound", "incomplete_attempts"])
+                     "agents", "agents_peak", *fields])
     for i, point in enumerate(trends.get("points", [])):
         writer.writerow([point["at"], point["until"], "run", "", *[point[key] for key in
-            ("experiments", "experiments_peak", "agents", "agents_peak", "requests", "rpm", "rpm_lower_bound", "incomplete_attempts")]])
+            ("experiments", "experiments_peak", "agents", "agents_peak", *fields)]])
         for scope, group in [("expert", g) for g in trends["experts"]] + [(key, trends[key]) for key in ("grounding", "verifier", "other") if key in trends]:
             role = group.get("role", "")
             # CSV readers must not interpret private role labels as formulae.
             if role.startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
                 role = "'" + role
             writer.writerow([point["at"], point["until"], scope, role, "", "", "", "",
-                             *[group[key][i] for key in ("requests", "rpm", "rpm_lower_bound", "incomplete_attempts")]])
+                             *[group[key][i] for key in fields]])
     return stream.getvalue().encode("utf-8")
