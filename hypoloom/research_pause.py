@@ -28,6 +28,7 @@ class ResearchPause:
     since: float | None = None
     intervals: tuple[tuple[float, float], ...] = ()
     revision: int = 0
+    quota: dict | None = None
 
     @property
     def requested(self):
@@ -48,6 +49,7 @@ class ResearchPause:
         draining = self.requested and (open_attempts or pending)
         return {"phase": "PAUSING" if draining else "PAUSED" if self.requested else "RUNNING",
                 "requested": self.requested, "since": self.since, "revision": self.revision,
+                **({"quota": self.quota} if self.quota else {}),
                 "paused_seconds": self.seconds(time.time() if now is None else now),
                 "open_attempts": open_attempts, "pending_cleanup": bool(pending)}
 
@@ -70,7 +72,7 @@ def fold_pause(rows):
             action = control["action"]
         at = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
         if action == "pause" and not pause.requested:
-            pause = ResearchPause(at, pause.intervals, row["revision"])
+            pause = ResearchPause(at, pause.intervals, row["revision"], payload.get("quota"))
         elif action == "resume" and pause.requested:
             pause = ResearchPause(None, pause.intervals + ((pause.since, at),), row["revision"])
     return pause
@@ -123,6 +125,8 @@ def check_resume(host, run_id):
                 checks["proxies"] = runtime.plan.check_agent_proxies()
             except (ValueError, OSError):
                 blockers.append("proxy_unavailable")
+    if host.quotas.resume_blocked(run_id):
+        blockers.append("subscription_quota_exhausted")
     if run_id in host.dispatch_errors:
         blockers.append("dispatch_error")
     provider = host._provider_retry_status(run_id)

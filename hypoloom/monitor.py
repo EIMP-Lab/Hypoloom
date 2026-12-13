@@ -1643,6 +1643,10 @@ def build_monitor_snapshot(
         experts=[asdict(item) for item in experts],
         graph=product_graph([asdict(item) for item in hypotheses], transition_rows),
         observed_at=observed_at, created_at=run["created_at"], agent_aci_version=run["agent_aci_version"], verification=verification) if _include_overview else {}
+    if _include_overview:
+        from .quota_history import history
+        if series := history(root, run_id):
+            overview["quota_history"] = series
     oracle = (Oracle(root / "state.sqlite", root / "artifacts").audit(run_id).to_dict()
         if _oracle is None else dict(_oracle))
     return MonitorSnapshot(
@@ -1680,6 +1684,7 @@ _STATUS_COHERENCE_FIELDS = (
 _HOST_STATUS_FIELDS = (
     "status_snapshot",
     "research_pause",
+    "subscription_quota",
     "quiescent_for_backup",
     "agent_usage",
     "agent_scheduling",

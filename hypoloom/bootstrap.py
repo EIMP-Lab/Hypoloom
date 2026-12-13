@@ -498,6 +498,9 @@ def _launch_commands(args, repository, report, review, python, state, request_id
     # bytecode suppression is carried in the subprocess environment below.
     serve = [str(python), "-m", "hypoloom.cli", "serve", "--state-root", str(state),
              "--exit-when-terminal", "--agent-adapter", getattr(args, "agent_adapter", "claude") if real else "fake", *literature]
+    if getattr(args, "quota_auto_resume", False):
+        serve += ["--quota-auto-resume"]
+        review["quota_auto_resume"] = True
     if real:
         budget = report.create_run_payload["research_contract"]["budget"]["agent_invocation"]
         if getattr(args, "agent_config", None):
@@ -664,7 +667,7 @@ def compact_result(result: dict) -> dict:
             **({"runtimes": models["runtimes"]} if "runtimes" in models else {}),
             "profile_models_overriding_host_default": models.get("profile_models_overriding_host_default", []),
             "overrides": [r for r in routes if r.get("route") == "verifier" or r.get("model") != models.get("host_default_model") or r.get("effort") is not None]},
-        **{key: review[key] for key in ("gpu", "notifications", "context_windows", "provider_metadata_queries", "institutional_access",
+        **{key: review[key] for key in ("gpu", "notifications", "quota_auto_resume", "context_windows", "provider_metadata_queries", "institutional_access",
                                       "institutional_preparation", "institutional_preparation_argv", "institutional_connection",
                                       "institutional_connection_argv", "institutional_client_entry") if key in review},
     }
@@ -702,6 +705,7 @@ def build_parser() -> argparse.ArgumentParser:
         if action == "prepare":
             command.add_argument("--write", action="store_true", help="explicitly create the reviewed six-file destination; never start a run")
         else:
+            command.add_argument("--quota-auto-resume", action="store_true", help="Automatically resume confirmed subscription quota pauses after recovery")
             command.add_argument("--start", action="store_true", help="explicitly authorize this fresh managed Host and run; default is preview only")
             command.add_argument("--state-root")
             command.add_argument("--request-id")

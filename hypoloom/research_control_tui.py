@@ -22,6 +22,7 @@ def blocked_message(result):
     messages = {
         "credentials_unavailable": "Check your original sign-in or credentials.",
         "provider_waiting_operator": "Review provider recovery with p.",
+        "subscription_quota_exhausted": "Check subscription quota before resuming.",
         "proxy_unavailable": "Check the configured proxy listener.",
         "gpu_unavailable": "Check the selected GPUs and their pool.",
         "independent_operator_holds": "Use scoped controls for individually paused experts.",

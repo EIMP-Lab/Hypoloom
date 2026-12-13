@@ -507,6 +507,10 @@ class NotificationTailer:
                 report.errors.append(f"{sink}: event selection must be a list of names")
                 continue
             selected = list(selected)
+            if "error" in selected or "provider_auth_cooldown" in selected:
+                selected.extend(("subscription_low", "subscription_paused", "subscription_recovered", "subscription_resumed"))
+            if "budget_warning" in selected:
+                selected.append("subscription_low")
             if "provider_auth_cooldown" in selected: selected.append("provider_waiting")
             if "provider_auth_resumed" in selected: selected.extend(("provider_retry_requested", "provider_recovered"))
             if "error" in selected: selected.extend(("literature_waiting", "literature_retry_requested", "literature_recovered"))

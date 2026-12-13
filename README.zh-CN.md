@@ -184,6 +184,8 @@ claude
 
 在 TUI 按 **s** 可确认暂停或恢复研究。也可在新会话中输入 `/autoresearch pause` 或
 `/autoresearch resume` 选择任务。旧版 Host 只能暂停新探索，研究仍会计时。
+TUI 和 Web 用电池显示服务商返回的订阅剩余额度与重置时间。
+新 Host 确认额度耗尽后会自动暂停，默认由你手动恢复。
 详见[暂停与恢复研究](USAGE.zh-CN.md#暂停与恢复研究)。
 
 **q / Leave monitor** 只退出监控，研究继续；**x / End run** 请求取消并等待清理。

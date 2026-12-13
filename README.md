@@ -215,6 +215,8 @@ also works in Antigravity CLI's Bash mode without a model call.
 Press **s** in the TUI to review a pause or resume. From another session,
 use `/autoresearch pause` or `/autoresearch resume` and select the run.
 Older Hosts can only pause new exploration and keep counting research time.
+The TUI and Web show subscription quota batteries and reset times when available.
+New Hosts pause on confirmed exhaustion. Recovery is manual by default.
 See [Pause and resume](USAGE.md#pause-and-resume).
 
 **q / Leave monitor** keeps research running. **x / End run** requests cancellation

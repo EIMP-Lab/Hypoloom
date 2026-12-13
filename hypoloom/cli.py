@@ -259,6 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve = subparsers.add_parser("serve", help="start the sole resident Workflow Host")
     serve.add_argument("--state-root")
     serve.add_argument("--fault-point", default=None)
+    serve.add_argument("--quota-auto-resume", action="store_true", help="Resume only confirmed subscription quota holds after refreshed capacity checks")
     serve.add_argument("--agent-adapter", choices=("fake", "claude", "codex", "antigravity"), default="fake")
     from .agent_routing import add_arguments
     add_arguments(serve)
@@ -666,6 +667,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     parser.error("--agent-config cannot be combined with Claude/fake configuration")
                 agent_runtime = RoutedRuntime(args.agent_config, adapter=args.agent_adapter, **options(args),
                                       bwrap=args.claude_bwrap or "/usr/bin/bwrap")
+                agent_runtime.quota_auto_resume = args.quota_auto_resume
                 agent_model = agent_runtime.default_model
                 provider_environment = agent_runtime.environment(os.environ)
             elif args.agent_adapter in ("codex", "antigravity"):

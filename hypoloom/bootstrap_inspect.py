@@ -106,6 +106,7 @@ def _launch_argv(args, repository: Path, *, action="launch") -> list[str]:
         for value in getattr(args, name, None) or (): values += [flag, value]
     if args.managed_pool: values += ["--managed-pool"]
     if args.nonpooled: values += ["--nonpooled"]
+    if getattr(args, "quota_auto_resume", False): values += ["--quota-auto-resume"]
     for provider in args.institutional_prepare_provider or ():
         values += ["--institutional-prepare-provider", provider]
     from .institutional_options import launch_arguments as institutional_arguments

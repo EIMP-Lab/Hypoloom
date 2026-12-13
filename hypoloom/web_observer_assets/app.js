@@ -749,7 +749,95 @@
     });
   }
 
+  function quotaTitle(provider, group) {
+    const name = {antigravity: "AGY", codex: "Codex", claude: "Claude"}[provider];
+    return group && group !== name ? name + " / " + group : name;
+  }
+
+  const quotaPeriod = m => m === 300 ? t("5h") : m === 10080 ? t("Week") : m + "m";
+  const quotaPercent = p => p > 0 && p < .01 ? "<0.01%" : Number(p.toFixed(2)) + "%";
+
+  function quotaRow(row, unknown) {
+    const p = row.remaining;
+    const line = element("div", "quota-row");
+    const power = element("span", "quota-power");
+    const cell = element("span", "quota-battery");
+    cell.setAttribute("aria-hidden", "true");
+    unknown ||= !Number.isFinite(p) || (row.reset_at != null && row.reset_at <= Date.now() / 1000);
+    if (unknown) {
+      power.dataset.band = "unknown";
+      cell.textContent = "?";
+    } else {
+      power.dataset.band = p === 0 ? "empty" : p < 10 ? "low" : p <= 20 ? "warn" : "ok";
+      const fill = element("span", "quota-fill");
+      fill.style.width = Math.min(100, Math.max(0, p)) + "%";
+      cell.append(fill);
+    }
+    power.append(cell, element("b", "", unknown ? t("Quota unknown") : quotaPercent(p)));
+    const reset = unknown || !row.reset_at ? "—" : formatTimestamp(row.reset_at);
+    line.append(element("span", "", row.minutes ? quotaPeriod(row.minutes) : "—"), power,
+      element("span", "quota-reset", t("Reset {0}", reset)));
+    return line;
+  }
+
+  function renderQuotas(snapshot) {
+    const samples = list(snapshot.status?.subscription_quota);
+    const history = list(snapshot.overview?.quota_history);
+    const section = byId("subscription-quotas");
+    const hold = (snapshot.status?.research_pause || snapshot.overview?.research_pause)?.quota;
+    section.hidden = !samples.length && !history.length && !hold;
+    if (section.hidden) return;
+    const control = hold ? (hold.auto_resume ? t("Auto-resume after checks") : t("Manual resume · s")) : "";
+    setText("quota-control", hold?.reason === "subscription_rate_limited"
+      ? t("Repeated 429s · quota unconfirmed") + " · " + control : control);
+    const grid = byId("quota-groups");
+    grid.replaceChildren();
+    for (const sample of samples) {
+      const groups = new Map();
+      for (const row of list(sample.windows)) {
+        if (!groups.has(row.group)) groups.set(row.group, []);
+        groups.get(row.group).push(row);
+      }
+      if (!groups.size) groups.set("", [{}]);
+      for (const [group, rows] of groups) {
+        const block = element("div", "quota-group");
+        const title = element("div", "quota-heading");
+        const age = sample.at ? Math.max(0, Math.floor(Date.now()/1000 - sample.at)) : null;
+        title.append(element("b", "", quotaTitle(sample.provider, group)),
+          element("span", "", age !== null ? t("Updated {0}s ago", age) : sample.refreshing ? t("Checking quota") : "—"));
+        block.append(title, ...rows.map(row => quotaRow(row, sample.unavailable || sample.stale || age > 120)));
+        for (const wait of list(sample.waits)) {
+          if (!hold && wait.until > Date.now()/1000 && (!group || wait.group === group))
+            block.append(element("div", "quota-reset", t("Rate limited · retry after {0}", formatTimestamp(wait.until))));
+        }
+        grid.append(block);
+      }
+    }
+    byId("quota-trends").hidden = !history.length;
+    const charts = byId("quota-series");
+    charts.replaceChildren();
+    for (const series of history) {
+      const points = list(series.points);
+      if (!points.length) continue;
+      const first = points[0], last = points.at(-1);
+      const name = quotaTitle(series.provider, series.group) + " · " + quotaPeriod(series.minutes);
+      const title = name + "   " + quotaPercent(first[1]) + " → " + quotaPercent(last[1]);
+      const box = element("div", "quota-group");
+      box.append(element("b", "", title));
+      if (points.length > 1) {
+        const chart = svgElement("svg", {viewBox: "0 0 360 58", role: "img", "aria-label": title});
+        const coords = points.map(([at, p]) => [2 + 356 * (at - first[0]) / Math.max(.001,last[0] - first[0]), 54 - p/2]);
+        chart.append(svgElement("path", {d:"M2 4H358 M2 29H358 M2 54H358", stroke:"var(--line)"}),
+          svgElement("polyline", {points:coords.map(pair => pair.join(",")).join(" "), fill:"none", stroke:"var(--cyan)", "stroke-width":2}));
+        box.append(chart);
+      }
+      box.append(element("div", "quota-reset", formatTimestamp(first[0]) + " – " + formatTimestamp(last[0])));
+      charts.append(box);
+    }
+  }
+
   function renderHud(snapshot) {
+    renderQuotas(snapshot);
     renderTraffic(snapshot);
     renderProvider(snapshot);
     renderHumanDecisions(snapshot);
