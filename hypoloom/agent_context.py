@@ -15,7 +15,7 @@ from .domain import AttemptTerminalReason
 from .expert_loop import AuxiliaryRequestKind, AuxiliaryTask, ResearchNodeKind, ResearchNodeSubkind, ResearchNodeTask
 from .literature import LiteratureQuery, admit_literature_query_plan
 from .provider_observation import PROVIDER_UNAVAILABLE
-from .subscription_cli import AGY_TERMINAL_ERRORS, AGY_TRANSIENT_ERRORS
+from .subscription_cli import SUBSCRIPTION_TERMINAL_ERRORS, SUBSCRIPTION_TRANSIENT_ERRORS
 
 
 RETRYABLE_MODEL_FAILURES = frozenset({
@@ -34,7 +34,7 @@ RETRYABLE_MODEL_FAILURES = frozenset({
     "unexpected_workspace", "unsafe_path", "wrong_effect_identity",
 })
 RETRYABLE_INFRASTRUCTURE_FAILURES = frozenset({
-    *AGY_TRANSIENT_ERRORS,
+    *SUBSCRIPTION_TRANSIENT_ERRORS,
     "invalid_provider_envelope", "invalid_provider_metadata",
     "invalid_provider_type", "invalid_turn_usage", "malformed_json",
     "nonzero_exit", "provider_error", "provider_not_success", "timed_out",
@@ -42,7 +42,7 @@ RETRYABLE_INFRASTRUCTURE_FAILURES = frozenset({
 })
 RETRYABLE_AGENT_FAILURES = RETRYABLE_MODEL_FAILURES | RETRYABLE_INFRASTRUCTURE_FAILURES
 _TERMINAL_INFRASTRUCTURE_FAILURES = frozenset({
-    *AGY_TERMINAL_ERRORS,
+    *SUBSCRIPTION_TERMINAL_ERRORS,
     "provider_transport_limit", "transport_output_too_large", "invalid_subscription_usage",
     "subscription_proxy_unavailable",
 })
@@ -125,8 +125,8 @@ def agent_failure_stage(code: str, details: Mapping[str, Any] | None) -> str:
     if code == "invalid_tool_workspace": return "agent_workspace"
     if code == "host_restart": return "host_recovery"
     if code == "invalid_subscription_usage": return "provider_accounting"
-    if code in AGY_TERMINAL_ERRORS: return "provider_admission"
-    if code in AGY_TRANSIENT_ERRORS: return "provider_transport"
+    if code in SUBSCRIPTION_TERMINAL_ERRORS: return "provider_admission"
+    if code in SUBSCRIPTION_TRANSIENT_ERRORS: return "provider_transport"
     if code in {"provider_transport_limit", "transport_output_too_large", "subscription_proxy_unavailable",
                 "subscription_proxy_tunnel_failed"}: return "provider_transport"
     failure = _failure_diagnostics(details).get("provider_failure")

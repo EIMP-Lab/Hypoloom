@@ -36,6 +36,12 @@ _EFFORT_ERROR_BODY = b'{"type":"error","error":{"type":"invalid_request_error","
 _TOKEN_ERROR_BODY = b'{"type":"error","error":{"type":"invalid_request_error","message":"Agent token budget exhausted; no further generation admitted"}}'
 
 
+def validate_proxy_target(url):
+    endpoint = urlsplit(url)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.port not in (None, 443):
+        raise ValueError("API proxy requires an HTTPS provider on port 443")
+
+
 def validate_provider_connection(base_url: str, provider_environment: Mapping[str, str]):
     """Validate the actual relay inputs without opening sockets or contacting a provider."""
     if any(
@@ -305,10 +311,14 @@ class ProviderRelay:
         traffic_binding=None,
         diagnostic_writer=None,
         protocol=None,
+        api_proxy: tuple[str, int] | None = None,
     ) -> None:
         self.protocol = protocol
         endpoint, credentials = (validate_provider_connection(base_url, provider_environment)
                                  if protocol is None else protocol.connection(provider_environment))
+        if api_proxy:
+            validate_proxy_target(endpoint.geturl())
+        self._api_proxy = api_proxy
         from .provider_observation import provider_service
         self.provider_service = provider_service(base_url) if protocol is None else protocol.route.adapter
         port = endpoint.port
@@ -566,8 +576,12 @@ class ProviderRelay:
                         else http.client.HTTPConnection
                     )
                     upstream = connection_type(
-                        relay._hostname, relay._port, timeout=relay._remaining()
+                        *(relay._api_proxy or (relay._hostname, relay._port)), timeout=relay._remaining()
                     )
+                    if relay._api_proxy:
+                        # The upstream TLS handshake still authenticates the original provider.
+                        # API credentials are attached only to the encrypted POST.
+                        upstream.set_tunnel(relay._hostname, 443)
                     stage = "upstream_connect"
                     if relay.traffic_binding is not None:
                         from .provider_traffic import ProviderDeferred

@@ -56,13 +56,14 @@ runtime, budgets and permissions. Start with an English or Chinese
 
 ### 2026-12-13 · Subscription proxy routing and tmux monitoring
 
-- Before creating a run, Hypoloom checks that each selected
-  [subscription proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions)
-  accepts local TCP connections. Agents now send the hostname by default so
-  the proxy can apply the same domain rules as in an interactive CLI. Set
-  `subscription_proxy_mode` to `"ip"` to keep the previous behavior.
-  If you change ports, also check the separate literature and
-  [notification](docs/guides/notifications.md) settings.
+- Codex, Antigravity and Claude Code subscriptions can share one
+  [local proxy](docs/guides/agent-runtimes.md#optional-local-proxy-for-subscriptions).
+  Copy [network.example.yaml](config/network.example.yaml) to `.local/network.yaml`
+  and set the port once. The default domain mode supports interactive CLI routing.
+  API calls, literature retrieval and [notifications](docs/guides/notifications.md)
+  can opt in separately.
+- The preview shows each provider's route and checks Codex models against the
+  local catalog. The TUI and Web show each attempt's proxy mode.
 - [Antigravity diagnostics](docs/guides/agent-runtimes.md#antigravity-subscription-errors)
   distinguish regional restrictions from temporary service failures. If the
   final report fails, check `FAILURE_REPORT.md` in the run's projection.

@@ -18,15 +18,15 @@ _SOCKET = "/bridge/tools.sock"
 
 # For failed calls only fixed categories and allowlisted metadata leave the
 # account sandbox. The Host renders explanations without raw provider text.
-AGY_TERMINAL_ERRORS = {
+SUBSCRIPTION_TERMINAL_ERRORS = {
     "subscription_region_unsupported": "The provider does not support this request location. Check regional availability or select another provider.",
-    "subscription_model_unavailable": "The selected model is unavailable. Check the selector against agy models.",
+    "subscription_model_unavailable": "The selected model is unavailable. Check the CLI version and the account's model list.",
     "subscription_access_denied": "Access denied. Check subscription sign-in and model permissions.",
-    "subscription_quota_exhausted": "Subscription quota exhausted. Check agy usage before starting a new run.",
+    "subscription_quota_exhausted": "Subscription quota exhausted. Check account usage before starting a new run.",
     "subscription_request_rejected": "The provider rejected the request. Check the selected model and request settings.",
     "subscription_client_error": "The client reported a non-retryable error. Check the CLI installation and settings.",
 }
-AGY_TRANSIENT_ERRORS = {
+SUBSCRIPTION_TRANSIENT_ERRORS = {
     "subscription_rate_limited": "The provider temporarily rate-limited the request.",
     "subscription_service_unavailable": "The provider reported a temporary service failure.",
     "subscription_network_error": "The client could not reach the provider. Check network and proxy connectivity.",
@@ -71,16 +71,72 @@ def _error_json(raw):
     return value if isinstance(value, dict) else {}
 
 
-def antigravity_failure(events, stderr, exit_code):
-    """Extract terminal error evidence only. Assistant output is never diagnostic input."""
+def _terminal_events(events):
     offset = max(0, events.seek(0, os.SEEK_END) - _ERROR_BYTES)
     events.seek(offset)
     lines = events.read(_ERROR_BYTES).splitlines()
     if offset:
         lines = lines[1:]  # Never parse a partial line as a terminal event.
+    return (_error_json(line) for line in reversed(lines))
+
+
+def codex_failure(events, stderr, exit_code):
+    """Only classify a failed turn. Reconnection notices can precede a successful completion."""
+    source = None
+    text = ""
+    for event in _terminal_events(events):
+        kind = event.get("type")
+        if kind == "turn.completed":
+            return {}
+        if kind == "turn.failed" or (kind == "error" and (exit_code or source)):
+            source = kind
+            error = event.get("error") or event.get("message")
+            if isinstance(error, dict):
+                error = error.get("message")
+            if isinstance(error, str) and error:
+                text = error.lower()
+                break
+    if not text and exit_code:
+        for line in reversed(bytes(stderr[-_ERROR_BYTES:]).splitlines()):
+            if line.lower().startswith(b"error:"):
+                text, source = line.decode(errors="replace").lower(), "stderr"
+                break
+    if not text:
+        return {}
+    status = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|code)[: ]+([45]\d{2})\b", text)
+    http = int(status[1]) if status else None
+    if any(x in text for x in ("unsupported_country", "unsupported region", "country is not supported")):
+        code = "subscription_region_unsupported"
+    elif "model" in text and any(x in text for x in (
+        "not supported", "not available", "unavailable for", "does not exist", "model_not_found",
+        "unknown model", "invalid model", "no longer supported",
+    )):
+        code = "subscription_model_unavailable"
+    elif http in (401, 403) or any(x in text for x in (
+        "unauthorized", "permission denied", "login required", "refresh token", "sign in again",
+    )):
+        code = "subscription_access_denied"
+    elif any(x in text for x in ("usage limit", "quota exceeded", "quota exhausted", "insufficient_quota")):
+        code = "subscription_quota_exhausted"
+    elif http == 429 or "rate limit" in text:
+        code = "subscription_rate_limited"
+    elif http == 408 or (http and http >= 500):
+        code = "subscription_service_unavailable"
+    elif http in (400, 404, 422):
+        code = "subscription_request_rejected"
+    elif any(x in text for x in ("connection refused", "connection reset", "timed out",
+                                 "error sending request", "stream disconnected", "failed to connect")):
+        code = "subscription_network_error"
+    else:
+        return {}
+    return {"code": code, "source": source, "retryable": code in SUBSCRIPTION_TRANSIENT_ERRORS,
+            **({"http_status": http} if http else {})}
+
+
+def antigravity_failure(events, stderr, exit_code):
+    """Extract terminal error evidence only. Assistant output is never diagnostic input."""
     result = {}
-    for line in reversed(lines):
-        event = _error_json(line)
+    for event in _terminal_events(events):
         if event.get("event") == "result" and isinstance(event.get("result"), dict):
             result = event["result"]
             break
@@ -329,7 +385,7 @@ def observe(stream, options, meter):
             raise ValueError("unexpected CLI event after completion")
         kind = row.get("type")
         if adapter == "codex":
-            if kind in {"turn.failed", "error"}:
+            if kind == "turn.failed":
                 raise ValueError("Codex subscription invocation failed")
             if kind == "item.completed":
                 item = row["item"]

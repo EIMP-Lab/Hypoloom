@@ -28,21 +28,41 @@ cp -n config/agent-runtimes.example.json .local/agent-runtimes.json
 
 ### 可选的订阅代理
 
-如果官方 CLI 依赖本机 HTTP CONNECT 代理，在私有 JSON 注册表对应厂商下设置 `subscription_proxy_url`。例如，Host 的代理监听本机 7891 端口时，可将 `providers.antigravity.subscription_proxy_url` 设为 `http://127.0.0.1:7891`。仅接受带明确端口的 `127.0.0.1` 或 `[::1]`。省略此项时使用直连。
+将[示例](../../config/network.example.yaml)复制到项目私有的 `.local/network.yaml`，填写交互终端使用的 HTTP CONNECT 端口。最小示例如下。
 
-Antigravity、Codex 和 Claude Code 均可在对应厂商的 `subscription_proxy_url` 旁设置 `subscription_proxy_mode`，选择建立隧道的方式。
+```yaml
+proxy:
+  url: http://127.0.0.1:7893
+  mode: domain
+  providers:
+    codex: inherit
+    antigravity: inherit
+    claude: inherit
+  api: []
+```
 
-- `"domain"` 是默认值，已有注册表省略该字段也会生效。Host 发送 `CONNECT <域名>:443`，让同一个本机代理沿用交互式 CLI 的域名分流规则。代理会自行解析最终目标，所选 IP 可能与 Host 的 DNS 结果不同，请使用可信代理。
-- `"ip"` 保留原有行为。Host 发送从本机 DNS 结果中验证过的公网 IP，代理需要支持以 IP 地址为目标的 CONNECT。
+只接受 `127.0.0.1` 或 `[::1]` 上带明确端口、无凭证的 HTTP 地址。设置 `url: auto` 后优先读取终端的 HTTPS 代理变量，缺失时再查看 HTTP 代理变量。大小写变量须一致。地址缺失、冲突或不合规会阻止启动。托管启动器只将校验后的本机地址交给 Host。
 
-两种模式下，Host 都会检查厂商域名白名单和 443 端口。本机 DNS 只要返回一个非公网地址，请求就会被拒绝。官方 CLI 负责 TLS 校验。隧道失败时，Host 不会自动切换模式或改用直连。订阅代理不读取终端代理变量，API 调用、文献检索和通知仍各自使用原有网络配置。
+**订阅代理选择顺序**
 
-对于已选用的订阅代理，`inspect`、启动预览和 `profile-check` 会尝试连接配置的本机 TCP 端口。即使指定 `--offline` 也会执行这项检查。检查不发送 HTTP 请求或账号信息。端口可达只代表本机有服务监听，实际的 HTTPS 隧道和账号登录仍由调用时的检查确认。可在启动预览的 `effective_configuration.models.subscription.proxy_modes` 中核对各厂商的模式，在单次调用诊断的 `subscription_proxy_mode` 中查看实际使用的模式。
+1. JSON 注册表里的 `providers.<provider>.subscription_proxy_url` 明确指定地址时优先使用，配套的 `subscription_proxy_mode` 默认为 `"domain"`。将地址改为 `"inherit"` 并移除模式字段，可要求共享文件必须存在。
+2. 共享 YAML 中，厂商可配置 `inherit`、`direct` 或 `{url: "http://127.0.0.1:7895", mode: ip}`。覆盖项中省略的字段继承共享值。
+3. 其他订阅默认继承共享配置。未配置文件和显式地址时直连。`enabled: false` 关闭共享 Agent 代理。可用 `--network-config PATH` 另选 Agent 网络文件，托管启动命令会传递此路径。修改配置后重新预检，并使用新运行 ID。
 
-- `subscription_proxy_unavailable` 表示本机端口无法连接。检查代理服务和注册表中对应厂商的 `subscription_proxy_url`。启动时会阻止创建任务。若运行期间本机端口拒绝连接，当前节点会停止自动重试。
-- `subscription_proxy_tunnel_failed` 表示代理未能建立 HTTPS 隧道。检查代理是否支持所选模式的 CONNECT 请求以及上游连通性。这类故障沿用基础设施重试上限。
+Host 检查厂商白名单、443 端口和本机 DNS 返回的全部地址，发现非公网地址就拒绝请求。官方 CLI 校验 TLS。`domain` 模式发送 `CONNECT <域名>:443`，使代理可沿用终端的域名分流规则。最终地址由代理解析，可能与本机 DNS 结果不同，请使用可信代理。`ip` 模式向代理发送 Host 验证过的公网 IP。Agent 隧道失败时不会切换模式或改用直连。
 
-切换端口时，请分别检查订阅注册表、`methodology.yaml` 中的 `literature.proxy_url` 和 `notify.yaml` 中的 `proxy_url`。变更注册表后请使用新的运行 ID。
+**其他流量**
+
+- `api: [codex, antigravity, claude]` 可让注册表中相应厂商的 API 调用使用共享代理。仅列出需要的厂商。经代理的 API 要求 HTTPS、443 端口和域名模式。各厂商的网关目标和凭证保持独立。未使用注册表的传统 Claude 启动方式维持原路由。
+- 在私有 `methodology.yaml` 设 `literature.proxy_url: inherit`，或在 `notify.yaml` 顶层设 `proxy_url: inherit`，即可复用项目已启用的 `.local/network.yaml` 中的地址。文献检索保留独立的域名策略和 IP 校验，通知保留自己的重试规则。两处仍支持单独填写地址。
+
+**如何验证**
+
+`inspect`、启动预览和 `profile-check` 对选中的 Agent 代理端口去重后进行 TCP 检查，`--offline` 也会执行。检查不发送 HTTP 请求或凭据。在 `effective_configuration.models.network` 核对模式、来源和端口，`matches_interactive` 仅表示地址是否匹配终端。TUI 和 Web 显示每次调用使用的模式。实际访问权限由官方 CLI 调用时确认。
+
+- `subscription_proxy_unavailable` 或 `api_proxy_unavailable` 表示本机端口不可达。请核对错误中指明的配置来源。
+- `subscription_proxy_tunnel_failed` 表示 CONNECT 失败。请核对代理对目标类型的支持及上游连通性。此类故障沿用基础设施重试上限。
+- `models.subscription.codex` 显示所选模型是否在本机 CLI 缓存中，以及执行文件是否与 PATH 一致。缓存可能过期或缺失，`not_listed` 仅作提醒。请使用当前 CLI 和已登录账号可用的模型。明确不支持的模型会停止当前节点重试，网络故障和限流仍可有限重试。
 
 ### Antigravity 订阅调用失败
 

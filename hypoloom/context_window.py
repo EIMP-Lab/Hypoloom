@@ -180,11 +180,15 @@ def metadata_limits(document, model: str) -> dict:
     return {"provider_context_tokens": total, "provider_input_tokens": inputs} if total or inputs else {}
 
 
-def _query(environment, model):
-    from .provider_relay import validate_provider_connection
+def _query(environment, model, api_proxy=None):
+    from .provider_relay import validate_provider_connection, validate_proxy_target
     endpoint, credentials = validate_provider_connection(environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"), environment)
     connection_type = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(endpoint.hostname, endpoint.port, timeout=2)
+    if api_proxy:
+        validate_proxy_target(endpoint.geturl())
+    connection = connection_type(*(api_proxy or (endpoint.hostname, endpoint.port)), timeout=2)
+    if api_proxy:
+        connection.set_tunnel(endpoint.hostname, 443)
     headers = {"anthropic-version": "2023-06-01", "Accept": "application/json"}
     if credentials.get("ANTHROPIC_API_KEY"): headers["x-api-key"] = credentials["ANTHROPIC_API_KEY"]
     if credentials.get("ANTHROPIC_AUTH_TOKEN"): headers["Authorization"] = "Bearer " + credentials["ANTHROPIC_AUTH_TOKEN"]
@@ -206,7 +210,8 @@ class WindowResolver:
     A subprocess bounds DNS and slow-drip reads too. Its stdin carries the
     selected credentials; argv/output never contain them. It cannot generate.
     """
-    def __init__(self):
+    def __init__(self, api_proxy=None):
+        self.api_proxy = api_proxy
         self.remaining_seconds = 5.0
         self.queries_remaining = 3
         self.cache = {}
@@ -224,7 +229,7 @@ class WindowResolver:
                 completed = subprocess.run([sys.executable, "-c",
                     "import runpy,sys;sys.path.insert(0,sys.argv[1]);runpy.run_module('hypoloom.context_window',run_name='__main__')",
                     str(Path(__file__).resolve().parent.parent)],
-                    input=json.dumps({"environment": connection, "model": model}), text=True,
+                    input=json.dumps({"environment": connection, "model": model, "api_proxy": self.api_proxy}), text=True,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=min(2.0, self.remaining_seconds), check=False)
                 value = json.loads(completed.stdout) if completed.returncode == 0 else {}
                 if value and set(value) <= {"provider_context_tokens", "provider_input_tokens"} and all(v is None or _positive(v) for v in value.values()):
@@ -262,6 +267,6 @@ def bind_inputs(adapter, inputs, default_model, provider_environment):
 if __name__ == "__main__":
     try:
         arguments = json.load(sys.stdin)
-        print(json.dumps(_query(arguments["environment"], arguments["model"])))
+        print(json.dumps(_query(arguments["environment"], arguments["model"], arguments.get("api_proxy"))))
     except Exception:
         print("{}")  # Provider failures never echo private URLs/credentials.

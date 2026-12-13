@@ -352,7 +352,7 @@ def _skill(root, run_id, attempts, selectors, *, transitions=(), facts=()):
 
 
 def _attempt_summary(row):
-    from .diagnostics import diagnostic_summary
+    from .diagnostics import agent_proxy_mode, diagnostic_summary
     observation = _observation(row)
     request, session = _object(observation.get("request")), _object(observation.get("session"))
     diagnostics = _object(observation.get("diagnostics"))
@@ -371,6 +371,7 @@ def _attempt_summary(row):
             "model": request.get("required_model_identity"),
             **{key: observation.get(key) for key in ("failure_code", "failure_stage", "retry_class")},
             "diagnostic_summary": diagnostic_summary(observation),
+            "proxy_mode": agent_proxy_mode(observation),
             "context": diagnostics.get("context"), "context_observation": diagnostics.get("context_observation"),
             "component_id": request.get("component_id"), "task": request.get("task_context"),
             **{key: session.get(key) for key in _SESSION_FIELDS}, "launch_mode": launch_mode,

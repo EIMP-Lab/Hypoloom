@@ -255,7 +255,7 @@ budget:
 
 | 可选文献字段 | 含义 |
 | --- | --- |
-| `literature.proxy_url` | 服务器 HTTP CONNECT 代理，例如 `http://127.0.0.1:7890`；须同时设置 `auto`、`proxy_only` 或非空 `proxy_domains`，独立于模型与通知代理。 |
+| `literature.proxy_url` | 可填写 HTTP CONNECT 地址（如 `http://127.0.0.1:7890`），也可用 `inherit` 复用[共享地址](../docs/guides/agent-runtimes.zh-CN.md#可选的订阅代理)。须同时设置 `auto`、`proxy_only` 或非空 `proxy_domains`。 |
 | `literature.proxy_domains` | 必须走代理的精确公共 HTTPS 主机名列表，不含协议、路径、端口或通配符。 |
 | `literature.direct_domains` | 必须直连的精确公共 HTTPS 主机名列表，不得与 `proxy_domains` 重叠。 |
 | `literature.semantic_scholar_api_key` | 默认 Semantic Scholar DOI 后备查询的可选密钥；启动时为空或省略则匿名查询。 |
@@ -421,7 +421,7 @@ events:
 
 | 字段 | 含义 |
 | --- | --- |
-| `proxy_url` | 顶层字段，指定仅供通知使用的服务器 HTTP CONNECT 代理，例如 `http://127.0.0.1:7891`；在 init 前配置。 |
+| `proxy_url` | 在 init 前设置此顶层通知字段。可填写 HTTP CONNECT 地址，或用 `inherit` 复用[共享地址](../docs/guides/agent-runtimes.zh-CN.md#可选的订阅代理)。 |
 | `sinks.webhook.enabled` | 是否启用已明确确认的 webhook 接收端。 |
 | `sinks.webhook.url` | 私有接收地址：使用 HTTPS，仅回环接收端允许 HTTP；不得包含内嵌账号密码或 URL 片段。 |
 | `sinks.webhook.token` | 接收端所需的可选 bearer 令牌。 |

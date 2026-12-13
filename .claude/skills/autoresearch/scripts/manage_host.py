@@ -59,6 +59,7 @@ _SHELL_NAMES = frozenset(
 _REAL_AGENT_OPTIONS = frozenset(
     {
         "--agent-config",
+        "--network-config",
         "--claude-executable",
         "--claude-settings",
         "--claude-model",
@@ -227,6 +228,12 @@ def _validate_host_argv(
         raise ManagedHostError("invalid_host_argv")
     adapter = values[adapter_index + 1]
 
+    if "--network-config" in values and (
+        "--agent-config" not in values or values.count("--network-config") != 1
+        or values.index("--network-config") + 1 >= len(values)
+        or not Path(values[values.index("--network-config") + 1]).is_absolute()
+    ):
+        raise ManagedHostError("invalid_host_argv")
     if "--agent-config" in values:
         if (auth_transport != "environment" or values.count("--agent-config") != 1
                 or values.index("--agent-config") + 1 >= len(values)
@@ -285,6 +292,33 @@ def _minimal_environment(*, include_api_key: bool) -> dict[str, str]:
         if base_url := os.environ.get("ANTHROPIC_BASE_URL"):
             environment["ANTHROPIC_BASE_URL"] = base_url
     return environment
+
+
+def _proxy_environment(host_argv: Sequence[str], working_directory: Path) -> dict[str, str]:
+    """Preserve only a validated local origin for explicit auto mode in the detached Host."""
+    from hypoloom.network_config import (
+        HOST_PROXY_ENV,
+        NetworkConfig,
+        local_network,
+        origin,
+    )
+
+    paths = set()
+    if "--network-config" in host_argv:
+        paths.add(Path(host_argv[host_argv.index("--network-config") + 1]))
+    elif "--agent-config" in host_argv:
+        path = local_network(host_argv[host_argv.index("--agent-config") + 1])
+        if path:
+            paths.add(path)
+    if "--credentials-file" in host_argv or "--notification-credentials-file" in host_argv:
+        path = working_directory / ".local/network.yaml"
+        if path.is_file():
+            paths.add(path)
+    for path in paths:
+        proxy = NetworkConfig(path).default
+        if proxy and proxy.source == "environment":
+            return {HOST_PROXY_ENV: origin(proxy.endpoint)}
+    return {}
 
 
 def _desktop_environment(host_argv: Sequence[str]) -> dict[str, str]:
@@ -468,6 +502,7 @@ def _launch_service(
             "--setenv=PYTHONSAFEPATH=1",
             f"--setenv=PYTHONPATH={context.state_root / 'bundle'}{os.pathsep}{working_directory}",
             *("--setenv=" + name + "=" + value for name, value in _desktop_environment(host_argv).items()),
+            *("--setenv=" + name + "=" + value for name, value in _proxy_environment(host_argv, working_directory).items()),
             "--property=Restart=on-failure",
             "--property=RestartPreventExitStatus=2 78",
             "--property=RestartSec=1s",
@@ -531,7 +566,8 @@ def _launch_scope(
                 "--",
                 *host_argv,
             ),
-            env={**environment, **_desktop_environment(host_argv), "PYTHONNOUSERSITE": "1", "PYTHONSAFEPATH": "1",
+            env={**environment, **_desktop_environment(host_argv), **_proxy_environment(host_argv, working_directory),
+                "PYTHONNOUSERSITE": "1", "PYTHONSAFEPATH": "1",
                 "PYTHONPATH": f"{context.state_root / 'bundle'}{os.pathsep}{working_directory}"},
             stdin=subprocess.DEVNULL,
             stdout=descriptor,

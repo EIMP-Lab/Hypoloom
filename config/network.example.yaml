@@ -1,0 +1,13 @@
+# Copy to .local/network.yaml. Replace the port with your local HTTP CONNECT listener.
+proxy:
+  enabled: true
+  url: http://127.0.0.1:7893
+  # Use "auto" for url to resolve the interactive terminal's local HTTP proxy.
+  mode: domain
+  providers:
+    codex: inherit
+    antigravity: inherit
+    claude: inherit
+    # A provider can also select direct or {url: "http://127.0.0.1:7895", mode: ip}.
+  # Opt in only selected HTTPS API providers, for example [codex].
+  api: []

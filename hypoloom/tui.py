@@ -1459,6 +1459,8 @@ class AttemptsPanel(CockpitPanel):
                     f"   [yellow]{_short_text(attempt.diagnostic_summary, limit=220)}[/yellow]"
                 )
             if attempt.kind == "AGENT":
+                if attempt.proxy_mode is not None:
+                    lines.append(tr("   Proxy mode · {0}", attempt.proxy_mode))
                 if attempt.wall_seconds is not None:
                     lines.append(tr("   Hard time limit {0} s · {1}", f"{attempt.wall_seconds:g}", _value(attempt.wall_source)))
                 if attempt.soft_wall_seconds is not None:

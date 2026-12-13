@@ -5,13 +5,20 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import re
 import socket
 from pathlib import Path
 
-ADAPTERS = ("claude", "codex", "antigravity")
+from .network_config import (
+    ADAPTERS,
+    DEFAULT_SUBSCRIPTION_PROXY_MODE,
+    NetworkConfig,
+    Proxy,
+    interactive_proxy,
+    local_network,
+    loopback,
+)
+
 AUTH = ("api", "subscription")
-DEFAULT_SUBSCRIPTION_PROXY_MODE = "domain"
 _MODEL_FIELDS = frozenset({"model", "api_model", "subscription_model"})
 STAGES = frozenset(
     {
@@ -51,31 +58,31 @@ LOGIN_FILES = {
 }
 
 
-def _subscription_proxy(value):
-    """Accept only an explicit, credential-free HTTP origin on the Host loopback."""
-    match = isinstance(value, str) and re.fullmatch(
-        r"http://(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", value
-    )
-    if not match or int(match[2]) > 65535:
-        raise ValueError("subscription_proxy_url requires http://127.0.0.1:PORT or http://[::1]:PORT")
-    return match[1].strip("[]"), int(match[2])
+class AgentProxyUnavailable(ValueError):
+    code = "api_proxy_unavailable"
 
-
-class SubscriptionProxyUnavailable(ValueError):
-    code = "subscription_proxy_unavailable"
-
-    def __init__(self, provider, endpoint):
-        self.location = f"providers.{provider}.subscription_proxy_url"
+    def __init__(self, provider, endpoint, source="registry"):
+        self.location = {
+            "registry": f"providers.{provider}.subscription_proxy_url",
+            "provider": f"network.yaml.proxy.providers.{provider}",
+            "environment": "network.yaml.proxy.url (environment)",
+            "shared": "network.yaml.proxy.url",
+        }[source]
         host, port = endpoint
         address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         super().__init__(
             f"Cannot connect to {self.location} at {address}. "
-            "Start the local HTTP CONNECT proxy or correct its port in the agent registry."
+            "Start the local HTTP CONNECT proxy or correct the configured port."
         )
+
+
+class SubscriptionProxyUnavailable(AgentProxyUnavailable):
+    code = "subscription_proxy_unavailable"
 
 
 def add_arguments(parser):
     parser.add_argument("--agent-config", help="Non-secret JSON registry of agent runtimes")
+    parser.add_argument("--network-config", help="Host network YAML for the selected agent registry")
     # Only the non-secret, validated Profile choices travel with the reviewed
     # commands. The detached Host never has to open a private methodology file.
     parser.add_argument(
@@ -110,7 +117,7 @@ def add_selection_arguments(parser):
 def options(args):
     values = {
         k: getattr(args, k, None)
-        for k in ("provider", "stage_provider", "auth_mode", "provider_auth", "profile_runtime")
+        for k in ("provider", "stage_provider", "auth_mode", "provider_auth", "profile_runtime", "network_config")
         if getattr(args, k, None)
     }
 
@@ -211,6 +218,7 @@ def profile_runtime(methodology):
 def read_profile_runtime(profile_dir, source_texts=None):
     """Select before inspecting credentials, including prospective templates."""
     import yaml
+
     from .profile_admission import _UniqueKeyLoader
 
     path = Path(profile_dir) / "methodology.yaml"
@@ -255,6 +263,10 @@ def prepare(args, repository, profile_dir=None, source_texts=None):
         args.agent_config = str(local_registry(repository, getattr(args, "profile", None)))
     if getattr(args, "agent_config", None):
         args.agent_config = str(Path(args.agent_config).resolve(strict=True))
+        network = getattr(args, "network_config", None)
+        default = Path(repository) / ".local" / "network.yaml"
+        if network or default.exists() or default.is_symlink():
+            args.network_config = str(Path(network or default).absolute())
         if getattr(args, "auth_transport", None) is None:
             args.auth_transport = "environment"
 
@@ -333,6 +345,7 @@ class RoutingPlan:
         provider_auth=None,
         profile_runtime=None,
         verifier_model=None,
+        network_config=None,
     ):
         self.profile_runtime = (
             None if profile_runtime is None else validate_profile_runtime(profile_runtime)
@@ -344,11 +357,13 @@ class RoutingPlan:
             auth_mode=auth_mode,
             provider_auth=provider_auth,
             verifier_model=verifier_model,
+            network_config=network_config,
         )
         self.path = Path(path).resolve(strict=True)
         if not self.path.is_file() or self.path.stat().st_size > 131072:
             raise ValueError("invalid agent configuration file")
         self.content = self.path.read_bytes()
+        self.network = NetworkConfig(network_config or local_network(self.path))
         spec = json.loads(self.content, object_pairs_hook=_unique)
         if (
             not isinstance(spec, dict)
@@ -369,8 +384,7 @@ class RoutingPlan:
         self.providers = spec.get("providers", {})
         if not isinstance(self.providers, dict) or set(self.providers) - set(ADAPTERS):
             raise ValueError("invalid providers")
-        self.subscription_proxies = {}
-        self.subscription_proxy_modes = {}
+        explicit = {}
         for key, settings in self.providers.items():
             if (
                 not isinstance(settings, dict)
@@ -382,11 +396,14 @@ class RoutingPlan:
             ):
                 raise ValueError("invalid settings for " + key)
             if "subscription_proxy_url" in settings:
-                self.subscription_proxies[key] = _subscription_proxy(settings["subscription_proxy_url"])
-                mode = settings.get("subscription_proxy_mode", DEFAULT_SUBSCRIPTION_PROXY_MODE)
-                if mode not in ("domain", "ip"):
-                    raise ValueError(f"providers.{key}.subscription_proxy_mode must be domain or ip")
-                self.subscription_proxy_modes[key] = mode
+                url = settings["subscription_proxy_url"]
+                if url != "inherit":
+                    mode = settings.get("subscription_proxy_mode", DEFAULT_SUBSCRIPTION_PROXY_MODE)
+                    if mode not in ("domain", "ip"):
+                        raise ValueError(f"providers.{key}.subscription_proxy_mode must be domain or ip")
+                    explicit[key] = Proxy(loopback(url), mode, "registry")
+                elif "subscription_proxy_mode" in settings:
+                    raise ValueError("Set inherited proxy modes in network.yaml")
             elif "subscription_proxy_mode" in settings:
                 raise ValueError(f"providers.{key}.subscription_proxy_mode requires subscription_proxy_url")
             for field in ("api_model", "subscription_model"):
@@ -428,6 +445,23 @@ class RoutingPlan:
             )
             for key in sorted(selected)
         }
+        self.subscription_proxies = {}
+        self.subscription_proxy_modes = {}
+        self.api_proxies = {}
+        self.proxy_sources = {}
+        for key, auth in self.modes.items():
+            choice = explicit.get(key) if auth == "subscription" else None
+            if (auth == "subscription" and self.providers.get(key, {}).get("subscription_proxy_url") == "inherit"
+                    and self.network.path is None):
+                raise ValueError(f"providers.{key}.subscription_proxy_url inherit requires network.yaml")
+            choice = choice or self.network.for_provider(key, auth)
+            if choice:
+                self.proxy_sources[key] = choice.source
+                if auth == "subscription":
+                    self.subscription_proxies[key] = choice.endpoint
+                    self.subscription_proxy_modes[key] = choice.mode
+                else:
+                    self.api_proxies[key] = choice.endpoint
         self.stage_models = {}
         for stage, choice in choices.items():
             if isinstance(choice, dict):
@@ -480,20 +514,37 @@ class RoutingPlan:
         if self.provider == "mixed" and verifier_model is not None and "verifier" not in self.stages:
             self.stage_models["verifier"] = self.translate(verifier_model)
 
+    def proxy_mode(self, key):
+        return self.subscription_proxy_modes.get(key, "domain" if key in self.api_proxies else "direct")
+
+    def network_review(self):
+        detected = interactive_proxy()
+        proxies = self.subscription_proxies | self.api_proxies
+        return {key: {
+            "mode": self.proxy_mode(key),
+            "source": self.proxy_sources.get(key, "direct"),
+            **({"port": proxies[key][1]} if key in proxies else {}),
+            **({"matches_interactive": proxies.get(key) == detected} if detected else {}),
+        } for key in self.modes}
+
+    def check_agent_proxies(self) -> list[str]:
+        """Probe each selected loopback listener once, without sending HTTP or credentials."""
+        return self._check_proxies(self.subscription_proxies | self.api_proxies)
+
     def check_subscription_proxies(self) -> list[str]:
-        """Check selected loopback listeners only, without sending HTTP or contacting providers."""
+        return self._check_proxies(self.subscription_proxies)
+
+    def _check_proxies(self, endpoints):
         checked = set()
         providers = []
-        for provider, mode in self.modes.items():
-            endpoint = self.subscription_proxies.get(provider)
-            if mode != "subscription" or endpoint is None:
-                continue
+        for provider, endpoint in endpoints.items():
             if endpoint not in checked:
                 try:
                     with socket.create_connection(endpoint, timeout=1.0):
                         pass
                 except OSError:
-                    raise SubscriptionProxyUnavailable(provider, endpoint) from None
+                    error = SubscriptionProxyUnavailable if self.modes[provider] == "subscription" else AgentProxyUnavailable
+                    raise error(provider, endpoint, self.proxy_sources.get(provider, "registry")) from None
                 checked.add(endpoint)
             providers.append(provider)
         return providers

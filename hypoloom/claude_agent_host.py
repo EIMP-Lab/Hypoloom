@@ -338,6 +338,7 @@ class ProcessAgentHost:
         *,
         executable: str | os.PathLike[str],
         route=None,
+        api_proxy: tuple[str, int] | None = None,
         settings_path: str | os.PathLike[str] | None = None,
         context_environment: Mapping[str, str] | None = None,
         bwrap_path: str | os.PathLike[str] = "/usr/bin/bwrap",
@@ -351,6 +352,7 @@ class ProcessAgentHost:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.route = route
+        self.api_proxy = api_proxy
         self.protected_paths = protected_paths
         self.adapter_version = CLAUDE_AGENT_HOST_VERSION
         self.permission_profile = FULL_CC_PROFILE
@@ -365,7 +367,7 @@ class ProcessAgentHost:
         self.settings_path = None if settings_path is None else Path(settings_path)
         from .context_window import WindowResolver, context_environment as checked_context_environment
         self.context_environment = checked_context_environment(context_environment or {})
-        self._context_resolver = WindowResolver()
+        self._context_resolver = WindowResolver(api_proxy=api_proxy)
         self.bwrap_path = Path(bwrap_path)
         self.allowed_environment_names = frozenset(allowed_environment_names)
         validated_extra_runtime_paths = tuple(
@@ -641,6 +643,7 @@ class ProcessAgentHost:
                     protocol = PortableProtocol(self.route, request.budget, request_node_runtime(request.input_artifacts).get("effort"))
                     environment = {key: val for key, val in environment.items() if not key.startswith("CLAUDE")}
                 relay = ProviderRelay(endpoint_root / "provider.sock", protocol=protocol,
+                    api_proxy=self.api_proxy,
                     base_url=relay_environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                     provider_environment=relay_environment, model=model,
                     expected_effort=request_node_runtime(request.input_artifacts).get("effort"),
@@ -1044,6 +1047,9 @@ class ProcessAgentHost:
             raw_limit=_FULL_CC_TRANSPORT_BYTES if handle.request.schema_version >= 11 else output_limit,
             filter_progress=handle.request.schema_version >= 11)
         diagnostics["stdout_transport"] = stdout_transport
+        if self.route is not None or self.api_proxy:
+            diagnostics["proxy_mode"] = (self.route.subscription_proxy_mode
+                if self.route is not None and self.route.subscription_proxy else "domain" if self.api_proxy else "direct")
         if self.route is not None:
             diagnostics["runtime_adapter"] = self.route.adapter
             diagnostics["auth_mode"] = self.route.auth

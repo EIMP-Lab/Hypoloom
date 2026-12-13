@@ -115,6 +115,7 @@ class AttemptView:
     task_scope: str = "unknown"
     owner_role: str | None = None
     task_kind: str | None = None
+    proxy_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -851,6 +852,7 @@ def _attempt_views(
     scopes: Mapping[str, Mapping[str, Any]] | None = None,
     raw_attempts: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[tuple[AttemptView, ...], frozenset[str]]:
+    from .diagnostics import agent_proxy_mode
     raw = {row["attempt_id"]: row for row in (
         reader.list_attempts(run_id=run_id) if raw_attempts is None else raw_attempts)}
     rows = [{**raw[row["attempt_id"]], **dict(row)} for row in reader.execute(
@@ -985,6 +987,7 @@ def _attempt_views(
             ),
             returncode=_optional_int(observation.get("returncode")),
             diagnostic_summary=terminal_diagnostic_summary(observation),
+            proxy_mode=agent_proxy_mode(observation),
             stdout_path=(
                 observation.get("stdout_path")
                 if isinstance(observation.get("stdout_path"), str)
