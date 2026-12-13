@@ -547,6 +547,7 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
                 )
 
                 assert observed.failure_code == observed.diagnostics["subscription_proxy_error"] == failure
+                assert observed.diagnostics["subscription_proxy_mode"] == "domain"
                 diagnostic = observed.diagnostics["provider_diagnostic"]
                 assert "sign-in" not in diagnostic and "proxy" in diagnostic
                 assert agent_failure_stage(failure, {}) == "provider_transport"
@@ -636,6 +637,28 @@ def test_subscription_proxy_requires_an_explicit_loopback_origin(tmp_path, inval
     assert "private" not in str(exc.value)
 
 
+def test_subscription_proxy_mode_requires_a_local_proxy(tmp_path):
+    path = registry(tmp_path)
+    spec = json.loads(path.read_text())
+    spec["providers"]["antigravity"] = {"subscription_proxy_mode": "domain"}
+    path.write_text(json.dumps(spec))
+    with pytest.raises(ValueError, match="subscription_proxy_mode requires subscription_proxy_url"):
+        RoutingPlan(path)
+
+
+@pytest.mark.parametrize("mode", [None, True, "auto", "IP", "private", {}, []])
+def test_subscription_proxy_rejects_unknown_modes(tmp_path, mode):
+    path = registry(tmp_path)
+    spec = json.loads(path.read_text())
+    spec["providers"]["antigravity"] = {
+        "subscription_proxy_url": "http://127.0.0.1:7891", "subscription_proxy_mode": mode,
+    }
+    path.write_text(json.dumps(spec))
+    with pytest.raises(ValueError, match="subscription_proxy_mode must be domain or ip") as exc:
+        RoutingPlan(path)
+    assert "private" not in str(exc.value)
+
+
 def test_subscription_proxy_is_scoped_to_provider_and_sign_in_mode(tmp_path, monkeypatch):
     path = registry(tmp_path)
     spec = json.loads(path.read_text())
@@ -647,7 +670,9 @@ def test_subscription_proxy_is_scoped_to_provider_and_sign_in_mode(tmp_path, mon
         try:
             expected = ("::1", 7891) if mode == "subscription" else None
             assert runtime.route(MODELS["antigravity"]).subscription_proxy == expected
+            assert runtime.route(MODELS["antigravity"]).subscription_proxy_mode == ("domain" if expected else None)
             assert runtime.route(MODELS["codex"]).subscription_proxy is None
+            assert runtime.route(MODELS["codex"]).subscription_proxy_mode is None
             assert runtime.route(runtime.default_model).subscription_proxy is None
         finally:
             runtime.close_diagnostics()
@@ -658,6 +683,7 @@ def test_proxy_preflight_checks_only_distinct_selected_subscription_listeners(tm
     spec = json.loads(path.read_text())
     for adapter in ("antigravity", "codex"):
         spec["providers"][adapter] = {"subscription_proxy_url": "http://[::1]:7891/"}
+    spec["providers"]["codex"]["subscription_proxy_mode"] = "ip"
     path.write_text(json.dumps(spec))
     calls = []
 
@@ -672,10 +698,17 @@ def test_proxy_preflight_checks_only_distinct_selected_subscription_listeners(tm
     assert not calls
     plan = RoutingPlan(path, auth_mode="subscription")
     assert plan.check_subscription_proxies() == ["antigravity", "codex"]
+    assert plan.subscription_proxy_modes == {"antigravity": "domain", "codex": "ip"}
     assert calls == [(("::1", 7891), 1.0)]
 
 
-def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("adapter,domain,mode", [
+    ("antigravity", "daily-cloudcode-pa.googleapis.com", None),
+    ("antigravity", "daily-cloudcode-pa.googleapis.com", "ip"),
+    ("codex", "chatgpt.com", None),
+    ("claude", "api.anthropic.com", "domain"),
+])
+def test_subscription_connect_uses_only_the_selected_proxy_policy(tmp_path, monkeypatch, adapter, domain, mode):
     from hypoloom.network_proxy import _Rejected
     from hypoloom.subscription_runtime import SubscriptionNetwork
 
@@ -693,17 +726,29 @@ def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_
             if status == 200 and self.rfile.read(4) == b"ping":
                 self.wfile.write(b"ok")
 
-    domain = "daily-cloudcode-pa.googleapis.com"
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
         relay.status = 200
+        path = registry(tmp_path)
+        spec = json.loads(path.read_text())
+        provider = spec["providers"].setdefault(adapter, {})
+        provider["subscription_proxy_url"] = f"http://127.0.0.1:{relay.server_port}"
+        if mode:
+            provider["subscription_proxy_mode"] = mode
+        path.write_text(json.dumps(spec))
+        runtime = RoutedRuntime(path, provider=adapter, auth_mode="subscription")
+        try:
+            route = runtime.route(runtime.default_model)
+            assert route.subscription_proxy_mode == (mode or "domain")
+        finally:
+            runtime.close_diagnostics()
         thread = threading.Thread(target=relay.serve_forever, args=(0.01,), daemon=True)
         thread.start()
-        route = SimpleNamespace(adapter="antigravity", subscription_proxy=relay.server_address)
         network = SubscriptionNetwork(tmp_path / "account.sock", route, SimpleNamespace(max_turns=3),
                                       time.monotonic() + 10, None)
         try:
             addresses = [f"142.250.1.{i}" for i in range(1, 9)]
-            addresses.extend(f"2607:f8b0:4000::{i}" for i in range(1, 9))
+            if adapter == "antigravity":
+                addresses.extend(f"2607:f8b0:4000::{i}" for i in range(1, 9))
             monkeypatch.setattr(network.transport, "resolve", lambda *a: addresses)
             monkeypatch.setattr(network.transport, "connect", lambda *a, **kw: pytest.fail("direct dial"))
             assert network._destination("CONNECT", domain + ":443")[:2] == (domain, 443)
@@ -718,18 +763,21 @@ def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_
                     assert stream.readline() == b"\r\n"
                     client.sendall(b"ping")
                     assert stream.read(2) == b"ok"
-            assert requests == [("142.250.1.1:443", {"Host": "142.250.1.1:443"})]
-            # A private address outside the first eight results must still fail.
+            target = "142.250.1.1:443" if mode == "ip" else f"{domain}:443"
+            assert requests == [(target, {"Host": target})]
+            # Validate the complete answer set even when the proxy resolves the domain.
+            original = addresses[-1]
             addresses[-1] = "127.0.0.1"
             with pytest.raises(_Rejected) as rejected:
                 network._connect(domain, 443)
             assert rejected.value.status == 403 and len(requests) == 1
-            addresses[-1] = "2607:f8b0:4000::8"
+            addresses[-1] = original
             relay.status = 407
             with pytest.raises(_Rejected) as rejected:
                 network._connect(domain, 443)
             assert rejected.value.status == 502
-            assert len(requests[1:]) == 8
+            expected = [f"142.250.1.{i}:443" for i in range(1, 9)] if mode == "ip" else [target]
+            assert [path for path, _ in requests[1:]] == expected
             assert network.proxy_failure is None  # A working tunnel rules out a conclusive diagnosis.
         finally:
             network.close()

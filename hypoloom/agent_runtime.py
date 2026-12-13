@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
+from .agent_routing import DEFAULT_SUBSCRIPTION_PROXY_MODE, RoutingPlan
 from .claude_agent_host import (
     CLAUDE_AGENT_HOST_VERSION,
     FULL_CC_PROFILE,
@@ -62,6 +63,7 @@ class Route:
     auth: str = "api"
     login_file: Path | None = None
     subscription_proxy: tuple[str, int] | None = None
+    subscription_proxy_mode: str | None = None
 
     def check_login(self):
         if self.auth != "subscription":
@@ -85,7 +87,10 @@ class Route:
             )
 
     @classmethod
-    def parse(cls, model, spec, *, auth="api", login_file=None, subscription_proxy=None):
+    def parse(
+        cls, model, spec, *, auth="api", login_file=None, subscription_proxy=None,
+        subscription_proxy_mode=DEFAULT_SUBSCRIPTION_PROXY_MODE,
+    ):
         validate_claude_model_selector(model)
         if not isinstance(spec, dict) or set(spec) - {
             "adapter",
@@ -144,6 +149,7 @@ class Route:
             auth,
             login_file,
             subscription_proxy if auth == "subscription" else None,
+            subscription_proxy_mode if auth == "subscription" and subscription_proxy is not None else None,
         )
 
     def selector(self, effort):
@@ -163,8 +169,6 @@ class RoutedRuntime:
     settings_path = None
 
     def __init__(self, path, *, adapter=None, bwrap="/usr/bin/bwrap", **options):
-        from .agent_routing import RoutingPlan
-
         self.context_environment = {}
         plan = self.plan = RoutingPlan(path, **options)
         self.path, self.content = plan.path, plan.content
@@ -181,6 +185,7 @@ class RoutedRuntime:
             self.routes[name] = Route.parse(
                 name, spec, auth=mode, login_file=plan.login_path(key) if mode == "subscription" else None,
                 subscription_proxy=plan.subscription_proxies.get(key),
+                subscription_proxy_mode=plan.subscription_proxy_modes.get(key),
             )
         self.adapter = self.routes[self.default_model].adapter
         if adapter is not None and adapter != self.adapter:

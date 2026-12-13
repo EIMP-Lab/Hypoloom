@@ -30,12 +30,17 @@ cp -n config/agent-runtimes.example.json .local/agent-runtimes.json
 
 如果官方 CLI 依赖本机 HTTP CONNECT 代理，在私有 JSON 注册表对应厂商下设置 `subscription_proxy_url`。例如，Host 的代理监听本机 7891 端口时，可将 `providers.antigravity.subscription_proxy_url` 设为 `http://127.0.0.1:7891`。仅接受带明确端口的 `127.0.0.1` 或 `[::1]`。省略此项时使用直连。
 
-Host 先检查厂商域名和 DNS 返回的全部公网地址，再向代理请求连接指定 IP 的 443 端口。官方 CLI 负责 TLS 校验。代理需要支持以 IP 地址为目标的 CONNECT。代理连接失败时请求终止。此项与终端代理变量、通知代理及 API 计费相互独立。
+Antigravity、Codex 和 Claude Code 均可在对应厂商的 `subscription_proxy_url` 旁设置 `subscription_proxy_mode`，选择建立隧道的方式。
 
-对于已选用的订阅代理，`inspect`、启动预览和 `profile-check` 会尝试连接配置的本机 TCP 端口。即使指定 `--offline` 也会执行这项检查。检查不发送 HTTP 请求或账号信息。端口可达只代表本机有服务监听，实际的 HTTPS 隧道和账号登录仍由调用时的检查确认。
+- `"domain"` 是默认值，已有注册表省略该字段也会生效。Host 发送 `CONNECT <域名>:443`，让同一个本机代理沿用交互式 CLI 的域名分流规则。代理会自行解析最终目标，所选 IP 可能与 Host 的 DNS 结果不同，请使用可信代理。
+- `"ip"` 保留原有行为。Host 发送从本机 DNS 结果中验证过的公网 IP，代理需要支持以 IP 地址为目标的 CONNECT。
+
+两种模式下，Host 都会检查厂商域名白名单和 443 端口。本机 DNS 只要返回一个非公网地址，请求就会被拒绝。官方 CLI 负责 TLS 校验。隧道失败时，Host 不会自动切换模式或改用直连。订阅代理不读取终端代理变量，API 调用、文献检索和通知仍各自使用原有网络配置。
+
+对于已选用的订阅代理，`inspect`、启动预览和 `profile-check` 会尝试连接配置的本机 TCP 端口。即使指定 `--offline` 也会执行这项检查。检查不发送 HTTP 请求或账号信息。端口可达只代表本机有服务监听，实际的 HTTPS 隧道和账号登录仍由调用时的检查确认。可在启动预览的 `effective_configuration.models.subscription.proxy_modes` 中核对各厂商的模式，在单次调用诊断的 `subscription_proxy_mode` 中查看实际使用的模式。
 
 - `subscription_proxy_unavailable` 表示本机端口无法连接。检查代理服务和注册表中对应厂商的 `subscription_proxy_url`。启动时会阻止创建任务。若运行期间本机端口拒绝连接，当前节点会停止自动重试。
-- `subscription_proxy_tunnel_failed` 表示代理未能建立 HTTPS 隧道。检查代理是否支持向公网 IP 发起 CONNECT 以及上游连通性。这类故障沿用基础设施重试上限。
+- `subscription_proxy_tunnel_failed` 表示代理未能建立 HTTPS 隧道。检查代理是否支持所选模式的 CONNECT 请求以及上游连通性。这类故障沿用基础设施重试上限。
 
 切换端口时，请分别检查订阅注册表、`methodology.yaml` 中的 `literature.proxy_url` 和 `notify.yaml` 中的 `proxy_url`。变更注册表后请使用新的运行 ID。
 

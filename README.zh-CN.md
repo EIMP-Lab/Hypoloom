@@ -47,9 +47,10 @@ Hypoloom 是一个开源的自主研究框架，支持文献调研、假设提�
 
 ## 🆕 特性更新
 
-### 2026-12-13 · 订阅代理预检与 tmux 监控
+### 2026-12-13 · 订阅代理分流与 tmux 监控
 
 - 创建任务前，Hypoloom 会检查所选[订阅代理](docs/guides/agent-runtimes.zh-CN.md#可选的订阅代理)的本机 TCP 端口是否可连接。
+  Agent 默认向代理发送目标域名，沿用交互式 CLI 的域名分流规则。将 `subscription_proxy_mode` 设为 `"ip"` 可保留原来的 IP 模式。
   切换端口时，也请核对文献检索和[通知](docs/guides/notifications.zh-CN.md)各自的代理配置。
 - [Antigravity 调用诊断](docs/guides/agent-runtimes.zh-CN.md#antigravity-订阅调用失败)
   可区分地区限制与临时服务故障。最终报告生成失败时，可在运行的 `projection` 目录查看 `FAILURE_REPORT.md`。

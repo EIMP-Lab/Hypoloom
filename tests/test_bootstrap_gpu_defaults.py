@@ -370,6 +370,7 @@ def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, 
             assert connection.recv(1) == b""
         assert not ready["provider_probe_performed"]
         assert ready["effective_configuration"]["models"]["subscription"]["proxy_tcp_checked"] == ["antigravity"]
+        assert ready["effective_configuration"]["models"]["subscription"]["proxy_modes"] == {"antigravity": "domain"}
         argv = ready["launch_argv"]
         resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
         report = admit_profile(profile, run_id="run", allow_gpu=False, routing=agent_routing.from_args(resolved))

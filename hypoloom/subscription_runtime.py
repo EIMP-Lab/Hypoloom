@@ -73,26 +73,33 @@ class SubscriptionNetwork(AttemptNetworkProxy):
         proxy = getattr(self.route, "subscription_proxy", None)
         if proxy is None:
             return super()._open_approved(host, port, addresses, deadline)
-        # Only the Host sees the loopback relay. Pin CONNECT to the already
-        # approved public address. The CLI retains the hostname for TLS.
+        # The Host already checked every local DNS answer. Domain routing lets
+        # the trusted loopback proxy resolve the final peer, as in an interactive
+        # CLI. Never fall back between policies or connect directly on failure.
         if port != 443 or host not in _DESTINATIONS[self.route.adapter]:
             raise _Rejected(403, "domain outside the selected subscription provider")
+        if self.route.subscription_proxy_mode == "domain":
+            targets = (host,)
+        elif self.route.subscription_proxy_mode == "ip":
+            targets = addresses
+        else:
+            raise _Rejected(403, "invalid subscription proxy mode")
         failure = "subscription_proxy_tunnel_failed"
-        for address in addresses:
+        for target in targets:
             self._check()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             connection = http.client.HTTPConnection(*proxy, timeout=remaining)
             try:
-                connection.set_tunnel(address, port)
+                connection.set_tunnel(target, port)
                 connection.connect()
                 stream, connection.sock = connection.sock, None
                 with self._lock:
                     self._proxy_connected = True
                 return stream
             except ConnectionRefusedError:
-                # All destination IPs use the same loopback listener.
+                # All targets use the same loopback listener.
                 failure = SubscriptionProxyUnavailable.code
                 break
             except (OSError, http.client.HTTPException):
@@ -269,7 +276,7 @@ def subscription_failure(output, route, *, proxy_failure=None):
         elif proxy_failure == "subscription_proxy_tunnel_failed":
             message = (
                 f"{route.adapter} subscription proxy could not establish an HTTPS tunnel. "
-                "Check HTTP CONNECT support and upstream connectivity."
+                f"Check HTTP CONNECT support for {route.subscription_proxy_mode} targets and upstream connectivity."
             )
         else:
             return {}
