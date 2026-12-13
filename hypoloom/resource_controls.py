@@ -11,6 +11,7 @@ from .gpu_pool import PoolError
 from .gpu_pool_client import validate_pool_snapshot
 from .lifecycle import Command, RunState
 from .profile_v4 import restrict_profile_capabilities
+from .research_pause import read_pause
 
 
 def selection_history(store, run_id):
@@ -184,29 +185,39 @@ class ResourceControls:
     def reconcile(self, run_id):
         host = self.host
         selection = self.current(run_id)
-        if selection is None or host.shared_gpu is None:
+        if host.shared_gpu is None:
             return True
-        identity = (run_id, selection["revision"])
+        pause = read_pause(host.store, run_id)
+        if selection is None and not pause.revision:
+            return True
+        revision = selection["revision"] if selection else 0
+        identity = (run_id, revision, pause.revision)
         if identity in self._reconciled:
             return True
         try:
             for spec in host.store.list_facts(run_id, "ExperimentPreregistered"):
                 if spec["payload"].get("execution_contract", {}).get("resource_intent") is None:
                     continue
-                attempts = host.store.list_attempts(execution_id=spec["execution_id"])
-                if any(row["state"] == "OPEN" for row in attempts):
-                    continue
                 head = host.store.latest_transition(spec["experiment_id"])
                 if head["state"] not in {"READY", "PREREGISTERED", "EXECUTING"}:
                     continue
-                attempt_id = f"{spec['experiment_id']}--process-{len(attempts) + 1}"
-                key = host.shared_gpu.key(run_id, spec["execution_id"], attempt_id)
-                try:
-                    host.shared_gpu.reselect(key, selection["gpu_uuids"])
-                except PoolError as exc:
-                    if exc.code != "not_found": raise
+                # An empty pool selection suspends a reservation without retiring
+                # its key. Resume must restore the original intent or later selection.
+                intent = spec["payload"]["execution_contract"]["resource_intent"]
+                devices = selection["gpu_uuids"] if selection else intent["allowed_gpu_uuids"]
+                for kind, execution in (("process", spec["execution_id"]),
+                                        ("probe", spec["experiment_id"] + "--implementation-probe")):
+                    attempts = host.store.list_attempts(execution_id=execution)
+                    if any(row["state"] == "OPEN" for row in attempts):
+                        continue
+                    attempt_id = f"{spec['experiment_id']}--{kind}-{len(attempts) + 1}"
+                    key = host.shared_gpu.key(run_id, execution, attempt_id)
+                    try:
+                        host.shared_gpu.reselect(key, [] if pause.requested else devices)
+                    except PoolError as exc:
+                        if exc.code != "not_found": raise
         except PoolError as exc:
-            self.pending[run_id] = {"code": exc.code, "revision": selection["revision"]}
+            self.pending[run_id] = {"code": exc.code, "revision": revision}
             return False
         self.pending.pop(run_id, None)
         self._reconciled.add(identity)

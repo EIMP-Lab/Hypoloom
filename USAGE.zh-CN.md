@@ -99,6 +99,7 @@ TUI 将已报告与未结算已观测 token 分开显示，两者相加后可与
 预算条包含预留额度，不能作为消耗量比较。
 
 - **q / Leave monitor**：退出当前监控窗口，后台 Host 和任务继续。
+- **s / 暂停或恢复** 可核对并确认暂停当前研究，或从原进度继续。
 - **x / End run**：打开明确的取消确认；等待任务清理、最终报告和托管 Host 退出。
 - **? / Help**：窗口与可靠性指标简介。
 - **b / Report Issue**：预览、导出故障支持包。
@@ -209,6 +210,34 @@ Start now 可以在 Host 启动前创建、复用、恢复或升级托管池，�
 池化 Profile 可以分别设置 `budget.min_vram_per_experiment` 与
 `budget.initial_vram_per_experiment`。初始估算只能在获得完整、成功且可比较的实验测量后
 下调；工作负载下限、OOM 反馈和 reserve 仍然有效。旧运行不会随模板更新自动改变预算。
+
+## 暂停与恢复研究
+
+在 TUI 按 **s** 核对并确认操作。也可以在 Claude Code、Antigravity 或 Codex
+的新会话中调用 `autoresearch` 技能并传入相同参数。支持斜杠命令的客户端可任选一条输入。
+
+```text
+/autoresearch pause
+/autoresearch resume
+/autoresearch resume RUN_ID --state-root /absolute/state/run
+```
+
+选择任务并核对路径。选择 **Resume and monitor** 会在恢复后打开监控。
+可以跨会话、跨客户端操作，无需重新初始化。**q** 只退出监控，**x** 请求永久取消任务。
+
+新版 Host 接受暂停后，立即冻结研究时间预算和阶段重试计时，停止派发新的模型任务、
+重试和实验。**暂停中** 表示已启动的智能体或实验还在收尾，仍可能消耗额度。
+**研究已暂停** 表示已无进行中的执行尝试。恢复会沿用原运行 ID、研究结果和已有
+token 用量，保留单独暂停的专家。如果收尾期间出现 Grounding 提问，请先回答再恢复。
+
+恢复前会检查本地凭据、配置的代理监听端口和 GPU 访问权限。检查无法确认远端会话
+是否有效、订阅周额度还剩多少或 GPU 何时空闲。若托管 Host 已离线，明确确认后可以用
+user-systemd 重启经验证的原运行包。该目录须只有一个已暂停的任务、无未结束的尝试，
+且原运行环境可用。检查失败会保留暂停状态。供应商登录或 API 恢复仍用 **p** 处理。
+
+若 TUI 显示 **暂停新探索**，说明旧版 Host 仍可能继续其他模型调用和研究计时。
+重开监控不会升级已冻结的 Host。原有 CLI 的 `hypoloom pause` 和 `hypoloom resume`
+用于参与者控制。要单独操作专家，可在技能命令中指定运行 ID 并添加 `--expert ROLE`。
 
 ## 结束运行
 

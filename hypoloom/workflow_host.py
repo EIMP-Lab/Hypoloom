@@ -27,6 +27,7 @@ from .agent_sessions import (AgentSessions, SessionFinishError, archived_web_res
 from .context_management import continuation_observation
 from .design_checkpoint import checkpoint as design_checkpoint, handoff as design_handoff
 from .agent_budget import AgentChargeCache, agent_attempt_limits, agent_attempts_exhausted, authoring_wall_budget, effect_attempt_cap, fold_agent_attempts, profile_agent_budget, profile_role_cap, remaining_agent_budget, role_agent_budget_state, stage_token_budget, usage_projection, validate_new_run_budget, wallclock_expired, wallclock_remaining_seconds
+from .research_pause import REASON, check_resume, read_pause
 from .agent_context import RETRYABLE_AGENT_FAILURES as _RETRYABLE_AGENT_FAILURES, RETRYABLE_MODEL_FAILURES as _RETRYABLE_MODEL_FAILURES, agent_failure_stage as _agent_failure_stage, agent_retry_class as _agent_retry_class, agent_retry_inputs, candidate_failure_retryable, draft_repair_inputs, infrastructure_retry_request, preflight_origin, rendezvous_inputs, result_analysis_inputs, retryable_agent_validation_details, unresolved_query_plan_validation, validated_draft_source
 from .artifacts import (AgentArtifactKey, ArtifactDurabilityError, ArtifactError, ArtifactKey, ArtifactPublication, ArtifactPublisher, inventory_relative_paths)
 from .backup_restore import create_quiesced_backup
@@ -413,6 +414,14 @@ class WorkflowHost:
             if request.command == "BACKUP": return self._backup(request)
             if request.command == "CREATE_RUN": return self._create_run(request)
             if request.command == "CANCEL": return self._cancel_run(request)
+            if request.command == "RESEARCH_CHECK":
+                run_id = request.payload.get("run_id")
+                if set(request.payload) != {"run_id"} or self.store.get_run(run_id) is None:
+                    raise ValueError("RESEARCH_CHECK requires an existing run")
+                head = self.store.latest_transition(run_id)
+                if not read_pause(self.store, run_id).requested:
+                    raise ValueError("run is not paused")
+                return ControlResponse.accepted(request.request_id, head["revision"], check_resume(self, run_id))
             if request.command == "ANSWER": return self.grounding_dialogue.answer(request)
             if request.command in {"PAUSE", "RESUME", "INJECT"}: return self._control_participant(request)
             if request.command == "RESOURCE_RECHECK": return self.resource_recovery.recheck(request)
@@ -620,7 +629,11 @@ class WorkflowHost:
         if set(payload) != {"run_id", "scope", "reason"} | ({"text"} if request.command == "INJECT" else set()):
             raise ValueError("participant control payload fields are not exact")
         run_id = payload["run_id"]; scope = ParticipantScope.from_dict(payload["scope"])
-        if not isinstance(run_id, str) or payload["reason"] != "operator": raise ValueError("public participant controls require operator reason")
+        research = payload["reason"] == REASON
+        if research and (scope != ParticipantScope() or request.command == "INJECT" or request.expected_revision is None):
+            raise ValueError("research pause/resume requires the whole run and reviewed revision")
+        if not isinstance(run_id, str) or not research and payload["reason"] != "operator":
+            raise ValueError("invalid participant control reason")
         run = self.store.get_run(run_id)
         if run is None or not supports_participant_controls(run["workflow_definition_version"]): raise ValueError("run lifecycle does not support participant controls")
         contract = self._research_contract(run_id)
@@ -628,22 +641,39 @@ class WorkflowHost:
         component = None if scope.component_id is None else contract.component(scope.component_id)
         if scope.component_id is not None and (component is None or scope.role not in component.proposer_roles):
             raise ValueError("participant component does not belong to its role")
-        control = {"action": request.command.lower(), "scope": payload["scope"], "reason": "operator"}
+        control = {"action": request.command.lower(), "scope": payload["scope"], "reason": payload["reason"]}
         if request.command == "INJECT":
             if not isinstance(payload["text"], str) or not payload["text"].strip() or "\x00" in payload["text"]: raise ValueError("operator note requires nonempty text")
             control["text"] = payload["text"]
         command = {"PAUSE": Command.PAUSE_PARTICIPANT, "RESUME": Command.RESUME_PARTICIPANT, "INJECT": Command.INJECT_NOTE}[request.command]
+        # Verify external dependencies outside the write transaction. The Host
+        # is the sole writer. Exact replays must return their committed receipt.
+        if research and request.command == "RESUME" and self._tool_command(request.request_id) is None:
+            head = self.store.latest_transition(run_id)
+            if (head and head["revision"] == request.expected_revision
+                    and read_pause(self.store, run_id).requested):
+                blockers = check_resume(self, run_id)["blockers"]
+                if blockers:
+                    raise ValueError(", ".join(blockers))
         def operation(tx: StateTransaction) -> Mapping[str, Any]:
             head = tx.latest_transition(run_id)
             if head is None or head["state"] not in {RunState.CREATED.value, RunState.ACTIVE.value}:
                 raise ValueError("participant controls require a CREATED or ACTIVE run")
+            if research:
+                if read_pause(self.store, run_id).requested != (request.command == "RESUME"):
+                    raise ValueError("research pause state changed")
             row = self._transition_record(tx, run_id, run_id, "RUN", command, RunState(head["state"]),
                 request.request_id, payload={"participant_control": control})
             tx.append_transition(row)
+            if research:
+                return {"status": "accepted", "revision": row["revision"], "result": {"run_id": run_id,
+                    "run_state": head["state"], "research_pause_requested": request.command == "PAUSE"}}
             return {"status": "accepted", "revision": row["revision"], "result": {"run_id": run_id,
                 "run_state": head["state"], "participant_controls": self._participant_controls(run_id).to_dict()}}
         stored = self.store.execute_command({"command_id": request.request_id, "run_id": run_id, "workflow_id": run_id,
             "expected_revision": request.expected_revision, "command_type": command.value, "request": request.to_mapping()}, operation)
+        if research and self.shared_gpu is not None:
+            self.resource_controls.reconcile(run_id)
         return ControlResponse.accepted(request.request_id, stored.revision, stored.result or {})
     def _provider_retry_clear(self, request: ControlRequest) -> ControlResponse:
         if request.payload.get("service") == "openalex": return self._literature_retry_clear(request)
@@ -811,6 +841,12 @@ class WorkflowHost:
         database = self.store.database_path; wal = Path(f"{database}-wal")
         result.update(quiescent_for_backup=self._backup_busy_reason() is None,
             state_sqlite_bytes=database.stat().st_size, state_sqlite_wal_bytes=wal.stat().st_size if wal.exists() else 0)
+        pause = read_pause(self.store, run_id)
+        release_pending = self.shared_gpu is not None and run_id in self.shared_gpu.pending_release_runs
+        result["research_pause"] = pause.view(result["open_attempts"],
+            pending=run_id in self.resource_controls.pending or release_pending)
+        if result["run_state"] not in {"CREATED", "ACTIVE"} and not pause.requested:
+            result["research_pause"]["phase"] = result["run_state"]
         result["dispatch_error"] = self.dispatch_errors.get(run_id)
         scheduling = self._agent_scheduling.get(run_id)
         result["agent_scheduling"] = None if scheduling is None else {
@@ -997,6 +1033,13 @@ class WorkflowHost:
             if run["state"] in _TERMINAL_RUNS or run["state"] == RunState.WAITING_HUMAN.value: continue
             try:
                 fault = self.dispatch_errors.get(run["run_id"])
+                if read_pause(self.store, run["run_id"]).requested:
+                    # Polling above still accepts in-flight work. Leave model review,
+                    # queued experiments and all retries for the resumed scheduler.
+                    if fault is None and self._collect_admitted_outcome(run["run_id"], None):
+                        progressed = True
+                        yield progressed
+                    continue
                 if fault is not None and run["state"] != RunState.STOPPING.value:
                     if (run["state"] == RunState.ACTIVE.value and fault.get("allow_collection")
                             and self._collect_admitted_outcome(run["run_id"], fault.get("experiment_id"))):
@@ -1132,7 +1175,10 @@ class WorkflowHost:
         for attempt_id, handle in tuple(self.running.items()):
             attempt = self.store.get_attempt(attempt_id); self.runner.cancel(handle) if attempt is not None and self._run_wallclock_expired(attempt["run_id"]) else None
     def _run_wallclock_expired(self, run_id: str) -> bool:
-        run = self.store.get_run(run_id); return run is not None and wallclock_expired(self._research_contract(run_id).document, run["created_at"])
+        run = self.store.get_run(run_id)
+        if run is None: return False
+        return wallclock_expired(self._research_contract(run_id).document,
+            read_pause(self.store, run_id).budget_start(run["created_at"]))
     def _activate(self, run_id: str) -> None:
         with self.store.transaction() as tx:
             tx.append_transition(self._transition_record(tx, run_id, run_id, "RUN", Command.ACTIVATE, RunState.ACTIVE, next_command=Command.REQUEST_HYPOTHESIS_CANDIDATE.value))
@@ -1489,7 +1535,7 @@ class WorkflowHost:
         if run_record is None: raise OperationalHalt(f"run {run_id!r} is absent")
         charges = self.store.cached_read(("agent-charges", run_id),
             lambda: self._agent_charges.read(self.store, run_id, committed=True))
-        run_wallclock_expired = wallclock_expired(contract.document, run_record["created_at"])
+        run_wallclock_expired = self._run_wallclock_expired(run_id)
         origins, _, replies = self._rendezvous_records(run_id); pending = {item.rendezvous_id for item in origins if item.rendezvous_id not in replies}
         reviews = {(self._review_experiment(origin), origin.phase): origin for origin in origins}
         open_rows = self.store.inspect("SELECT a.workflow_id,a.kind,t.payload_json FROM execution_attempts a JOIN workflow_transitions t ON t.workflow_id=a.workflow_id AND t.command_id=a.command_id WHERE a.run_id=? AND a.state='OPEN'", (run_id,)); open_effects = [(str(row["workflow_id"]), str(row["kind"]), json.loads(row["payload_json"])) for row in open_rows]
@@ -2317,6 +2363,7 @@ class WorkflowHost:
         self._diagnostic_context = {"phase": "agent_request", "run_id": run_id, "command_id": task.command_id}
         run_state = self.store.latest_transition(run_id)["state"]
         if run_state in _TERMINAL_RUNS: return note("run_stopped")
+        if read_pause(self.store, run_id).requested: return note("research_paused")
         if task.command_id in self.resource_recovery.blocked(run_id): return note("resource_recovery")
         retry = self._provider_retry_status(run_id) if run_state == RunState.ACTIVE.value else {}
         if retry.get("pending") and retry.get("scope") != "antigravity_login": return note("provider_backoff")
@@ -2504,11 +2551,12 @@ class WorkflowHost:
                            and self.agent_runtime.route(selected_model).auth == "subscription")
             request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget,
                                                     run_scoped=run_scoped, tokens_only=tokens_only)
-            run_record = tx.get_run(run_id); remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, run_record["created_at"])
+            run_record = tx.get_run(run_id); remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, read_pause(self.store, run_id).budget_start(run_record["created_at"]))
             parent_remaining = self.paper_reading.remaining_wall(task) if command is AgentCommand.PAPER_READ else None
             now = time.time()
             stage_started = min((row["started_at"] for row in attempts),
                                 default=now if attempt_started_at is None else attempt_started_at)
+            stage_started += read_pause(self.store, run_id).seconds(now, stage_started)
             budget_rejection = None
             if request_budget is not None:
                 request_budget = stage_token_budget(contract.document["budget"], command, inputs, request_budget)
@@ -2649,7 +2697,7 @@ class WorkflowHost:
     def _agent_step(self, run_id: str, owner_id: str, command: AgentCommand, role: str,
                     component_id: str, method_family_id: str | None = None,
                     rendezvous: RendezvousRequest | None = None) -> None:
-        if self._provider_retry_pending(run_id): return
+        if read_pause(self.store, run_id).requested or self._provider_retry_pending(run_id): return
         if self.resource_controls.pauses_planning(run_id, component_id, command.value): return
         lifecycle_command = {AgentCommand.PROPOSE_HYPOTHESIS: Command.REQUEST_HYPOTHESIS_CANDIDATE, AgentCommand.DRAFT_EXPERIMENT_SPEC: Command.REQUEST_SPEC_CANDIDATE, AgentCommand.ANSWER_RENDEZVOUS: Command.REQUEST_RENDEZVOUS}[command]
         if (command is AgentCommand.ANSWER_RENDEZVOUS) != (rendezvous is not None): raise OperationalHalt("rendezvous request/command mismatch")
@@ -2736,7 +2784,7 @@ class WorkflowHost:
             charges = self._agent_charges.read(tx, run_id)
             request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget)
             run_record = tx.get_run(run_id)
-            remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, run_record["created_at"])
+            remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, read_pause(self.store, run_id).budget_start(run_record["created_at"]))
             expired = run_record is None or remaining_wall is not None and remaining_wall <= 0
             if (request_budget is None and not expired
                     and remaining_agent_budget(contract.document, role, (item for item in charges if item.state == "CLOSED"), self.agent_budget) is not None):
@@ -3173,7 +3221,7 @@ class WorkflowHost:
         with self.store.transaction() as tx:
             if (run_head := tx.latest_transition(request.run_id)) is not None and run_head["state"] == RunState.STOPPING.value: tx.close_attempt(request.attempt_id, terminal_reason=AttemptTerminalReason.CANCELLED, ended_at=time.time(), payload={"response_discarded_after_stop": True}); return
             run_record = tx.get_run(request.run_id)
-            expired_before_open = run_record is None or wallclock_expired(contract.document, run_record["created_at"])
+            expired_before_open = run_record is None or self._run_wallclock_expired(request.run_id)
             if not expired_before_open:
                 tx.close_attempt(request.attempt_id, terminal_reason=AttemptTerminalReason.SUCCEEDED, ended_at=time.time(), payload={"response": agent_response, **({"diagnostics": dict(diagnostics)} if diagnostics is not None else {}), **({"session": self.agent_session_metadata[request.attempt_id]} if request.attempt_id in self.agent_session_metadata else {})})
                 transition = self._transition_record(tx, request.run_id, request.owner_workflow_id, "EXPERIMENT", Command.VALIDATE_SPEC_CANDIDATE, ExperimentState.DRAFTED, payload={"attempt_id": attempt_id, "agent_attempt_id": request.attempt_id, "agent_output_digest": response.output_digest, "process_request": prepared.process_request.to_dict(), "role": request.role, "component_id": request.component_id})
@@ -4187,7 +4235,7 @@ class WorkflowHost:
             if revision_of is not None and submission is None:
                 run_record = tx.get_run(run_id)
                 charges = self._agent_charges.read(tx, run_id)
-                if run_record is None or role_agent_budget_state(contract.document, role, charges, self.agent_budget, wallclock_is_expired=wallclock_expired(contract.document, run_record["created_at"])) != "available": return
+                if run_record is None or role_agent_budget_state(contract.document, role, charges, self.agent_budget, wallclock_is_expired=self._run_wallclock_expired(run_id)) != "available": return
             experiment_id = ids["experiment"]
             submit_id = None if submission is None else submission[0]
             if submission is not None:
@@ -4359,9 +4407,9 @@ class WorkflowHost:
         identity = json.loads(creation[0]["payload_json"]); role = str(identity["role"])
         if self._at_capacity(run_id, "PROCESS") or self._participant_busy(run_id, role, execution_node_command_id=identity.get("execution_node_command_id"),
                 component_id=identity.get("component_id"), chain=identity.get("chain")): return
-        run_record = self.store.get_run(run_id); research = self._research_contract(run_id)
+        run_record = self.store.get_run(run_id)
         if run_record is None: raise OperationalHalt(f"run {run_id!r} is absent")
-        if wallclock_expired(research.document, run_record["created_at"]): self._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.TIMED_OUT); return
+        if self._run_wallclock_expired(run_id): self._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.TIMED_OUT); return
         spec = self.store.find_fact(run_id, "ExperimentPreregistered", experiment_id)
         if spec is None: raise OperationalHalt(f"experiment {experiment_id} lacks preregistration")
         execution_id = experiment_id + "--implementation-probe" if probe else spec["execution_id"]
@@ -5189,6 +5237,7 @@ def serve(
     gpu_pool_socket: Path | None = None, gpu_pool_namespace: str | None = None,
     gpu_pool_server_uid: int | None = None,
     stop_request: ControlRequest | None = None, host_launch: Mapping[str, Any] | None = None,
+    wake_target: tuple[str, int] | None = None,
 ) -> int:
     """Run one bounded UDS Host. The CLI must invoke this explicitly."""
     agent_runtime, agent_model = _resolve_runtime(agent_runtime, agent_model, claude_agent_host, claude_model)
@@ -5203,6 +5252,9 @@ def serve(
         lock.close()
         raise HostError(f"another Workflow Host owns {lock_path}")
     try:
+        if wake_target is not None:
+            from .paused_host import verify_target
+            verify_target(state_root, *wake_target)
         if stop_request is not None:
             from .pool_run_recovery import read_target
             read_target(state_root, str(stop_request.payload["run_id"]), stop_request.expected_revision)

@@ -1,15 +1,15 @@
 ---
 name: autoresearch
 description: Bootstrap local Hypoloom paths or operate the independent Workflow Host. Routes /autoresearch to provider selection and init, read-only component-profile admission, exact run creation, status, monitor, explicitly authorized notifications, retained module debugging, oracle, cancellation, backup, or offline restore. Never falls back to the retained legacy runtime.
-argument-hint: "[init|monitor|status|oracle|cancel] [run-id]"
+argument-hint: "[init|pause|resume|monitor|status|oracle|cancel] [run-id]"
 ---
 
 # /autoresearch — bounded Hypoloom operations
 
 Use this skill only for the independent `hypoloom` runtime. The user
 invokes `/autoresearch <subcommand> [args]`. If the subcommand or an exact
-target is missing, show the supported operations and stop, except that `monitor`
-uses the read-only chooser below; do not infer a run from a legacy active pointer. `init` orchestrates the selected runtimes. Other subcommands use the Hypoloom CLI.
+target is missing, show the supported operations and stop, except that `monitor`,
+`pause` and `resume` use the read-only choosers below. Never infer a run from a legacy active pointer. `init` orchestrates the selected runtimes. Other subcommands use the Hypoloom CLI.
 
 ## Routed runtimes
 
@@ -254,6 +254,10 @@ Existing managed cleanup applies only to effects this launch owns.
 For normal existing Profiles, follow the [interaction budget](references/init-details.md#interaction-budget).
 
 ## Supported routing
+
+For `/autoresearch pause` and `/autoresearch resume`, with or without a run ID, use
+the [shared interactive review](../../../.agents/skills/autoresearch/SKILL.md#pause-and-resume).
+Explicit participant flags use the scoped controls in the operations reference.
 
 For `monitor`, including a missing run ID or state root, read the focused [monitor shortcut](../autoresearch-monitor/SKILL.md)
 and use its existing read-only discovery/launcher flow. `/autoresearch monitor` remains supported.

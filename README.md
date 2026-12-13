@@ -215,6 +215,12 @@ Select your run, or use the terminal/Web commands returned by initialization.
 In Codex, ask to open the TUI for a specific run ID.
 For a known run ID, the [direct TUI command](USAGE.md#tui-web-and-human-decisions)
 also works in Antigravity CLI's Bash mode without a model call.
+
+Press **s** in the TUI to review a pause or resume. From another session,
+use `/autoresearch pause` or `/autoresearch resume` and select the run.
+Older Hosts can only pause new exploration and keep counting research time.
+See [Pause and resume](USAGE.md#pause-and-resume).
+
 **q / Leave monitor** keeps research running. **x / End run** requests cancellation
 and waits for cleanup. See [Usage](USAGE.md) for human answers and recovery.
 

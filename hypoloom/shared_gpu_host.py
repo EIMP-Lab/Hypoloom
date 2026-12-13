@@ -29,6 +29,7 @@ class SharedGpuHost:
         self.client = PoolClient(self.socket_path, expected_server_uid=server_uid)
         self.owned_samples: dict[str, dict[str, Any]] = {}
         self.sampled_at: dict[str, float] = {}
+        self.pending_release_runs: set[str] = set()
 
     @property
     def configuration(self) -> dict[str, Any]:
@@ -410,4 +411,5 @@ class SharedGpuHost:
                         self._wait(key, f"{error.code}: {error}")
                     pending[experiment_id] = self.host.resource_waits[experiment_id]
         self.host.resource_waits.update(pending)
+        self.pending_release_runs = {owner for owner, _ in pending.values()}
         return not pending

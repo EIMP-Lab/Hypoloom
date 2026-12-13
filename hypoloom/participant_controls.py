@@ -103,6 +103,12 @@ def fold_participant_controls(transitions: Iterable[Mapping[str, Any]], roles: I
         if scope.role is not None and scope.role not in roster: raise ValueError("participant control names an unknown role")
         reason = _text(control["reason"], "pause reason")
         command_id = _text(row["command_id"], "control command id")
+        if reason == "research":
+            # The Host gates all dispatch separately. Admitted agents may finish
+            # recording their submissions, and scoped operator holds stay intact.
+            if action == "inject" or scope != ParticipantScope():
+                raise ValueError("research pause requires a whole run")
+            continue
         if action == "pause":
             targets = (scope,) if scope.role is not None else tuple(ParticipantScope(role) for role in roster)
             for target in targets: pauses[(target, reason)] = PauseReason(target, reason, command_id)

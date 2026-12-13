@@ -759,7 +759,7 @@
     const overview = object(snapshot.overview || state.product?.summary);
     const elapsed = overview.elapsed_seconds;
     setText("run-elapsed", Number.isFinite(elapsed) && elapsed >= 0 ? formatDuration(0, elapsed) : "—");
-    byId("run-elapsed").title = t("Elapsed wall time through the latest observation, including waiting. Stops when the run ends.");
+    byId("run-elapsed").title = t("Research time includes waiting and excludes confirmed research pauses.");
     const accounting = object(overview.accounting);
     const reported = accounting.reported_tokens;
     const unsettled = accounting.observed_unsettled_tokens;
@@ -776,7 +776,12 @@
     const hostAbsent = active && hostObservation.availability === "absent";
     const literaturePending = object(status.literature_access).pending;
     const failures = list(snapshot.attempts).filter(item => item.operational_status === "recovery_exhausted");
-    setText("run-state", `${status.run_state}${hostAbsent ? t(" · HOST ABSENT (orphaned)") : ""}${active && status.dispatch_error ? t(" · DISPATCH PAUSED (Host error)") : ""}${literaturePending ? t(" · Institutional full text: {0} pending", literaturePending) : ""}`);
+    const pause = status.research_pause || snapshot.overview?.research_pause;
+    const draining = pause?.pending_cleanup && !pause.open_attempts
+      ? t("Pausing · waiting for GPU cleanup") : t("Pausing · draining {0} attempts", pause?.open_attempts);
+    const hold = pause?.requested ? (pause.phase === "PAUSING" ? draining : t("Research paused"))
+      : (!status.research_pause && pause?.legacy_requested ? t("Exploration paused · clock running") : "");
+    setText("run-state", `${status.run_state}${active && hold ? " · " + hold : ""}${hostAbsent ? t(" · HOST ABSENT (orphaned)") : ""}${active && status.dispatch_error ? t(" · DISPATCH PAUSED (Host error)") : ""}${literaturePending ? t(" · Institutional full text: {0} pending", literaturePending) : ""}`);
     byId("run-state").classList.toggle("blocked", hostAbsent || Boolean(active && status.dispatch_error));
     byId("node-failures").hidden = failures.length === 0;
     setText("node-failure-summary", t("Recorded final node failures: {0}", failures.length));

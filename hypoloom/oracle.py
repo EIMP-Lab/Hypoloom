@@ -1120,7 +1120,10 @@ def _audit_participant_controls(version: str | None, commands: Sequence[Mapping[
                 assert success_stop is not None and row["revision"] > success_stop[0]["revision"]
                 assert data["expert_interaction"]["goal_verdict_id"] == success_stop[1]["verdict_id"]
             assert command["command_type"] == kinds[action] and command["response_status"] == "accepted"
-            if control["reason"] == "operator":
+            if control["reason"] in {"operator", "research"}:
+                if control["reason"] == "research":
+                    assert scope == ParticipantScope() and action in {"pause", "resume"}
+                    assert request["expected_revision"] == row["revision"] - 1
                 assert request["command"] == action.upper() and request["payload"] == {"run_id": row["run_id"],
                     "scope": control["scope"], "reason": control["reason"], **({"text": control["text"]} if action == "inject" else {})}
             else:
@@ -1217,6 +1220,8 @@ def _audit_participant_controls(version: str | None, commands: Sequence[Mapping[
             dispatches.append((row, scope))
     for intent, participant in dispatches:
         for paused, control, scope in controls:
+            # Already running agents can finish recording submitted drafts.
+            if control["reason"] == "research" and intent["workflow_kind"] == "EXPERIMENT": continue
             if control["action"] != "pause" or paused["raw_order"] >= intent["raw_order"] or not scope.contains(participant): continue
             target = ParticipantScope(participant.role) if scope.role is None else scope
             cleared = any(event["raw_order"] > paused["raw_order"] and event["raw_order"] < intent["raw_order"]
