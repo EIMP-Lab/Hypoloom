@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -331,6 +332,83 @@ def test_external_init_reports_selection_compatibility_without_operating_pool(de
         assert "resource_selection/1" in result["gpu"]["pool"]["reason"]
 
 
+def test_subscription_proxy_blocks_stale_port_before_run_and_rechecks(prepared, monkeypatch, capsys):
+    from hypoloom import agent_routing, cli
+
+    repo, profile, args, _ = prepared
+    login = repo.parent / "login"
+    login.write_text("private-fixture")
+    login.chmod(0o600)
+    path = repo / "registry.json"
+    args.agent_config = str(path)
+    args.allow_gpu = False
+    args.auth_transport = "environment"
+    args.provider = "antigravity"
+    args.verifier_model = None
+    with socket.socket() as relay:
+        relay.bind(("127.0.0.1", 0))
+        port = relay.getsockname()[1]
+        path.write_text(json.dumps({
+            "default_model": "gemini-local",
+            "models": {"gemini-local": {"adapter": "antigravity", "executable": sys.executable}},
+            "providers": {"antigravity": {"auth": "subscription", "login_file": str(login),
+                "subscription_proxy_url": f"http://127.0.0.1:{port}"}},
+        }))
+        blocked = bootstrap_inspect.inspect(copy.deepcopy(args), repo)
+        assert blocked["status"] == "blocked" and "launch_argv" not in blocked
+        blocker, = blocked["blockers"]
+        assert blocker["code"] == "subscription_proxy_unavailable"
+        assert blocker["location"] == "providers.antigravity.subscription_proxy_url"
+        assert str(port) in blocker["message"] and "private-fixture" not in repr(blocked)
+
+        relay.listen()
+        relay.settimeout(2)
+        ready = bootstrap_inspect.inspect(copy.deepcopy(args), repo)
+        assert ready["status"] == "ready_for_review", ready["blockers"]
+        connection, _ = relay.accept()
+        with connection:
+            assert connection.recv(1) == b""
+        assert not ready["provider_probe_performed"]
+        assert ready["effective_configuration"]["models"]["subscription"]["proxy_tcp_checked"] == ["antigravity"]
+        argv = ready["launch_argv"]
+        resolved = bootstrap.build_parser().parse_args(argv[argv.index("launch"):])
+        report = admit_profile(profile, run_id="run", allow_gpu=False, routing=agent_routing.from_args(resolved))
+        commands = bootstrap.launch_arguments(resolved, repo, report, review={})
+
+    with pytest.raises(agent_routing.SubscriptionProxyUnavailable):
+        bootstrap.launch_arguments(resolved, repo, report, review={})
+    monkeypatch.setattr(cli, "_literature_preflight", lambda args: {"qualified": True})
+    monkeypatch.setattr(cli, "_submit", lambda *a, **kw: pytest.fail("unexpected CREATE_RUN"))
+    for name, action in (("profile_check", "profile-check"), ("start", "start")):
+        command = commands[name]
+        assert cli.main(command[command.index(action):]) == 2
+        result = json.loads(capsys.readouterr().err)
+        assert not result["admitted"] and result["blockers"] == [blocker]
+    assert not (repo / "state").exists()
+
+
+@pytest.mark.parametrize("after_host", [False, True])
+def test_managed_start_preserves_proxy_blocker_and_cleans_up(monkeypatch, after_host):
+    calls = []
+    blocker = {"code": "subscription_proxy_unavailable",
+               "location": "providers.antigravity.subscription_proxy_url", "message": "Proxy unavailable"}
+    payload = {"run_id": "demo"}
+    def invoke(command, *args, **kwargs):
+        calls.append(command)
+        if command == "profile_check":
+            if after_host and len(calls) == 1:
+                return 0, {"admitted": True, "create_run_payload": payload}
+            return 2, {"admitted": False, "blockers": [blocker]}
+        return 0, {"status": "ready"}
+
+    monkeypatch.setattr(bootstrap, "_invoke", invoke)
+    commands = {name: name for name in ("profile_check", "host_start", "host_stop", "environment", "working_directory")}
+    result = bootstrap.start_fresh(commands, payload)
+    assert result["status"] == blocker["code"]
+    assert bootstrap.compact_result({"launch": result})["launch"]["blocker"] == blocker
+    assert calls == (["profile_check", "host_start", "profile_check", "host_stop"] if after_host else ["profile_check"])
+
+
 def test_mixed_runtime_inspect_and_launch_do_not_require_claude(prepared, monkeypatch):
     repository, profile, args, _ = prepared
     args.allow_gpu = False
@@ -414,8 +492,21 @@ def test_host_dispatch_uses_grounding_override_without_leaking_sibling_credentia
         literature_io=FixedLiteratureIO(Mock(configuration={"adapter": "openalex"}, preflight=lambda: {})))
     try:
         host.initialize()
-        reply = host.handle(ControlRequest(1, "create", 0, "CREATE_RUN", report.to_dict()["create_run_payload"]))
+        creation = ControlRequest(1, "create", 0, "CREATE_RUN", report.to_dict()["create_run_payload"])
+        if subscription:
+            with socket.socket() as closed_port:
+                closed_port.bind(("127.0.0.1", 0))
+                with monkeypatch.context() as patch:
+                    patch.setitem(runtime.plan.subscription_proxies, "antigravity", closed_port.getsockname())
+                    denied = host.handle(creation)
+                    assert denied.status == "rejected" and denied.error["code"] == "subscription_proxy_unavailable"
+                    assert host.store.get_run("run") is None
+        reply = host.handle(creation)
         assert reply.status == "accepted", reply.error
+        if subscription:
+            with monkeypatch.context() as patch:
+                patch.setattr(runtime.plan, "check_subscription_proxies", lambda: pytest.fail("probe on replay"))
+                assert host.handle(creation) == reply
         with pytest.raises(OperationalHalt, match="test stopped before process launch"):
             for _ in range(8):
                 host.tick()

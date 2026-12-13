@@ -36,9 +36,13 @@ RETRYABLE_INFRASTRUCTURE_FAILURES = frozenset({
     "invalid_provider_envelope", "invalid_provider_metadata",
     "invalid_provider_type", "invalid_turn_usage", "malformed_json",
     "nonzero_exit", "provider_error", "provider_not_success", "timed_out",
-    "transport_stderr_too_large", "resource_infrastructure_blocked",
+    "transport_stderr_too_large", "resource_infrastructure_blocked", "subscription_proxy_tunnel_failed",
 })
 RETRYABLE_AGENT_FAILURES = RETRYABLE_MODEL_FAILURES | RETRYABLE_INFRASTRUCTURE_FAILURES
+_TERMINAL_INFRASTRUCTURE_FAILURES = frozenset({
+    "provider_transport_limit", "transport_output_too_large", "invalid_subscription_usage",
+    "subscription_proxy_unavailable",
+})
 _TERMINAL_PROVIDER_SUBTYPES = frozenset({"error_max_budget_usd", "error_max_turns"})
 _RETRYABLE_CANDIDATE_FAILURES = frozenset({
     "candidate_artifact_requirements", "candidate_component",
@@ -79,7 +83,7 @@ def agent_retry_class(code: str, details: Mapping[str, Any] | None,
     """Classify one declared retry without creating another authority."""
 
     if not retryable: return None
-    if code in {"provider_transport_limit", "transport_output_too_large", "invalid_subscription_usage"}: return None
+    if code in _TERMINAL_INFRASTRUCTURE_FAILURES: return None
     diagnostics = _failure_diagnostics(details)
     subtype = diagnostics.get("provider_subtype")
     if subtype in _TERMINAL_PROVIDER_SUBTYPES: return None
@@ -118,7 +122,8 @@ def agent_failure_stage(code: str, details: Mapping[str, Any] | None) -> str:
     if code == "invalid_tool_workspace": return "agent_workspace"
     if code == "host_restart": return "host_recovery"
     if code == "invalid_subscription_usage": return "provider_accounting"
-    if code in {"provider_transport_limit", "transport_output_too_large"}: return "provider_transport"
+    if code in {"provider_transport_limit", "transport_output_too_large", "subscription_proxy_unavailable",
+                "subscription_proxy_tunnel_failed"}: return "provider_transport"
     failure = _failure_diagnostics(details).get("provider_failure")
     if isinstance(failure, Mapping) and failure.get("source") == "cli_gateway_timeout":
         return "provider_transport"
@@ -141,7 +146,7 @@ def operational_agent_failure(observation: Mapping[str, Any]) -> bool:
     """A failed invocation is not itself scientific evidence against a method."""
     # Host archive/stop failures supersede any earlier provider diagnostic.
     # Reuse the existing retry classification boundary rather than relaxing it.
-    if observation.get("failure_code") in {"provider_transport_limit", "transport_output_too_large", "invalid_subscription_usage"}:
+    if observation.get("failure_code") in _TERMINAL_INFRASTRUCTURE_FAILURES:
         return True
     if observation.get("failure_code") not in RETRYABLE_AGENT_FAILURES | {"host_restart"}:
         return False

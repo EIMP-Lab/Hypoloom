@@ -358,11 +358,13 @@ else:
         ("antigravity", None),
         ("antigravity", "usage"),
         ("antigravity", "sign_in"),
+        ("antigravity", "subscription_proxy_unavailable"),
+        ("antigravity", "subscription_proxy_tunnel_failed"),
         ("antigravity", "client_exit"),
         ("antigravity", "token_limit"),
     ],
 )
-def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, failure):
+def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, failure, monkeypatch):
     dummy, req, workspace = prepare(tmp_path, "codex", "/usr/bin/true", AgentCommand.LEADER)
     dummy.close_diagnostics()
     login = tmp_path / "login"
@@ -370,12 +372,33 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
     login.chmod(0o600)
     cli = tmp_path / "fixture-cli"
     script = _CLI
+    provider = {"auth": "subscription", "login_file": str(login)}
     if failure == "usage":
         script = script.replace('"total_tokens":20', '"total_tokens":1,"private":"do-not-forward"')
     elif failure == "token_limit":
         script = script.replace('"total_tokens":20', '"total_tokens":80001')
     elif failure == "sign_in":
         script = script.replace("sys.exit(0)", "sys.exit('do-not-forward')")
+    elif failure and failure.startswith("subscription_proxy_"):
+        from hypoloom.network_proxy import PublicNetworkTransport
+
+        provider["subscription_proxy_url"] = "http://127.0.0.1:7891"
+        monkeypatch.setattr(PublicNetworkTransport, "resolve", lambda *args: ["142.250.1.1"])
+
+        def fail_connect(connection):
+            assert (connection.host, connection.port) == ("127.0.0.1", 7891)
+            if failure == "subscription_proxy_unavailable":
+                raise ConnectionRefusedError("do-not-forward")
+            raise OSError("do-not-forward")
+
+        monkeypatch.setattr("http.client.HTTPConnection.connect", fail_connect)
+        script = script.replace("sys.exit(0)", """import http.client
+    from urllib.parse import urlsplit
+    relay = urlsplit(os.environ["HTTPS_PROXY"])
+    client = http.client.HTTPConnection(relay.hostname, relay.port, timeout=3)
+    client.request("CONNECT", "oauth2.googleapis.com:443")
+    assert client.getresponse().status == 502
+    sys.exit("do-not-forward")""")
     elif failure == "client_exit":
         script = script.replace('assert "LEADER"', "sys.exit('do-not-forward')\nassert 'LEADER'")
     cli.write_text(
@@ -391,7 +414,7 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
             {
                 "default_model": model,
                 "models": {model: {"adapter": adapter, "executable": str(cli)}},
-                "providers": {adapter: {"auth": "subscription", "login_file": str(login)}},
+                "providers": {adapter: provider},
             }
         )
     )
@@ -425,6 +448,26 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
             elif failure == "token_limit":
                 assert observed.failure_code == "token_budget_exceeded"
                 assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 80001
+            elif failure.startswith("subscription_proxy_"):
+                from hypoloom.agent_context import (
+                    RETRYABLE_AGENT_FAILURES,
+                    agent_failure_stage,
+                    agent_retry_class,
+                    operational_agent_failure,
+                )
+
+                assert observed.failure_code == observed.diagnostics["subscription_proxy_error"] == failure
+                diagnostic = observed.diagnostics["provider_diagnostic"]
+                assert "sign-in" not in diagnostic and "proxy" in diagnostic
+                assert agent_failure_stage(failure, {}) == "provider_transport"
+                assert operational_agent_failure({"failure_code": failure})
+                if failure == "subscription_proxy_unavailable":
+                    assert "127.0.0.1:7891" in diagnostic
+                    assert failure not in RETRYABLE_AGENT_FAILURES
+                    assert agent_retry_class(failure, {}, retryable=True) is None
+                else:
+                    assert failure in RETRYABLE_AGENT_FAILURES
+                    assert agent_retry_class(failure, {}, retryable=True) == "INFRASTRUCTURE"
             else:
                 assert observed.failure_code == "nonzero_exit"
                 message = "sign-in" if failure == "sign_in" else "exited with code 1"
@@ -520,6 +563,28 @@ def test_subscription_proxy_is_scoped_to_provider_and_sign_in_mode(tmp_path, mon
             runtime.close_diagnostics()
 
 
+def test_proxy_preflight_checks_only_distinct_selected_subscription_listeners(tmp_path, monkeypatch):
+    path = registry(tmp_path)
+    spec = json.loads(path.read_text())
+    for adapter in ("antigravity", "codex"):
+        spec["providers"][adapter] = {"subscription_proxy_url": "http://[::1]:7891/"}
+    path.write_text(json.dumps(spec))
+    calls = []
+
+    def connect(address, timeout):
+        calls.append((address, timeout))
+        return socket.socket()
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1234")
+    assert RoutingPlan(path, provider="claude", auth_mode="subscription").check_subscription_proxies() == []
+    assert RoutingPlan(path, auth_mode="api").check_subscription_proxies() == []
+    assert not calls
+    plan = RoutingPlan(path, auth_mode="subscription")
+    assert plan.check_subscription_proxies() == ["antigravity", "codex"]
+    assert calls == [(("::1", 7891), 1.0)]
+
+
 def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_path, monkeypatch):
     from hypoloom.network_proxy import _Rejected
     from hypoloom.subscription_runtime import SubscriptionNetwork
@@ -575,6 +640,7 @@ def test_google_subscription_tunnel_pins_public_ip_and_rejects_failed_proxy(tmp_
                 network._connect(domain, 443)
             assert rejected.value.status == 502
             assert len(requests[1:]) == 8
+            assert network.proxy_failure is None  # A working tunnel rules out a conclusive diagnosis.
         finally:
             network.close()
             relay.shutdown()

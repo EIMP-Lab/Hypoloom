@@ -247,9 +247,10 @@ def inspect(args, repository: Path) -> dict:
         args.request_id = args.request_id or args.run_id + "-create-1"
         result["identity"] = {"run_id": args.run_id, "state_root": args.state_root, "request_id": args.request_id}
         start = time.monotonic()
+        routing = bootstrap.agent_routing.from_args(args)
         report = bootstrap.admit_profile(destination, run_id=args.run_id, allow_gpu=bool(args.allow_gpu),
             delay_seconds=args.process_delay, source_texts=texts,
-            verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=bootstrap.agent_routing.from_args(args))
+            verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=routing)
         raw = {"admission": report.to_dict()}
         result.update(bootstrap.compact_result(raw))
         if report.admitted:
@@ -262,6 +263,9 @@ def inspect(args, repository: Path) -> dict:
                 from .cli import _profile_literature_source
                 _profile_literature_source(args, report)
                 result["literature_preflight"] = bootstrap._literature_preflight(args)
+                if missing and routing is not None:
+                    # A partial inspection cannot run the full launch checks yet.
+                    routing.check_subscription_proxies()
                 if not missing:
                     review = {}
                     bootstrap.launch_arguments(args, repository, report, review=review)
@@ -278,6 +282,8 @@ def inspect(args, repository: Path) -> dict:
                         from .bootstrap_session import supported
                         if supported(args, review):
                             result["init_session_argv"] = _launch_argv(args, repository, action="session")
+            except bootstrap.agent_routing.SubscriptionProxyUnavailable as exc:
+                blockers.append({"code": exc.code, "location": exc.location, "message": str(exc)})
             except (ValueError, OSError) as exc:
                 blockers.append({"code": "launch_preflight_failed", "message": str(exc)})
         else:

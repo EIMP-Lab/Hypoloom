@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .agent_routing import LOGIN_FILES
+from .agent_routing import LOGIN_FILES, SubscriptionProxyUnavailable
 from .network_proxy import AttemptNetworkProxy, _Rejected
 
 _DESTINATIONS = {
@@ -41,6 +41,8 @@ class SubscriptionNetwork(AttemptNetworkProxy):
         self.traffic = traffic_binding
         self.permit = None
         self.gate = threading.Lock()
+        self._proxy_connected = False
+        self._proxy_failure = None
         super().__init__(
             path,
             max_connections=budget.max_turns * 8 + 32,
@@ -60,6 +62,13 @@ class SubscriptionNetwork(AttemptNetworkProxy):
             raise _Rejected(403, "domain outside the selected subscription provider")
         return host, port, path
 
+    @property
+    def proxy_failure(self):
+        # A failed auxiliary connection alongside successful tunnels cannot
+        # explain a login failure on its own. Never retain proxy response text.
+        with self._lock:
+            return None if self._proxy_connected else self._proxy_failure
+
     def _open_approved(self, host, port, addresses, deadline):
         proxy = getattr(self.route, "subscription_proxy", None)
         if proxy is None:
@@ -68,6 +77,7 @@ class SubscriptionNetwork(AttemptNetworkProxy):
         # approved public address. The CLI retains the hostname for TLS.
         if port != 443 or host not in _DESTINATIONS[self.route.adapter]:
             raise _Rejected(403, "domain outside the selected subscription provider")
+        failure = "subscription_proxy_tunnel_failed"
         for address in addresses:
             self._check()
             remaining = deadline - time.monotonic()
@@ -78,11 +88,19 @@ class SubscriptionNetwork(AttemptNetworkProxy):
                 connection.set_tunnel(address, port)
                 connection.connect()
                 stream, connection.sock = connection.sock, None
+                with self._lock:
+                    self._proxy_connected = True
                 return stream
+            except ConnectionRefusedError:
+                # All destination IPs use the same loopback listener.
+                failure = SubscriptionProxyUnavailable.code
+                break
             except (OSError, http.client.HTTPException):
                 continue
             finally:
                 connection.close()
+        with self._lock:
+            self._proxy_failure = failure
         raise _Rejected(502, "subscription proxy tunnel unavailable")
 
     def _connect(self, host, port):
@@ -232,7 +250,7 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
     )
 
 
-def subscription_failure(output, route):
+def subscription_failure(output, route, *, proxy_failure=None):
     """Decode only errors emitted by the trusted runner, never vendor stderr."""
     from .subscription_cli import token_counters
 
@@ -240,6 +258,17 @@ def subscription_failure(output, route):
     if not isinstance(packet, dict):
         return {}
     error = packet.get("subscription_failure")
+    if error in ("sign_in", "client_exit") and proxy_failure:
+        if proxy_failure == SubscriptionProxyUnavailable.code:
+            message = str(SubscriptionProxyUnavailable(route.adapter, route.subscription_proxy))
+        elif proxy_failure == "subscription_proxy_tunnel_failed":
+            message = (
+                f"{route.adapter} subscription proxy could not establish an HTTPS tunnel. "
+                "Check HTTP CONNECT support and upstream connectivity."
+            )
+        else:
+            return {}
+        return {"subscription_proxy_error": proxy_failure, "provider_diagnostic": message}
     if error == "usage":
         counts = token_counters(packet.get("counts"))
         summary = f"{route.adapter} returned missing or inconsistent subscription token counts"

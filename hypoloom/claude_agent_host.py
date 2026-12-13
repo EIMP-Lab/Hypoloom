@@ -65,6 +65,7 @@ from .host_tools_server import AgentToolServer
 from .provider_relay import ProviderRelay
 from .runtime_diagnostics import RuntimeDiagnostics, ProviderDiagnosticWriter, record_host_exception
 from .network_proxy import AttemptNetworkProxy
+from .subscription_runtime import SubscriptionNetwork, SubscriptionProtocol
 from .native_output import NativeOutputValidator, decode_output
 from .verification_contract import compact_review, structured_submission as _structured_verifier_output, verdict_scoped_review
 from .expert_loop import (
@@ -268,6 +269,7 @@ class RunningClaudeAgent:
     _stderr_file: BinaryIO = field(repr=False)
     _runtime_diagnostics: RuntimeDiagnostics | None = field(default=None, repr=False)
     _provider_relay: ProviderRelay | None = field(default=None, repr=False)
+    _subscription_network: SubscriptionNetwork | None = field(default=None, repr=False)
     _output_validator: NativeOutputValidator | None = field(default=None, repr=False)
     _prompt_manifest: Mapping[str, object] | None = field(default=None, repr=False)
     _session_usage_baseline: Mapping[str, object] | None = field(default=None, repr=False)
@@ -594,6 +596,7 @@ class ProcessAgentHost:
         # workspace must not leak transport files or gate pipes.
         runtime_diagnostics = None
         relay = None
+        account = None
         output_validator = None
         if full_cc:
             assert isinstance(tool_workspace, PreparedSessionWorkspace)
@@ -625,7 +628,6 @@ class ProcessAgentHost:
             from .context_management import context_policy
             subscription = self.route is not None and self.route.auth == "subscription"
             if subscription:
-                from .subscription_runtime import SubscriptionNetwork, SubscriptionProtocol
                 protocol = SubscriptionProtocol(self.route, request_node_runtime(request.input_artifacts).get("effort"))
                 account = SubscriptionNetwork(endpoint_root / "account.sock", self.route, request.budget,
                     transport_deadline, traffic_binding)
@@ -838,6 +840,7 @@ class ProcessAgentHost:
             _stderr_file=stderr_file,
             _runtime_diagnostics=runtime_diagnostics,
             _provider_relay=relay,
+            _subscription_network=account,
             _output_validator=output_validator,
             _prompt_manifest=prompt_manifest,
             _session_usage_baseline=(tool_workspace.session_usage_baseline
@@ -1050,7 +1053,10 @@ class ProcessAgentHost:
                 if output and self.route.auth == "subscription":
                     from .subscription_runtime import normalize_subscription, subscription_failure
                     if returncode:
-                        diagnostics.update(subscription_failure(output, self.route))
+                        network = handle._subscription_network
+                        diagnostics.update(subscription_failure(
+                            output, self.route, proxy_failure=network.proxy_failure if network else None
+                        ))
                         output = b""
                     else:
                         output = normalize_subscription(output, self.route, diagnostics=diagnostics)
@@ -1095,8 +1101,12 @@ class ProcessAgentHost:
                 )
                 diagnostics.update(parsed_diagnostics)
             reason = AgentHostTerminalReason.FAILED
-            failure_code = ("invalid_subscription_usage"
-                            if "subscription_usage_error" in diagnostics else "nonzero_exit")
+            if "subscription_usage_error" in diagnostics:
+                failure_code = "invalid_subscription_usage"
+            elif "subscription_proxy_error" in diagnostics:
+                failure_code = str(diagnostics["subscription_proxy_error"])
+            else:
+                failure_code = "nonzero_exit"
         if reason is None and final_text_output:
             outer, stream_failure, _ = _unpack_provider_stream(output or b"")
             if stream_failure is not None:

@@ -6,6 +6,7 @@ import argparse
 import copy
 import json
 import re
+import socket
 from pathlib import Path
 
 ADAPTERS = ("claude", "codex", "antigravity")
@@ -57,6 +58,19 @@ def _subscription_proxy(value):
     if not match or int(match[2]) > 65535:
         raise ValueError("subscription_proxy_url requires http://127.0.0.1:PORT or http://[::1]:PORT")
     return match[1].strip("[]"), int(match[2])
+
+
+class SubscriptionProxyUnavailable(ValueError):
+    code = "subscription_proxy_unavailable"
+
+    def __init__(self, provider, endpoint):
+        self.location = f"providers.{provider}.subscription_proxy_url"
+        host, port = endpoint
+        address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        super().__init__(
+            f"Cannot connect to {self.location} at {address}. "
+            "Start the local HTTP CONNECT proxy or correct its port in the agent registry."
+        )
 
 
 def add_arguments(parser):
@@ -454,6 +468,24 @@ class RoutingPlan:
             self.stage_models.setdefault(stage, self.primary[vendor])
         if self.provider == "mixed" and verifier_model is not None and "verifier" not in self.stages:
             self.stage_models["verifier"] = self.translate(verifier_model)
+
+    def check_subscription_proxies(self) -> list[str]:
+        """Check selected loopback listeners only, without sending HTTP or contacting providers."""
+        checked = set()
+        providers = []
+        for provider, mode in self.modes.items():
+            endpoint = self.subscription_proxies.get(provider)
+            if mode != "subscription" or endpoint is None:
+                continue
+            if endpoint not in checked:
+                try:
+                    with socket.create_connection(endpoint, timeout=1.0):
+                        pass
+                except OSError:
+                    raise SubscriptionProxyUnavailable(provider, endpoint) from None
+                checked.add(endpoint)
+            providers.append(provider)
+        return providers
 
     def _check_models(self, provider, fields, location):
         for key in _MODEL_FIELDS.intersection(fields):

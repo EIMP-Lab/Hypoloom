@@ -372,6 +372,7 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
             args.agent_adapter = adapter.adapter
             environment = adapter.environment(os.environ)
             adapter.preflight(model=adapter.default_model, provider_environment=environment)
+            proxy_checks = adapter.plan.check_subscription_proxies()
             review["models"] = model_review(contract, adapter.default_model)
             if not review["models"]["routes"]:
                 raise ValueError("routed agents require a v4 expert-loop Profile")
@@ -385,7 +386,8 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
             review["models"]["selection"] = adapter.selection
             if "subscription" in adapter.selection["auth"].values():
                 review["models"]["subscription"] = {
-                    "preflight": "login_file_only",
+                    "preflight": "login_file_and_loopback_tcp" if proxy_checks else "login_file_only",
+                    "proxy_tcp_checked": proxy_checks,
                     "access_check": "official_cli_at_invocation",
                     "usage_source": "native_cli",
                     "accounting": "tokens_only",
@@ -579,12 +581,17 @@ def start_fresh(commands: dict, payload: dict) -> dict:
         return {"status": status, **values, "phases": timings,
                 **({"institutional_connection": connection} if connection is not None else {})}
 
-    def checked():
+    def check_profile(changed_status="profile_changed_before_host"):
         code, result = call("profile_check")
-        return code == 0 and result.get("admitted") is True and result.get("create_run_payload") == payload
+        if code == 0 and result.get("admitted") is True and result.get("create_run_payload") == payload:
+            return None
+        for blocker in result.get("blockers") or ():
+            if isinstance(blocker, dict) and blocker.get("code") == agent_routing.SubscriptionProxyUnavailable.code:
+                return finish(blocker["code"], blocker=blocker)
+        return finish(changed_status)
 
-    if not checked():
-        return finish("profile_changed_before_host")
+    if failure := check_profile():
+        return failure
     if commands.get("pool_preflight_available") is False:
         return finish("pool_review_required", next_actions=["recheck", "revise_selection", "prepare_only", "cancel"])
     if "institutional_connect" in commands:
@@ -602,8 +609,8 @@ def start_fresh(commands: dict, payload: dict) -> dict:
             if prepared_pool.get("status") != "dependency_cleanup_pending" or time.monotonic() >= cleanup_deadline:
                 break
             time.sleep(1)
-            if not checked():
-                return finish("profile_changed_before_host", pool=prepared_pool)
+            if failure := check_profile():
+                return {**failure, "pool": prepared_pool}
         if code or prepared_pool.get("status") not in {"ready", "reused", "restored", "upgraded", "reconfigured"}:
             return finish("dependency_cleanup_pending" if prepared_pool.get("status") == "dependency_cleanup_pending" else "pool_prepare_failed", pool=prepared_pool,
                 next_actions=["recheck", "revise_selection", "prepare_only", "cancel"])
@@ -614,9 +621,9 @@ def start_fresh(commands: dict, payload: dict) -> dict:
     code, host = call("host_start")
     if code or host.get("status") != "ready":
         return finish("host_start_failed" if code == 2 else "host_start_uncertain", host=host, pool=prepared_pool)
-    if not checked():
+    if failure := check_profile("profile_changed_before_create"):
         _, stopped = call("host_stop")
-        return finish("profile_changed_before_create", host=host, cleanup=stopped, pool=prepared_pool)
+        return {**failure, "host": host, "cleanup": stopped, "pool": prepared_pool}
     code, created = call("start")
     status_code, observed = call("status")
     if code == 0 and created.get("status") == "accepted":
@@ -656,7 +663,7 @@ def compact_result(result: dict) -> dict:
     }
     if "launch" in result:
         launch = result["launch"]
-        compact["launch"] = {k: launch[k] for k in ("status", "phases", "pool", "host", "cleanup", "next_actions", "creation_reconciled", "institutional_connection") if k in launch}
+        compact["launch"] = {k: launch[k] for k in ("status", "blocker", "phases", "pool", "host", "cleanup", "next_actions", "creation_reconciled", "institutional_connection") if k in launch}
         for name in ("creation", "observation"):
             if name in launch:
                 item = launch[name]
