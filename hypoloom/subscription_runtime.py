@@ -305,6 +305,8 @@ def subscription_failure(output, route, *, proxy_failure=None):
         else:
             return {}
         return {"subscription_proxy_error": proxy_failure, "provider_diagnostic": message,
+                **({"subscription_client_error": {"source": "login_status", "code": proxy_failure}}
+                   if error == "sign_in" else {}),
                 **login_wait(proxy_failure, {})}
     if error == "usage":
         counts = token_counters(packet.get("counts"))
@@ -318,6 +320,7 @@ def subscription_failure(output, route, *, proxy_failure=None):
         }
     if error == "sign_in" and not login:
         return {
+            "subscription_client_error": {"source": "login_status", "code": "nonzero_exit"},
             "provider_diagnostic": f"{route.adapter} subscription sign-in unavailable. "
             "Check the CLI login and provider network access."
         }

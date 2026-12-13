@@ -160,7 +160,7 @@ def decode_output(text: str, schema: Mapping[str, Any]) -> dict[str, Any]:
     return _decode_output(text, _validator(schema))
 
 
-def _prepare_review_probe(report: dict[str, Any]) -> None:
+def _prepare_review_probe(report: dict[str, Any], repair_plan=None) -> None:
     """Restore the canonical probe field at the native tool boundary only."""
     verdict = report.get("verdict")
     probe = report.get("probe")
@@ -180,6 +180,9 @@ def _prepare_review_probe(report: dict[str, Any]) -> None:
             raise ValueError('/probe: probe_required needs a JSON object at the top level of submit_review. '
                              'Inside probe supply source (complete Python text), argv=["python","verification/probe.py"], '
                              'numeric timeout_seconds and checks. Supply coverage alongside probe.')
+        if "edits" in probe:
+            from .verification_contract import apply_probe_edits
+            probe = apply_probe_edits(repair_plan, probe)
         # Some tool clients cannot represent arbitrary path keys. Only the
         # compact tool accepts this spelling. The stored report and the Stop
         # validator always see the original, fully checked file map.
@@ -244,6 +247,7 @@ class NativeOutputValidator:
                  context_notice: Callable[[], str | None] | None = None,
                  structured_submission: bool = False, compact_review: bool = False,
                  verdict_scoped_review: bool = False, authoring_progress: bool = False,
+                 probe_repair_plan=None, review_edits: bool = False,
                  draft_check: bool = False, soft_wall_seconds: float | None = None,
                  invocation_wall_seconds: float | None = None) -> None:
         if compact_review and not structured_submission:
@@ -306,6 +310,9 @@ class NativeOutputValidator:
         self.structured_submission = structured_submission
         self.compact_review = compact_review
         self.verdict_scoped_review = verdict_scoped_review
+        self._probe_repair_plan = probe_repair_plan
+        self._review_edits = review_edits
+        self._rejected_review = None
         self._prepared = False
         self.parser_source_root = parser_source_root
         self.parser_smoke_max_bytes = parser_smoke_max_bytes or max(1, max_request_bytes // 2)
@@ -488,7 +495,10 @@ class NativeOutputValidator:
             smoke = None
             validation_stage = "json_decode"
             prepared = self._prepared
+            rejected_review = self._rejected_review
+            draft = None
             if not preview:
+                self._rejected_review = None
                 self._prepared = self._accepted = False
                 self._completion_text = None
             text = document["last_assistant_message"]
@@ -501,13 +511,28 @@ class NativeOutputValidator:
                     report = _decode(text)
                     if not isinstance(report, dict) or {"task_kind", "typed_candidate", "declared_effects"} & report.keys():
                         raise ValueError("submit_review takes report fields directly; omit task_kind, typed_candidate and declared_effects")
+                    if self._review_edits:
+                        if "amend_rejection" in report:
+                            ordinal = report.pop("amend_rejection")
+                            if (not rejected_review or type(ordinal) is not int or ordinal != len(self._rounds)
+                                    or not report):
+                                raise ValueError("Only amend the latest rejected review in this session with changed fields")
+                            report = {**_decode(rejected_review), **report}
+                        # Keep one bounded, untrusted draft. Every amendment traverses
+                        # the same schema, semantic checks, failure cap and Stop.
+                        raw = _encode(report)
+                        if len(raw) > self.max_request_bytes:
+                            raise ValueError("Expanded report exceeds the submission limit")
+                        draft = raw
                     if self.verdict_scoped_review:
-                        _prepare_review_probe(report)
+                        _prepare_review_probe(report, self._probe_repair_plan)
                     fields = self._validator.schema["properties"]
                     task_kind = fields["typed_candidate"]["properties"]["task_kind"]["const"]
                     effect = fields["declared_effects"]["items"]["properties"]["effect"]["const"]
                     text = _encode({"typed_candidate": {"task_kind": task_kind, **report},
                                     "declared_effects": [{"effect": effect}]}).decode().rstrip("\n")
+                    if len(text.encode()) > self.max_request_bytes:
+                        raise ValueError("Expanded review exceeds the submission limit")
                 selector = _decode(text) if not prepare and self.structured_submission else None
                 if isinstance(selector, dict) and set(selector) == {"review_submitted"} and selector["review_submitted"] is True:
                     # A file alone is not a completed invocation. Only this
@@ -639,6 +664,10 @@ class NativeOutputValidator:
                     "ordinal": ordinal, "error": recorded_error, **failure_source})
             _remaining(self.deadline_at)
             if prepare:
+                if error is not None and draft and self._rejected < self.max_failed_validations:
+                    self._rejected_review = draft
+                    hint += (f" In submit_review use amend_rejection={ordinal} with only the changed top-level "
+                             "fields, or resubmit a complete report.")
                 return {"prepared": error is None, **({"error": error + hint,
                     "remaining_corrections": self.max_failed_validations - self._rejected} if error is not None else {
                     "next": 'Finish with {"review_submitted":true}; Stop will revalidate the prepared review. This is not scientific acceptance.'})}
@@ -912,7 +941,8 @@ def _read_stdin(maximum: int, deadline: float) -> bytes:
 
 def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
                       max_request_bytes: int, timeout_seconds: float, compact_review: bool = False,
-                      verdict_scoped_review: bool = False) -> int:
+                      verdict_scoped_review: bool = False, probe_repair: bool = False,
+                      review_edits: bool = False) -> int:
     # Both modules are mounted read-only for the standalone stdlib bridge.
     if __package__:
         from .host_tools_server import serve_mcp
@@ -940,6 +970,23 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
                         "description": "For multiple files map each verification/ path to its complete source string."}},
                 "required": [key for key in probe["required"] if key != "files"]}
             schema["required"].remove("probe")
+            if probe_repair:
+                spec = schema["properties"]["probe"]
+                spec["description"] += " To repair the current failed probe, supply only edits. Host retains all checks, argv and timeout."
+                spec["properties"]["edits"] = {"type": "array", "minItems": 1, "maxItems": 64,
+                    "items": {"type": "object", "additionalProperties": False,
+                        "required": ["path", "old", "new"], "properties": {
+                            "path": {"type": "string"}, "old": {"type": "string", "minLength": 1},
+                            "new": {"type": "string"}}}}
+                spec["anyOf"] = [{"required": spec.pop("required")}, {"required": ["edits"]}]
+            if review_edits:
+                schema["properties"]["amend_rejection"] = {"type": "integer", "minimum": 1,
+                    "description": "After rejection only, use the returned ordinal with the changed top-level fields."}
+                # Keep a plain object at the tool root for clients that only
+                # support properties and required. The canonical Host validator
+                # always checks the full report after expanding an amendment.
+                schema["description"] = ("First submission requires " + ", ".join(schema.pop("required"))
+                    + ". After rejection use amend_rejection with changed fields or submit the full report.")
     tool = {"name": "submit_review", "description": (
         ("Prepare the Verifier report fields directly. " if compact_review else
          "Prepare the complete Verifier AgentResponse using the supplied schema. ") +
@@ -987,6 +1034,8 @@ def main() -> int:
     parser.add_argument("--review-tool", action="store_true")
     parser.add_argument("--compact-review", action="store_true")
     parser.add_argument("--verdict-scoped-review", action="store_true")
+    parser.add_argument("--probe-repair", action="store_true")
+    parser.add_argument("--review-edits", action="store_true")
     parser.add_argument("--output-schema")
     parser.add_argument("--session-id")
     arguments = parser.parse_args()
@@ -999,7 +1048,8 @@ def main() -> int:
             return serve_review_tool(arguments.socket, schema_path=arguments.output_schema,
                 session_id=arguments.session_id, max_request_bytes=arguments.max_bytes,
                 timeout_seconds=arguments.timeout_seconds, compact_review=arguments.compact_review,
-                verdict_scoped_review=arguments.verdict_scoped_review)
+                verdict_scoped_review=arguments.verdict_scoped_review,
+                probe_repair=arguments.probe_repair, review_edits=arguments.review_edits)
         deadline = time.monotonic() + arguments.timeout_seconds
         hook = _decode(_read_stdin(arguments.max_bytes, deadline))
         if not isinstance(hook, dict):

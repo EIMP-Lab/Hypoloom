@@ -26,7 +26,7 @@ from .host_tools_server import HostToolOperation, SubmissionCheckOperation
 from .agent_sessions import (AgentSessions, SessionFinishError, archived_web_results, node_memory_limit, retrieved_session_urls, session_resume_allowed)
 from .context_management import continuation_observation
 from .design_checkpoint import checkpoint as design_checkpoint, handoff as design_handoff
-from .agent_budget import AgentChargeCache, agent_attempt_limits, agent_attempts_exhausted, authoring_wall_budget, effect_attempt_cap, fold_agent_attempts, profile_agent_budget, profile_role_cap, remaining_agent_budget, role_agent_budget_state, usage_projection, validate_new_run_budget, wallclock_expired, wallclock_remaining_seconds
+from .agent_budget import AgentChargeCache, agent_attempt_limits, agent_attempts_exhausted, authoring_wall_budget, effect_attempt_cap, fold_agent_attempts, profile_agent_budget, profile_role_cap, remaining_agent_budget, role_agent_budget_state, stage_token_budget, usage_projection, validate_new_run_budget, wallclock_expired, wallclock_remaining_seconds
 from .agent_context import RETRYABLE_AGENT_FAILURES as _RETRYABLE_AGENT_FAILURES, RETRYABLE_MODEL_FAILURES as _RETRYABLE_MODEL_FAILURES, agent_failure_stage as _agent_failure_stage, agent_retry_class as _agent_retry_class, agent_retry_inputs, candidate_failure_retryable, draft_repair_inputs, infrastructure_retry_request, preflight_origin, rendezvous_inputs, result_analysis_inputs, retryable_agent_validation_details, unresolved_query_plan_validation, validated_draft_source
 from .artifacts import (AgentArtifactKey, ArtifactDurabilityError, ArtifactError, ArtifactKey, ArtifactPublication, ArtifactPublisher, inventory_relative_paths)
 from .backup_restore import create_quiesced_backup
@@ -2511,6 +2511,7 @@ class WorkflowHost:
                                 default=now if attempt_started_at is None else attempt_started_at)
             budget_rejection = None
             if request_budget is not None:
+                request_budget = stage_token_budget(contract.document["budget"], command, inputs, request_budget)
                 request_budget = authoring_wall_budget(contract.document, command.value, request_budget,
                     started_at=stage_started, now=now, run_remaining=remaining_wall, parent_remaining=parent_remaining)
                 if request_budget is None:
@@ -2742,6 +2743,8 @@ class WorkflowHost:
                 return
             rejected = request_budget is None or expired
             request_budget = request_budget or base_budget
+            if not rejected:
+                request_budget = stage_token_budget(contract.document["budget"], command, inputs, request_budget)
             if not rejected and remaining_wall is not None and remaining_wall < request_budget.wall_seconds:
                 request_budget = AgentBudget(max_turns=request_budget.max_turns, max_tokens=request_budget.max_tokens,
                     max_output_bytes=request_budget.max_output_bytes, wall_seconds=remaining_wall, max_cost=request_budget.max_cost,

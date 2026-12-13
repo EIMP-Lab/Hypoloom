@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping
 
-from .agent_aci import AUTHORING_STAGES, AgentACIError, AgentBudget, execution_handoff, subscription_adapter
+from .agent_aci import AUTHORING_STAGES, AgentACIError, AgentBudget, EmbeddedInput, execution_handoff, subscription_adapter
 from .agent_context import (
     RETRYABLE_AGENT_FAILURES,
     agent_retry_class,
@@ -22,6 +22,8 @@ from .agent_context import (
 )
 from .provider_observation import PROVIDER_DEFERRED
 from .compute_resources import gpu_memory_reserve_mib
+from .domain import AgentCommand
+from .subscription_cli import SUBSCRIPTION_LOGIN_ERRORS, SUBSCRIPTION_TERMINAL_ERRORS, SUBSCRIPTION_TRANSIENT_ERRORS
 
 
 PROFILE_BUDGET_FIELDS = frozenset({
@@ -32,7 +34,7 @@ PROFILE_BUDGET_FIELDS = frozenset({
     "gpu_vram_reserve_mb", "gpu_vram_reserve_percent", "initial_vram_per_experiment", "max_turns",
     "total_budget_usd", "per_expert_budget_usd", "max_active_agents",
     "max_active_processes", "max_active_reviews", "provider_auth_cooldown_seconds",
-    "provider_rpm_limit", "provider_max_in_flight", "stage_wall_seconds", "design_retry_policy",
+    "provider_rpm_limit", "provider_max_in_flight", "stage_wall_seconds", "stage_tokens", "design_retry_policy",
 })
 ROLE_BUDGET_FIELDS = frozenset({
     "per_expert_tokens", "max_experiments", "max_papers", "timeout", "max_turns", "per_expert_budget_usd",
@@ -45,6 +47,34 @@ AGENT_INVOCATION_BUDGET_FIELDS = frozenset({
 # provider recovery remains bounded by the infrastructure attempt allowance.
 DEFAULT_PROVIDER_AUTH_COOLDOWN_SECONDS = 5 * 3600.0
 MAX_PROVIDER_AUTH_COOLDOWN_SECONDS = 7 * 86400.0
+_TOKEN_STAGES = {cmd.value for cmd in AgentCommand} | {
+    "VERIFY_IMPLEMENTATION.inspect", "VERIFY_IMPLEMENTATION.review",
+}
+
+
+def validate_stage_tokens(budget: Mapping[str, Any]) -> None:
+    limits = budget.get("stage_tokens", {})
+    if not isinstance(limits, Mapping) or any(
+        stage not in _TOKEN_STAGES or type(value) is not int or not 0 < value < 2**53
+        for stage, value in limits.items()
+    ):
+        raise ValueError("budget.stage_tokens requires positive integer counts keyed by Agent command "
+                         "or VERIFY_IMPLEMENTATION.inspect / VERIFY_IMPLEMENTATION.review")
+
+
+def stage_token_budget(budget: Mapping[str, Any], command: AgentCommand, inputs: Iterable[EmbeddedInput],
+                       available: AgentBudget) -> AgentBudget:
+    """Narrow one invocation without raising run, role or invocation limits."""
+    limits = budget.get("stage_tokens", {})
+    stage = command.value
+    target = limits.get(stage, available.max_tokens)
+    if command is AgentCommand.VERIFY_IMPLEMENTATION and any(key.startswith(stage + ".") for key in limits):
+        for item in inputs:
+            if item.ref.endswith("--verification-context"):
+                phase = json.loads(item.content_bytes())["phase"]
+                target = limits.get(f"{stage}.{phase}", target)
+                break
+    return replace(available, max_tokens=target) if target < available.max_tokens else available
 
 
 def validate_stage_wall_seconds(budget: Mapping[str, Any]) -> None:
@@ -170,6 +200,27 @@ def _reported(value: object, *, tokens_only: bool, provider: bool = False) -> tu
     return None if cost is None else (tokens, turns, cost)
 
 
+def confirmed_login_failure(observation: Mapping[str, Any]) -> bool:
+    """Only the native check_account failure envelope proves prompt dispatch never began."""
+    request = observation.get("request")
+    diagnostics = observation.get("diagnostics")
+    if (not isinstance(request, Mapping) or not subscription_adapter(request.get("required_adapter_version"))
+            or not isinstance(diagnostics, Mapping)):
+        return False
+    error = diagnostics.get("subscription_client_error")
+    code = observation.get("failure_code")
+    if (not isinstance(code, str)
+            or any(observation.get(k) is not None for k in ("response", "rejected_response", "discarded_response"))
+            or any(diagnostics.get(k) is not None for k in (
+                "provider_accounting", "native_token_counts", "provider_observed_usage",
+                "provider_reported_lower_bound", "subscription_usage_error"))):
+        return False
+    return (isinstance(error, Mapping) and error.get("source") == "login_status" and error.get("code") == code
+            and (code == "nonzero_exit" or code == diagnostics.get("subscription_proxy_error")
+                 or code in SUBSCRIPTION_LOGIN_ERRORS or code in SUBSCRIPTION_TERMINAL_ERRORS
+                 or code in SUBSCRIPTION_TRANSIENT_ERRORS))
+
+
 def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None) -> tuple[AgentAttemptCharge, ...]:
     """Return the conservative charge for every durable AGENT attempt."""
 
@@ -201,9 +252,9 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
             source, charge = "rejected_response", reported
         elif state == "CLOSED" and (reported := _reported(observation.get("discarded_response"), tokens_only=tokens_only)) is not None:
             source, charge = "discarded_response", reported
-        elif state == "CLOSED" and observation.get("failure_stage") in ("literature_retrieval", "subscription_preflight"):
-            # Host preflight finishes before provider launch. Its durable stage
-            # establishes zero model use without a synthetic provider response.
+        elif state == "CLOSED" and (observation.get("failure_stage") in ("literature_retrieval", "subscription_preflight")
+                                    or confirmed_login_failure(observation)):
+            # Both Host preflight and the native login check precede prompt dispatch.
             source, charge = "pre_model", (0, 0, Decimal("0"))
         elif state == "CLOSED":
             diagnostics = observation.get("diagnostics")
@@ -395,6 +446,7 @@ def validate_new_run_budget(document: Mapping[str, Any], fallback: AgentBudget) 
         raise ValueError(f"budget has unknown fields: {sorted(unknown)!r}")
     validate_initial_vram_budget(budget)
     validate_stage_wall_seconds(budget)
+    validate_stage_tokens(budget)
     if budget.get("design_retry_policy", "shadow") not in ("shadow", "enforce"):
         raise ValueError("budget.design_retry_policy must be shadow or enforce")
     gpu_memory_reserve_mib(budget, 0)

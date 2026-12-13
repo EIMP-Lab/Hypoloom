@@ -38,11 +38,15 @@ def reading_parent(request):
 def attempt_scopes(attempts, commands=(), *, include_run_group=False):
     """Follow existing reader commissions, never infer ownership from a role name."""
     rows = {row["attempt_id"]: row for row in attempts}
-    parents = {}
+    parents, phases = {}, {}
     for row in commands:
-        job = _object(_object(row.get("request", row.get("request_json"))).get("paper_reading"))
+        command = _object(row.get("request", row.get("request_json")))
+        job = _object(command.get("paper_reading"))
         if job.get("parent_attempt_id"):
             parents[row["command_id"]] = job["parent_attempt_id"]
+        phase = _object(command.get("implementation_verification")).get("phase")
+        if phase in ("inspect", "review"):
+            phases[row["command_id"]] = phase
     scopes = {}
 
     def resolve(identity, visiting):
@@ -73,6 +77,8 @@ def attempt_scopes(attempts, commands=(), *, include_run_group=False):
         value = {"task_scope": scope, "owner_role": owner, "task_kind": kind}
         if include_run_group:
             value["run_group"] = group
+            if kind == "VERIFY_IMPLEMENTATION" and (phase := phases.get(request.get("command_id") or row.get("command_id"))):
+                value["verification_phase"] = phase
         scopes[identity] = value
         return value
 

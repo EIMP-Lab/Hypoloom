@@ -105,6 +105,47 @@ def can_repair_probe(request, ctx):
             and ctx["phase"] == "review" and type(remaining) is int and remaining > 0)
 
 
+def review_edits_available(request):
+    from .agent_aci import EFFICIENT_AGENT_ACI_SCHEMA_VERSION
+    return request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION and verdict_scoped_review(request)
+
+
+def probe_repair_plan(request):
+    """Use only the failed plan already bound to this review's immutable inputs."""
+    if not review_edits_available(request):
+        return None
+    ctx = context(request)
+    evidence = ctx.get("probe_evidence") or {}
+    if (can_repair_probe(request, ctx) and evidence.get("usable") is False
+            and ctx.get("probe_report_ref") and ctx.get("probe_attempt_id")
+            and evidence.get("attempt_id") == ctx["probe_attempt_id"]):
+        return ctx.get("probe_plan")
+    return None
+
+
+def apply_probe_edits(plan, patch):
+    """Expand exact replacements in memory. Normal review validation still applies."""
+    if not plan or set(patch) != {"edits"}:
+        raise ValueError("/probe: edits require the current failed plan and cannot override other fields")
+    edits = patch["edits"]
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 64:
+        raise ValueError("/probe/edits: supply 1 to 64 edits or submit complete files")
+    files = dict(plan["files"])
+    for index, edit in enumerate(edits):
+        if (not isinstance(edit, dict) or set(edit) != {"path", "old", "new"}
+                or not all(isinstance(value, str) for value in edit.values())
+                or edit["path"] not in files or not edit["old"]):
+            raise ValueError(f"/probe/edits/{index}: use an existing probe path, nonempty old and string new")
+        path, old, new = edit["path"], edit["old"], edit["new"]
+        start = files[path].find(old)
+        if start < 0 or start != files[path].rfind(old) or old == new:
+            raise ValueError(f"/probe/edits/{index}: old must match once and change the source")
+        files[path] = files[path].replace(old, new, 1)
+    if files == plan["files"] or sum(len(text.encode()) for text in files.values()) > MAX_PROBE_BYTES:
+        raise ValueError("/probe/edits: the changed files must fit the probe size limit")
+    return {**plan, "files": files}
+
+
 def validate_review(request, raw):
     """The same validator serves native correction and Host admission."""
     from .agent_aci import SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
@@ -361,10 +402,16 @@ def instructions(request):
             "Otherwise decide passed/changes_required/inconclusive.\n"
             if can_repair_probe(request, ctx) else
             "REVIEW: independently read the candidate, probe source and actual observations. Decide passed/changes_required/inconclusive; do not request another probe.\n"))
-    if request.schema_version >= 48:
+    if review_edits_available(request):
         result += ("Start with verification-context.reading_view.start_here for the current checks and unresolved findings. "
-                   "Consult the captured source and current probe evidence for the decision. Use read_verification_report "
-                   "only when a historical detail is needed; the phase view indexes accepted reports.\n")
+                   "Use its source delta or check results to locate the relevant candidate paths and probe code. "
+                   "Read the evidence needed for independent judgment once. Follow the page index for gaps "
+                   "and use read_verification_report only for missing historical details.\n")
+        if probe_repair_plan(request):
+            result += ('For a local probe fix prefer submit_review with probe={"edits":[{"path":"verification/probe.py",'
+                       '"old":"unique original text","new":"replacement text"}]}. Edits apply in order to the '
+                       'current probe only. Host retains checks, argv and timeout and reruns every check. '
+                       'For larger changes supply a full probe.\n')
     if ctx.get("implementation_requirements"):
         result += ("For each implementation_requirements entry exercise its actual implementation using a required assertion "
                    "with the exact same ID. Trace the admitted command and load its real outputs when required. "
@@ -398,7 +445,7 @@ def instructions(request):
         "only supplied prior report_ref#finding_id values, never input R aliases or current finding ids. "
         + ("No prior findings exist: resolved_refs=[] and followup_of=null. " if not ctx.get("finding_refs") else "See verification-context.finding_refs for prior findings. ")
         + ("changes_required requires a sourced blocker. In submit_review omit probe for passed, changes_required and inconclusive. "
-           "For probe_required supply a probe object with checks, argv, timeout_seconds and exactly one of source or files. "
+           "For probe_required put the probe object directly under probe. A complete probe needs checks, argv, timeout_seconds and exactly one of source or files. "
            "For a single script in submit_review use probe.source containing the complete Python code as a string. "
            "The Host places it at verification/probe.py. Omit files when using source.\n"
            if verdict_scoped_review(request) else

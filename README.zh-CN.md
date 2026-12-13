@@ -166,6 +166,10 @@ claude
 选择 **Prepare only**（仅准备）保存配置，或选择 **Start now**（立即启动）开始研究。
 配置检查本身不会发起付费模型调用。
 
+阶段统计会分别显示已报告的 token、用量未知时的预留量和模型调用前的失败次数。
+可以在 `methodology.yaml` 中用 [`budget.stage_tokens`](config/README.zh-CN.md)
+为不同阶段设置单次调用目标。已有 Profile 的限额保持不变。
+
 ### 5. 查看进展
 
 在 Claude Code 或 Antigravity CLI 中输入监控指令。

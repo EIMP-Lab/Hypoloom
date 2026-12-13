@@ -374,7 +374,8 @@ def run(options):
             except (ValueError, subprocess.TimeoutExpired):
                 _subscription_failure("sign_in")
         text = sys.stdin.read()
-        prompt = "\n".join((options["instructions"], tool_instructions(options), text))
+        base_prompt = "\n".join((options["instructions"], tool_instructions(options), text))
+        prompt = base_prompt
         transcript = Path("/sessions") / (options["session"] + ".jsonl")
         for i in range(options["corrections"] + 1):
             with tempfile.TemporaryFile() as events:
@@ -466,7 +467,9 @@ def run(options):
                 and sum(meter[k] for k in ("cached", "created", "input", "output")) >= options["max_tokens"]
             ):
                 raise ValueError("subscription correction budget exhausted")
-            prompt += (
+            # Each validation replaces the previous draft. Replaying superseded
+            # drafts wastes context and can reintroduce already corrected errors.
+            prompt = base_prompt + (
                 "\nPrevious output:\n"
                 + final
                 + "\nHost validation rejected it. Correct it:\n"

@@ -10,6 +10,57 @@ INLINE_MEMORY_BYTES = 6 * 1024
 _SUFFIXES = ("--verification-context", "--implementation-source", "--verified-engineering-memory")
 
 
+def prior_response_view(request, item):
+    """Preview a large response without repeating embedded workspace files."""
+    if not item.ref.endswith("--response") or item.media_type != "application/json":
+        return None
+    content = item.content_bytes()
+    if len(content) <= INLINE_MEMORY_BYTES:
+        return None
+    try:
+        value = json.loads(content)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("typed_candidate"), dict):
+        return None
+    artifacts = value.get("proposed_workspace_artifacts")
+    if not isinstance(artifacts, list):
+        return None
+    candidate = value["typed_candidate"]
+    preview = {"command": value.get("command"), "status": value.get("status"),
+               "artifact_count": len(artifacts),
+               "instruction": "Preview only. Read the original at path for artifacts, constraints and cited evidence."}
+    if value.get("command") == "HYPOTHESIS_PROPOSAL":
+        if (artifacts or set(candidate) != {"schema_version", "hypotheses"}
+                or not isinstance(candidate["hypotheses"], list) or not candidate["hypotheses"]):
+            return None
+        from .agent_aci import _embedded_fact_payloads, canonical_json
+        facts = _embedded_fact_payloads(request, "HypothesisProposed")
+        # Chain names alone do not establish equivalence. Every candidate field
+        # must exist unchanged in one unambiguous, already supplied Host fact.
+        paths = {source.ref: f"/inputs/{i:04d}.txt" for i, source in enumerate(request.input_artifacts)}
+        references = []
+        for branch in candidate["hypotheses"]:
+            if not isinstance(branch, dict) or set(branch) != {"chain_id", "candidate"}:
+                return None
+            fields = branch["candidate"]
+            if not isinstance(fields, dict) or not fields:
+                return None
+            matches = [fact for fact in facts if fields.keys() <= fact.keys()
+                       and canonical_json({k: fact[k] for k in fields}) == canonical_json(fields)]
+            if len(matches) != 1:
+                return None
+            references.append({"chain_id": branch["chain_id"], "candidate_in_fact": paths[matches[0]["fact_id"]]})
+        return {**preview, "hypotheses": references}
+    if not artifacts:
+        return None
+    if len(json.dumps(candidate, ensure_ascii=False).encode()) <= INLINE_MEMORY_BYTES:
+        preview["typed_candidate"] = candidate
+    elif isinstance(candidate.get("summary"), str):
+        preview["summary_excerpt"] = candidate["summary"][:512]
+    return preview
+
+
 def _pages(data):
     """Prefer original line boundaries; split long UTF-8 lines without byte loss."""
     start = 0
@@ -42,7 +93,8 @@ def _review_check_status(plan, observation):
 
 def verification_focus(ctx):
     focus = {key: ctx[key] for key in ("phase", "experiment_id", "implementation_requirements",
-             "entrypoint_smoke", "goal_preflight", "open_blockers") if key in ctx}
+             "entrypoint_smoke", "goal_preflight", "open_blockers", "probe_actions",
+             "probe_revision", "probe_repairs_remaining") if key in ctx}
     if ctx["phase"] == "inspect":
         focus.update({key: ctx[key] for key in ("source_delta", "workspace_paths", "argv",
             "implementation_description") if key in ctx})
@@ -60,6 +112,9 @@ def verification_focus(ctx):
                  result_error=observation.get("check_results_error"), errors=result.get("errors") if bound else None,
                  checks=[{"id": check["id"], "basis": check["basis"], "required": check["required"],
                           "observed": observed.get(check["id"])} for check in (ctx.get("probe_plan") or {}).get("checks", [])])
+    focus["failed_or_missing"] = [check["id"] for check in focus["checks"]
+                                  if (check["observed"] or {}).get("status") not in ("PASS", "MEASURED")]
+    focus["timeout_seconds"] = (ctx.get("probe_plan") or {}).get("timeout_seconds")
     return focus
 
 
@@ -104,7 +159,8 @@ def input_views(request):
             return obj
 
         def json_pages(label, obj):
-            return text_pages(label, json.dumps(readable(obj, label), ensure_ascii=False, indent=2) + "\n")
+            return text_pages(label, json.dumps(readable(obj, label), ensure_ascii=False,
+                indent=0 if compact else 2) + "\n")
 
         compact = (request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION
                    and item.ref.endswith("--verification-context") and isinstance(value, dict))
@@ -149,4 +205,10 @@ def input_views(request):
         if focus:
             advertisements[index].update(start_here=focus["reading_pages"],
                 instruction="Read start_here for this phase and all open blockers. The index locates raw evidence and the report directory. Fetch historical report text with read_verification_report when needed.")
+            if value.get("phase") == "review":
+                # The raw check observations and the executable source stay available
+                # without a detour through the full history or page inventory.
+                for key in ("probe_plan", "probe_evidence"):
+                    if isinstance(overview.get(key), dict) and overview[key].get("reading_pages"):
+                        advertisements[index][key] = overview[key]["reading_pages"][0]
     return files, advertisements

@@ -366,6 +366,7 @@ whole-run or per-expert budgets.
 | `budget.stage_wall_seconds` | Optional positive integer seconds keyed by `GROUNDING`, `EXPERIMENT_DESIGN_IMPLEMENT` or `VERIFY_IMPLEMENTATION`. The hard deadline runs from the first attempt of the same task and includes retries and waits. For Grounding, `budget.roles.grounding-agent.timeout` supplies the limit when this map omits Grounding. The remaining run time caps every attempt. |
 | `budget.agent_invocation.max_cost` | Nonnegative canonical decimal string in USD, such as `"1"` or `"0.5"`. Use a positive allowance for paid work; `"0"` is not unlimited. This limit is separate from total spending. |
 | `budget.agent_invocation.token_enforcement_mode` | `enforce` applies the token allowance; `observe` records token usage without enforcing that token ceiling. Other limits remain active. Keep `enforce` unless observation-only accounting is intentional. |
+| `budget.stage_tokens` | Optional positive integer token targets per invocation. Use an Agent command such as `EXPERIMENT_EXECUTION` or `VERIFY_IMPLEMENTATION` as a key. A phase key such as `VERIFY_IMPLEMENTATION.inspect` or `VERIFY_IMPLEMENTATION.review` overrides the verification target. The effective target cannot exceed the available invocation budget. With `observe`, the monitor counts overruns. With `enforce`, the Host applies its normal token checks when usage arrives. A provider can report a value above the target. |
 
 ## language.yaml
 

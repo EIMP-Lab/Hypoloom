@@ -206,6 +206,15 @@ def _logical_stages(agents, observed_at, state_root, run_id, final_failure_ids=(
         failed = {record["attempt_id"] for record, _, _ in records
             if record.get("state") == "CLOSED" and record.get("terminal_reason") in {"FAILED", "LOST", "TIMED_OUT"}}
         reserved = [charge for charge in charges if charge.source == "declared"]
+        reported = [c for c in charges if c.source not in ("pre_model", "rejected", "declared") and c.tokens is not None]
+        efficiency = {
+            "reported_attempts": len(reported),
+            "pre_model_attempts": sum(c.source == "pre_model" for c in charges),
+            "open_reserved_tokens": sum(c.tokens or 0 for c in reserved if c.state == "OPEN"),
+            "unknown_closed_reserved_tokens": sum(c.tokens or 0 for c in reserved if c.state == "CLOSED"),
+            "over_target_attempts": sum(c.tokens > c.budget["max_tokens"] for c in reported
+                                        if c.budget and type(c.budget.get("max_tokens")) is int),
+        }
         unknown_ids = {charge.attempt_id for charge in reserved}
         observed_unsettled = 0
         for record, value, _ in records:
@@ -245,7 +254,7 @@ def _logical_stages(agents, observed_at, state_root, run_id, final_failure_ids=(
             "cycle": key.get("cycle", task.get("cycle")), "experiment_ordinal": key.get("experiment_ordinal"),
             "state": row.get("state"), "terminal_reason": row.get("terminal_reason"),
             "attempt_id": row["attempt_id"], "command_id": command_id, "attempts": len(records),
-            "failed_attempts": len(failed), "accounting": accounting,
+            "failed_attempts": len(failed), "accounting": accounting, "token_efficiency": efficiency,
             "context_recovery": context_cost,
             "failure_code": reason, "failure_stage": observation.get("failure_stage"),
             "operational_status": "rebuilding_context" if rebuilding else "recovery_exhausted" if final_failure else None,
@@ -268,11 +277,13 @@ def _token_accounting(stages):
 
 
 def research_efficiency(agents, experiments, elapsed):
+    from .agent_budget import confirmed_login_failure
     from .provider_observation import measured_usage
     wire, by_stage, by_model, by_role = Counter(), defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
     shadow = 0
     for row, observation, request in agents:
-        usage = measured_usage(observation)
+        usage = ({"pre_model_attempts": 1} if row.get("state") == "CLOSED" and confirmed_login_failure(observation)
+                 else measured_usage(observation))
         wire.update(usage)
         by_stage[request.get("command") or "unknown"].update(usage)
         by_model[request.get("required_model_identity") or "unknown"].update(usage)
@@ -300,8 +311,10 @@ def research_efficiency(agents, experiments, elapsed):
 def _stage_accounting(stages):
     groups = defaultdict(list)
     for stage in stages:
-        groups[(stage["node"], stage["subkind"])].append(stage)
+        groups[(stage["node"], stage.get("verification_phase") or stage["subkind"])].append(stage)
     return [{"node": node, "subkind": subkind, "accounting": _token_accounting(selected),
+             "efficiency": {key: sum(stage["token_efficiency"][key] for stage in selected)
+                            for key in selected[0]["token_efficiency"]},
              "context_recovery": _context_accounting(selected)}
             for (node, subkind), selected in sorted(groups.items(), key=lambda item: (item[0][0] or "", item[0][1] or ""))]
 

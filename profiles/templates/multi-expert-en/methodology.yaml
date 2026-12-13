@@ -53,6 +53,10 @@ budget:
   experiment_timeout: 1800  # seconds / 秒
   stage_wall_seconds:
     GROUNDING: 1800  # One hard deadline across retries. Verified progress can renew the 600 s window below.
+  # Optional targets per invocation. Choose values from measured usage for your topic.
+  # stage_tokens:
+  #   VERIFY_IMPLEMENTATION.inspect: 60000
+  #   VERIFY_IMPLEMENTATION.review: 40000
   max_experiments: 96
   max_active_hypotheses: 6
   max_active_agents: 3  # Also sets the request concurrency limit for each model.
