@@ -83,7 +83,12 @@ repository root with the exact run ID.
 ./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
 ```
 
-If tmux reports window `@7`, use `tmux select-window -t @7` to switch to it.
+Inside tmux this opens a TUI window. If it reports `@7`, use
+`tmux select-window -t @7` to switch to it. On Linux, if agy omits `TMUX`,
+the launcher checks which pane on the default tmux server started the command.
+It opens a window only when the parent processes identify a single session.
+If you see `tmux_access_denied`, retry from a terminal with access to tmux.
+If you get only a command, run it in an interactive terminal.
 Finished runs remain viewable after the Host exits.
 
 With no arguments it reads immediate `state/*/state.sqlite` stores. One valid
@@ -92,9 +97,8 @@ require your choice. Use an explicit state root for external stores or duplicate
 run IDs. The list shows durable state, not Host liveness. An unreadable store or
 incomplete scan is reported rather than silently choosing another run.
 
-Inside tmux the shortcut opens a new TUI window; outside tmux it returns the
-complete command to paste into an interactive terminal. Add `--json` for the
-existing JSON observer instead, or `--no-web` to disable the TUI's Web listener.
+Add `--json` to print the observer snapshot or `--no-web` to disable the
+TUI's Web listener.
 Init also returns a reusable CC entry and complete terminal command after a
 confirmed Start now. Nothing starts the monitor automatically. Completion
 covers the skill name, not dynamic run IDs or gray prompt suggestions; no CC

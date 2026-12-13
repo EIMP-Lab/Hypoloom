@@ -454,7 +454,11 @@ copy-mode guarantees only the tmux buffer; describe the extra paste plus
 client-selection step when workstation clipboard delivery matters. A
 port collision degrades only Web: the TUI stays usable and its Web access screen
 shows the error and `--web-port 0` recovery. `--no-web` starts no
-listener. When `TMUX` is absent, the launcher starts nothing and prints exactly
+listener. When `TMUX` is absent on Linux, the launcher checks whether its parent
+processes belong to a single session on the default tmux server. A unique
+match opens the window in that session. If the socket is inaccessible,
+`tmux_access_denied` indicates that the shell needs permission to contact tmux.
+Without a unique match, the launcher starts nothing and prints exactly
 one complete, shell-quoted command; return that command to the user for an
 external interactive terminal and do not execute it inside Claude Code.
 If Textual is unavailable, report the existing optional installation hint and

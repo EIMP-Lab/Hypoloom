@@ -67,7 +67,11 @@ Antigravity CLI 中如未显示该指令，可执行 `/skills reload`。也可�
 ./.conda/envs/hypoloom/bin/python -B -m hypoloom.monitor_launch --open RUN_ID --no-web
 ```
 
-如果 tmux 返回窗口编号 `@7`，可用 `tmux select-window -t @7` 切换。
+在 tmux 中，入口会打开新的 TUI 窗口。如果返回窗口编号 `@7`，可用
+`tmux select-window -t @7` 切换。在 Linux 上，即使 agy 的命令环境缺少 `TMUX`，
+启动器也会通过父进程匹配默认 tmux 服务器上的窗格。只有匹配到唯一会话才会自动开窗。
+若提示 `tmux_access_denied`，请在有权访问 tmux 的终端重试。若只返回一条命令，
+请在交互终端执行该完整命令。
 Host 已退出的运行仍可查看。
 
 无参数时，只读取 `state/*/state.sqlite` 中的直接子目录。完整扫描后只有一个有效
@@ -75,8 +79,7 @@ Host 已退出的运行仍可查看。
 `--state-root`。列表显示持久化状态，不代表 Host 在线；状态库不可读或扫描不完整
 时会报告原因，不会静默选择另一个运行。
 
-在 tmux 内会打开新的 TUI 窗口；不在 tmux 内则返回可直接粘贴到交互终端的完整
-命令。加 `--json` 可改用已有 JSON observer，加 `--no-web` 可关闭 TUI 的 Web
+加 `--json` 可改用已有 JSON observer，加 `--no-web` 可关闭 TUI 的 Web
 监听。init 确认 Start now 成功后也会给出可复用的 CC 入口和完整终端命令，不会
 自动启动监控。补全支持技能名称，不承诺动态 run ID 或灰色输入建议；不修改
 CC 的输入历史、设置，也不维护额外的“当前运行”登记文件。

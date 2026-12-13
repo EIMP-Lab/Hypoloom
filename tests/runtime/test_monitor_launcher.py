@@ -87,6 +87,7 @@ def test_launcher_outside_tmux_prints_one_complete_external_command(
     state_root = tmp_path / "state root"
     environment = dict(os.environ)
     environment.pop("TMUX", None)
+    environment["PATH"] = str(tmp_path)  # Parent panes can still identify tmux.
 
     completed = _run_launcher(
         working_directory=working_directory,
@@ -208,6 +209,7 @@ def test_launcher_forwards_nondefault_web_controls(tmp_path: Path) -> None:
     state_root = tmp_path / "state root"
     environment = dict(os.environ)
     environment.pop("TMUX", None)
+    environment["PATH"] = str(tmp_path)
 
     completed = _run_launcher(
         working_directory=working_directory,
