@@ -71,6 +71,7 @@ class _ReviseOnceAgent:
                 and request.task_context.key.cycle == 1):
             candidate = dict(response.typed_candidate or {})
             candidate["update_disposition"] = "REVISE_NEXT_CYCLE"
+            candidate.pop("termination_reason", None)
             return _redigest(replace(response, typed_candidate=candidate))
         return response
 
