@@ -889,6 +889,61 @@ def test_final_report_runs_after_accepted_verdict_before_completing(batch_host):
     assert requested["revision"] < next(row["revision"] for row in transitions if row["command_type"] == "BEGIN_COMPLETION")
 
 
+def test_region_denial_skips_only_the_same_report_route_and_closes_locally(batch_host, monkeypatch):
+    from hypoloom.agent_budget import fold_agent_attempts
+    from hypoloom.domain import AttemptTerminalReason
+    from hypoloom.monitor import build_monitor_snapshot
+    from hypoloom.research_projection import build_research_projection
+
+    host = batch_host
+    calls = []
+    invoke = host.agent.invoke
+    blocker = host._blocked_report_source
+
+    def check_report_route(request):
+        assert blocker(replace(request, required_model_identity="other-model")) is None
+        assert blocker(replace(request, required_adapter_version="other-adapter")) is None
+        return blocker(request)
+
+    def count_calls(request):
+        calls.append(request)
+        return invoke(request)
+
+    def denied(request, response):
+        host._agent_failure(request, AttemptTerminalReason.FAILED, "subscription_region_unsupported",
+            retryable=False, details={"diagnostics": {
+                "auth_mode": "subscription", "runtime_adapter": "antigravity",
+                "subscription_client_error": {"code": "subscription_region_unsupported", "http_status": 400},
+                "provider_diagnostic": "The provider does not support this request location."}})
+
+    monkeypatch.setattr(host.agent, "invoke", count_calls)
+    monkeypatch.setattr(host, "_blocked_report_source", check_report_route)
+    monkeypatch.setattr(host, "_finish_fake_agent", denied)
+    _until(host, lambda: host.store.latest_transition("batch-host")["state"] == "FAILED")
+    assert len(calls) == 1
+    rows = sorted(host.store.list_attempts(), key=lambda row: row["started_at"])
+    assert len(rows) == 2 and all(row["state"] == "CLOSED" for row in rows)
+    report = json.loads(rows[-1]["observation_json"])
+    assert report["request"]["command"] == "FINAL_REPORT" and report["retry_class"] is None
+    assert report["diagnostics"]["blocked_by_attempt_id"] == calls[0].attempt_id
+    charge = next(c for c in fold_agent_attempts(rows) if c.attempt_id == rows[-1]["attempt_id"])
+    assert (charge.source, charge.tokens, charge.turns) == ("pre_model", 0, 0)
+    snapshot = build_monitor_snapshot(host.state_root, "batch-host")
+    assert snapshot.status["goal_verdict"] == "INCONCLUSIVE"
+    assert any("Final report skipped" in notice for notice in snapshot.overview["notices"])
+    files = build_research_projection(host.state_root, "batch-host").files
+    assert "FINAL_REPORT.md" not in files
+    assert b"subscription_region_unsupported" in files["FAILURE_REPORT.md"]
+    assert b"INCONCLUSIVE" in files["FAILURE_REPORT.md"]
+    report_path = host.state_root / "batch-host" / "projection" / "FAILURE_REPORT.md"
+    _until(host, report_path.is_file)
+    assert report_path.read_bytes() == files["FAILURE_REPORT.md"]
+    assert not report_path.with_name("FINAL_REPORT.md").exists()
+    assert len(calls) == 1
+    audit = Oracle(host.store.database_path, host.publisher.root).audit("batch-host")
+    assert audit.ok, audit.to_dict()
+
+
 @pytest.mark.parametrize("batch_host", ["final-report-missing"], indirect=True)
 def test_exhausted_final_report_fails_control_without_erasing_the_accepted_verdict(batch_host):
     host = batch_host

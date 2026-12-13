@@ -201,8 +201,8 @@ def fold_agent_attempts(rows: Iterable[Mapping[str, Any]], *, _observations=None
             source, charge = "rejected_response", reported
         elif state == "CLOSED" and (reported := _reported(observation.get("discarded_response"), tokens_only=tokens_only)) is not None:
             source, charge = "discarded_response", reported
-        elif state == "CLOSED" and observation.get("failure_stage") == "literature_retrieval":
-            # Host retrieval finishes before provider launch. Its durable stage
+        elif state == "CLOSED" and observation.get("failure_stage") in ("literature_retrieval", "subscription_preflight"):
+            # Host preflight finishes before provider launch. Its durable stage
             # establishes zero model use without a synthetic provider response.
             source, charge = "pre_model", (0, 0, Decimal("0"))
         elif state == "CLOSED":

@@ -687,6 +687,14 @@ def build_run_summary(state_root: str | Path, run_id: str, *, facts, transitions
     finish = _time(terminal["created_at"]) if terminal else observed
     created = _time(created_at)
     notices = []
+    missing = next((row["payload"] for row in run_rows if row["payload"].get("report_missing")), None)
+    if terminal and missing:
+        from .diagnostics import terminal_diagnostic_summary
+        source = missing.get("source_attempt_id")
+        failure = next((a["observation"] for a in attempts if a["attempt_id"] == source and a["kind"] == "AGENT"), None)
+        if failure:
+            reason = terminal_diagnostic_summary(failure) or failure.get("failure_code", "unknown")
+            notices.append(f"No final research report. {reason}")
     if created is None:
         first = next((row for row in run_rows if row.get("state") == "CREATED"), None)
         created = _time(first["created_at"]) if first else None
