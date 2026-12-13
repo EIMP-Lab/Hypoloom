@@ -12,16 +12,17 @@ from hypoloom.domain import ResearchContract
 from test_profile_admission import _materialize_expert_loop_pilot_v3
 
 
-@pytest.mark.parametrize('agents,override', [(1, None), (12, None), (12, 2)])
-def test_provider_concurrency_follows_agent_capacity_unless_explicit(agents, override):
+@pytest.mark.parametrize('agents,legacy', [(1, None), (12, None), (12, 2), (2, 12)])
+def test_provider_concurrency_always_follows_agent_capacity(agents, legacy):
     source = documents()
     budget = source['methodology'].setdefault('budget', {})
     budget['max_active_agents'] = agents
-    if override is not None:
-        budget['provider_max_in_flight'] = override
+    if legacy is not None:
+        budget['provider_max_in_flight'] = legacy
     result = project_profile_v4(**source)
     assert not result.issues
-    assert result.projection.methodology['budget']['provider_max_in_flight'] == (override or agents)
+    assert result.projection.methodology['budget']['provider_max_in_flight'] == agents
+    assert budget.get('provider_max_in_flight') == legacy
 
 
 @pytest.mark.parametrize("port", [0, 8766, 65535])

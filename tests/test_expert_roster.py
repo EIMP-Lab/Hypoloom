@@ -6,6 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -17,6 +20,7 @@ from hypoloom.oracle import _read_goal_component_contract
 from hypoloom.policy import ComponentSnapshot, PolicySnapshot, ProposalSnapshot, ResearchPolicy
 from hypoloom.profile_admission import admit_profile
 from hypoloom.profile_v4 import project_profile_v4
+from hypoloom.provider_traffic import for_run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +33,7 @@ def roster_source(count, language="en"):
     source["experts"]["experts"] = [
         {**copy.deepcopy(expert), "name": f"researcher-{i + 1}"} for i in range(count)]
     source["methodology"]["budget"].update(max_active_agents=1, max_active_processes=1,
-        max_active_reviews=1, provider_max_in_flight=1)
+        max_active_reviews=1)
     return source
 
 
@@ -129,6 +133,48 @@ def test_domain_policy_and_independent_audit_keep_identity_checks(bindings, inva
             roster=tuple(item["id"] for item in document["roles"]), components=(
                 ComponentSnapshot(component_id="primary.goal", tier="primary", owner_role="researcher-1",
                     proposals=(ProposalSnapshot(role="researcher-1"),)),))
+
+
+@pytest.mark.parametrize("legacy", [None, 4, 12])
+def test_per_model_concurrency_inherits_agent_limit(bindings, legacy):
+    source = roster_source(2)
+    budget = source["methodology"]["budget"]
+    budget.update(max_active_agents=8, provider_rpm_limit=60)
+    if legacy is not None:
+        budget["provider_max_in_flight"] = legacy
+    report = preview(source, bindings)
+    assert report.admitted, report.blockers
+    frozen = report.create_run_payload["research_contract"]["budget"]
+    assert frozen["provider_max_in_flight"] == frozen["max_active_agents"] == 8
+    assert frozen["provider_rpm_limit"] == 60
+    warnings = [w for w in report.warnings if w.location == "methodology.yaml.budget.provider_max_in_flight"]
+    assert [w.code for w in warnings] == ([] if legacy is None else ["legacy_budget_field"])
+
+
+@pytest.mark.parametrize("invalid", [0, True, "4"])
+def test_invalid_legacy_concurrency_is_rejected(bindings, invalid):
+    source = roster_source(2)
+    source["methodology"]["budget"]["provider_max_in_flight"] = invalid
+    report = preview(source, bindings)
+    assert not report.admitted
+    assert any(b.location == "methodology.yaml.budget.provider_max_in_flight" for b in report.blockers)
+
+
+@pytest.mark.parametrize("legacy", [4, 12])
+def test_runtime_uses_agent_limit_even_with_stale_provider_limit(legacy):
+    budget = {"max_active_agents": 8, "provider_max_in_flight": legacy}
+    host = SimpleNamespace(_provider_traffic={}, generation=1, store=SimpleNamespace(inspect=lambda *_: []),
+        _research_contract=lambda _: SimpleNamespace(document={"budget": budget}))
+    traffic = for_run(host, "run")
+    assert traffic.snapshot()["limits"]["in_flight"] == 8
+    request = dict(model="shared", owner=("run", "grounding"), connection=None, cancelled=threading.Event())
+    tickets = [traffic.acquire(**request, deadline=time.monotonic() + 1) for _ in range(8)]
+    assert traffic.snapshot()["by_model"]["shared"]["in_flight"] == 8
+    with pytest.raises(TimeoutError):
+        traffic.acquire(**request, deadline=time.monotonic() + 0.02)
+    for ticket in tickets:
+        traffic.finish(ticket, {})
+    assert traffic.snapshot()["in_flight"] == 0
 
 
 def test_omitted_capacity_defaults_keep_existing_fork_based_semantics():

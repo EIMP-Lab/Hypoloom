@@ -211,7 +211,7 @@ def test_native_six_transient_429s_recover_without_operator_and_finish_cpu(tmp_p
             if scheduled_mode:
                 assert {row['command_id'] for row in controls} == {'scheduled-retry', 'provider-scheduled-scheduled-retry'}
                 assert host._provider_retry_status(run_id)['scheduled_retry'] is None
-            assert max_in_flight <= payload['research_contract']['budget']['provider_max_in_flight'] and 0 < max_rpm <= 60
+            assert max_in_flight <= payload['research_contract']['budget']['max_active_agents'] and 0 < max_rpm <= 60
             assert traffic['in_flight'] == traffic['queued'] == 0
             assert traffic['rpm'] == traffic['grounding']['rpm'] + traffic['other']['rpm'] + sum(v['rpm'] for v in traffic['by_expert'].values())
             assert traffic['rpm'] == sum(v['rpm'] for v in traffic['by_attempt'].values())

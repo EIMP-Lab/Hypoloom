@@ -372,7 +372,8 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
     default_effect_capacity = max(1, sum(value if type(value) is int and value > 0 else 1 for value in fork_limits))
     for field in ("max_active_agents", "max_active_processes", "max_active_reviews"):
         budget.setdefault(field, default_effect_capacity)
-    budget.setdefault("provider_max_in_flight", budget["max_active_agents"])
+    # Keep the derived value for existing contract readers.
+    budget["provider_max_in_flight"] = budget["max_active_agents"]
     budget_warnings = []
     aliases = ((safety, "total_budget_usd", "total_budget_usd", "safety.yaml", 1),
         (safety, "per_expert_budget_usd", "per_expert_budget_usd", "safety.yaml", 1),

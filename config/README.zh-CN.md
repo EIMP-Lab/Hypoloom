@@ -90,10 +90,9 @@ metric:
 ## experts.yaml
 
 至少配置一位专家，各专家 ID 必须唯一；专家总数没有固定上限。专家共享运行的
-Agent、Process、评审和模型请求并发配额，增加专家无需增加同时执行的名额。
-扩大名单时，若要保持资源用量，应显式配置这些并发值。省略时，Agent、Process
-和评审并发默认取各专家有效 `max_forks` 之和，模型请求并发默认跟随 Agent
-并发。模板中的三位专家只是示例。
+Agent、Process 和评审名额。扩大名单时，若要保持资源用量，应显式配置这三项
+并发上限。省略时，三项上限默认取各专家有效 `max_forks` 之和。每个模型的请求
+并发上限始终与 Agent 并发上限相同。模板中的三位专家只是示例。
 
 定义专家名单及各专家继承的默认设置。
 
@@ -222,9 +221,8 @@ budget:
     GROUNDING: 1800
   max_experiments: 96
   max_active_hypotheses: 6
-  max_active_agents: 3
+  max_active_agents: 3  # 每个模型的请求并发上限也取此值。
   provider_rpm_limit: 60  # 本运行每个模型的请求份额，不代表已知的账号限额。
-  # provider_max_in_flight: 3  # 可选覆盖；省略时跟随 max_active_agents。
   max_active_processes: 2
   max_active_reviews: 3
   max_retries: 2
@@ -315,9 +313,8 @@ GPU 预留量也允许为零。
 | `budget.experiment_timeout` | 单次实验 Process 的最长运行时间，单位为秒；模板为 1800。 |
 | `budget.max_experiments` | 整个运行的实验数量上限。 |
 | `budget.max_active_hypotheses` | 同时活跃的假设数量上限。 |
-| `budget.max_active_agents` | 并发 Agent 上限，包括提案论证任务和阅读助手；等待中的父 Agent 仍占名额。 |
+| `budget.max_active_agents` | 本运行的 Agent 总并发上限，也是每个模型的请求并发上限。提案论证任务、阅读助手和等待中的父 Agent 都占用 Agent 名额。 |
 | `budget.provider_rpm_limit` | 本运行分配给每个模型的每分钟请求份额，不是自动探测到的账号总限额。 |
-| `budget.provider_max_in_flight` | 可选的供应商请求并发上限；模板省略时跟随 `max_active_agents`。 |
 | `budget.max_active_processes` | 并发实验 Process 上限。 |
 | `budget.max_active_reviews` | 并发 Review 上限。 |
 | `budget.max_retries` | 可重试的模型／输出失败后的额外尝试次数；`2` 表示初次尝试之外最多重试两次。 |

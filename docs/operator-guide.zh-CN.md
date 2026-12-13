@@ -44,6 +44,9 @@ scope 回退无法自动重启失败的 Host。`Linger=no` 限制最后一个登
 费用/时间/实验限制。`max_cost` 是单次调用额度;总额与每专家 USD 上限是独立的。
 未知费用保留其预留额。
 
+`budget.max_active_agents` 限制所有模型共享的 Agent 总并发数。每个模型的请求
+并发上限也取此值。每个模型每分钟的请求上限由 `budget.provider_rpm_limit` 单独设置。
+
 OpenAlex 需要一个显式选择的已有 mode-0600 密钥文件。HTTP(S) 访问、Poppler 路径
 和响应/PDF 上限一并审阅。通知需要单独显式批准接收方/传输方式,公开模板默认
 关闭。见 [通知指南](guides/notifications.zh-CN.md)。

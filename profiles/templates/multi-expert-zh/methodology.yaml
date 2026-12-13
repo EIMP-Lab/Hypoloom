@@ -55,9 +55,8 @@ budget:
     GROUNDING: 1800  # 各次重试共享此硬时限。通过新的框架检查可以续展下方的 600 秒进展时限。
   max_experiments: 96
   max_active_hypotheses: 6
-  max_active_agents: 3
+  max_active_agents: 3  # 每个模型的请求并发上限也取此值。
   provider_rpm_limit: 60  # 本运行每个模型的请求份额，不代表已知的账号限额。
-  # provider_max_in_flight: 3  # 可选覆盖；省略时跟随 max_active_agents。
   max_active_processes: 2
   max_active_reviews: 3
   max_retries: 2

@@ -259,6 +259,18 @@ def admit_profile(
     v3_projection: ProfileV3Projection | None = None
     v4_projection: ProfileV4Projection | None = None
     warnings: list[ProfileBlocker] = []
+    budget = methodology.get("budget")
+    if isinstance(budget, Mapping) and "provider_max_in_flight" in budget:
+        # Retire the override before projecting any supported Profile version.
+        budget = dict(budget)
+        previous = budget.pop("provider_max_in_flight")
+        location = "methodology.yaml.budget.provider_max_in_flight"
+        if type(previous) is not int or previous <= 0:
+            block("contract_invalid_value", location, "expected a positive integer")
+        else:
+            warnings.append(ProfileBlocker("legacy_budget_field", location,
+                "Remove this ignored setting. Per-model concurrency now follows budget.max_active_agents."))
+        documents["methodology.yaml"] = {**methodology, "budget": budget}
     profile_contract_version = 1
     successor_controls: dict[str, object] | None = None
     if profile_v3:

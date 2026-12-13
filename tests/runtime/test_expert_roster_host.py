@@ -67,7 +67,7 @@ def roster_payload(tmp_path, run_id, count):
     settings["experts"]["defaults"].update(max_forks=1, max_hypotheses_per_round=1)
     settings["methodology"]["inner_loop"]["max_iterations_per_hypothesis"] = 1
     contract["budget"].update(max_experiments=count * 2, max_active_agents=2,
-        max_active_processes=1, max_active_reviews=1, provider_max_in_flight=1)
+        max_active_processes=1, max_active_reviews=1)
     return payload, identities
 
 

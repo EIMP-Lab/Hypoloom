@@ -79,8 +79,9 @@ Host 读取原私有文件，凭据明文不会进入 Agent 输入。不要通�
 | `wallclock_hours` | 运行时限，单位为小时 |
 | `experiment_timeout` | 单次实验时限，单位为秒 |
 | `agent_invocation` | 单次模型调用限制 |
-| `max_active_agents`、`max_active_processes`、`max_active_reviews` | 各类任务的独立并发上限 |
-| `provider_rpm_limit`、`provider_max_in_flight` | 按模型分配的请求速率与并发上限 |
+| `max_active_agents` | 所有模型共享的 Agent 总并发上限。每个模型的请求并发上限也取此值。 |
+| `max_active_processes`、`max_active_reviews` | 实验进程和评审各自的并发上限 |
+| `provider_rpm_limit` | 每个模型每分钟的请求上限 |
 
 专家名单至少包含一位且 ID 唯一，总人数没有固定上限。并发和预算仍独立限制
 资源用量；默认并发规则见[专家配置](../config/README.zh-CN.md#expertsyaml)。
@@ -171,9 +172,8 @@ Host 文件参数；冲突的凭据来源会被拒绝。配置校验不访问模
 
 当前模板将费用和时限放在 `methodology.yaml.budget`。旧 safety 费用／超时字段和
 goal 总时限字段仍可单独使用，并提示迁移；两处重复声明同一限制会报错，即使数值相同。
-已有 Profile 和运行不自动改写。`provider_rpm_limit` 默认 60，
-`provider_max_in_flight` 省略时跟随 `max_active_agents`。这些值限制本运行每模型
-的请求，不代表已查询服务提供方的账户额度。
+已有 Profile 和运行不自动改写。`provider_rpm_limit` 默认 60。每个模型的请求
+并发上限都取 `max_active_agents`，准入时会提示并忽略旧的 `provider_max_in_flight` 设置。
 
 ### 运行时边界
 

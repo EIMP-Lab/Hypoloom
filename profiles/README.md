@@ -90,8 +90,9 @@ Configure resource, time and cost limits under `methodology.yaml.budget`:
 | `wallclock_hours` | Run time limit in hours |
 | `experiment_timeout` | Per-experiment time limit in seconds |
 | `agent_invocation` | Per-call limits |
-| `max_active_agents`, `max_active_processes`, `max_active_reviews` | Independent concurrency ceilings |
-| `provider_rpm_limit`, `provider_max_in_flight` | Request rate and concurrency per model |
+| `max_active_agents` | Total concurrent Agents across models. Each model inherits this limit for concurrent requests. |
+| `max_active_processes`, `max_active_reviews` | Separate Process and Review limits |
+| `provider_rpm_limit` | Requests per minute per model |
 
 Expert rosters require at least one member with a unique ID and have no fixed
 upper size limit. Concurrency and budgets remain independent limits; see
@@ -201,8 +202,8 @@ Current templates place financial and time limits in `methodology.yaml.budget`.
 Legacy safety cost/timeout and goal wall-clock fields remain individually
 supported with a migration warning. Declaring the same bound in both locations
 is an error, even when values match; existing Profiles and runs are not rewritten.
-The default `provider_rpm_limit` is 60; omitted `provider_max_in_flight` follows
-`max_active_agents`. These are per-run, per-model limits, not provider quota checks.
+The default `provider_rpm_limit` is 60. Each model inherits `max_active_agents`
+for concurrent requests. Admission warns and ignores the old `provider_max_in_flight` setting.
 
 ### Runtime boundaries
 

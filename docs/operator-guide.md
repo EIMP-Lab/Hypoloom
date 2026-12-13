@@ -51,6 +51,10 @@ bounds and `token_enforcement_mode` must match the Host. Token observe mode
 preserves cost/time/experiment limits. `max_cost` is per invocation; total and
 per-expert USD caps are separate. Unknown charges retain reservations.
 
+`budget.max_active_agents` limits the total number of concurrent Agents across
+models. Each model inherits this limit for concurrent requests. Set its
+request rate separately with `budget.provider_rpm_limit`.
+
 OpenAlex requires an explicitly selected existing mode-0600 key file. Review
 HTTP(S) access, Poppler paths and response/PDF limits together. Notifications
 require separate explicit recipient/transport approval and are disabled in
