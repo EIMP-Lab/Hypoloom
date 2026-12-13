@@ -68,6 +68,8 @@ records and maintainer context. For the public version, see
   can opt in separately.
 - The preview shows each provider's route and checks Codex models against the
   local catalog. The TUI and Web show each attempt's proxy mode.
+- For new runs, TUI and Web show [the latest measured input for subscription agents](docs/guides/context-management.md#subscription-context-readings)
+  as a fraction of the working window. Cumulative token counts remain separate.
 - [Antigravity diagnostics](docs/guides/agent-runtimes.md#antigravity-subscription-errors)
   distinguish regional restrictions from temporary service failures. If the
   final report fails, check `FAILURE_REPORT.md` in the run's projection.

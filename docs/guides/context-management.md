@@ -44,6 +44,33 @@ the same task's previously authorized paper sources. Optional
 it is working material, not accepted parser source. Unwritten reasoning cannot
 be recovered. Ordinary nodes still cannot write expert MEMORY.md.
 
+## Subscription context readings
+
+New runs collect readings automatically with the existing Profile. TUI expert
+cards and Web task bars show the latest measured model input. TUI attempt
+details and Web tooltips include its source and observation time. For example,
+84,000 input tokens occupy 42% of a 200,000-token working window. Tool results,
+generation and internal processing can change the context between samples.
+The CLI's reported window appears separately. The working limit stays fixed at launch.
+
+| Subscription client | Single input measurement | Cache handling |
+| --- | --- | --- |
+| Antigravity | Completed `agent_response` step | Add the step's cache reads |
+| Codex | Current thread's `last_token_usage` | Input already includes cache reads |
+| Claude Code | Main assistant message's `usage` | Add cache reads and writes |
+
+Each fresh CLI invocation and each recognized compaction boundary clears the
+previous reading. With no single input measurement, `≈` indicates a conservative
+estimate from the visible prompt's UTF-8 byte length. It carries no percentage.
+Missing data appears as `—`. Older runs retain their frozen Host. Cumulative
+totals cannot reconstruct individual requests.
+
+Codex subscription rollouts stay on the attempt's private memory filesystem
+and disappear when the sandbox exits. Only selected counters, timestamps and
+status reach the monitor. Native events and account identifiers stay inside
+the sandbox. The terminal CLI meter still settles subscription budgets.
+Context readings have no effect on charges or API relay admission checks.
+
 ## Working limits
 
 The renderer and existing relay share one policy. The relay checks complete

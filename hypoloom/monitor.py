@@ -31,6 +31,7 @@ from .agent_aci import (
     AgentRequest,
     AgentResponse,
     EXPERT_LOOP_ACI_SCHEMA_VERSION,
+    subscription_adapter,
     validate_postflight,
 )
 from .collaboration import derive_rendezvous_records
@@ -763,6 +764,37 @@ def _transcript_context_tokens(transcript: Path) -> int | None:
     return None
 
 
+def _subscription_attempt(attempt, adapter, directory, observation, policy):
+    from .context_observation import subscription_projection
+    from .subscription_context import SNAPSHOT, read_snapshot
+
+    # Closed attempts belong to their frozen diagnostics. In particular, a
+    # later CLI process can never supply a missing reading for an old attempt.
+    sample = None
+    size = None
+    if attempt.state == "OPEN":
+        sample = read_snapshot(directory / SNAPSHOT, adapter)
+        if sample is None:
+            prompt = directory / "prompt.txt"
+            try:
+                if not prompt.is_symlink() and prompt.is_file():
+                    size = prompt.stat().st_size
+            except OSError:
+                pass
+    else:
+        if (attempt.context or {}).get("subscription_adapter"):
+            return attempt
+        diagnostics = observation.get("diagnostics") or {}
+        if diagnostics.get("usage_source") == "native_cli":
+            size = diagnostics.get("prompt_bytes")
+    context, metrics = subscription_projection(adapter, policy, sample, prompt_bytes=size)
+    return replace(attempt, context=context, context_tokens=context["input_tokens"],
+                   context_source=context["source"], context_observation=metrics,
+                   context_window_tokens=context.get("effective_context_tokens"),
+                   context_window_source=context.get("window_source"),
+                   operational_status="compacting" if sample and sample["compacting"] else attempt.operational_status)
+
+
 def _with_live_attempt_context(
     root: Path,
     run_id: str,
@@ -775,37 +807,47 @@ def _with_live_attempt_context(
             rendered.append(attempt)
             continue
         observation = observations.get(attempt.attempt_id)
+        directory = root / "diagnostics" / "agents" / run_id / attempt.attempt_id
+        if (attempt.state == "OPEN" and observation is not None and attempt.command in AUTHORING_STAGES
+                and observation.get("request", {}).get("schema_version", 0) >= 44):
+            try:
+                with (directory / "authoring-status.json").open("rb") as stream:
+                    current = json.loads(stream.read(8192))
+                attempt = replace(attempt, authoring=authoring_status({}, current))
+            except (OSError, ValueError):
+                pass  # The first Host check might still be pending.
+        policy = None
+        if observation is not None:
+            from .context_management import context_policy
+            request = observation.get("request", {})
+            version = request.get("required_adapter_version")
+            subscription = subscription_adapter(version)
+            # A retained attempt can already have the complete frozen policy.
+            policy = attempt.context if subscription else None
+            try:
+                if not policy and request.get("schema_version", 0) >= 24:
+                    policy = context_policy(AgentRequest.from_dict(request))
+            except (AgentACIError, KeyError, TypeError, ValueError):
+                policy = None  # Missing old observation is not a capacity claim.
+            if subscription:
+                rendered.append(_subscription_attempt(attempt, version.split("-")[0], directory, observation, policy))
+                continue
         if attempt.state == "OPEN" and observation is not None:
-            if observation.get("request", {}).get("schema_version", 0) >= 44 and attempt.command in AUTHORING_STAGES:
-                progress_path = root / "diagnostics" / "agents" / run_id / attempt.attempt_id / "authoring-status.json"
-                try:
-                    with progress_path.open("rb") as stream:
-                        current = json.loads(stream.read(8192))
-                    attempt = replace(attempt, authoring=authoring_status({}, current))
-                except (OSError, ValueError):
-                    pass  # The first Host check might still be pending.
-            from .context_observation import read_transcript_metrics, read_native_status, read_native_events
+            from .context_observation import read_native_events, read_native_status, read_transcript_metrics
             transcript = _session_transcript_path(root, run_id, observation)
             metrics = read_transcript_metrics(transcript, attempt.session_id, attempt.started_at,
                 [item["ref"] for item in observation.get("request", {}).get("input_artifacts", [])],
                 limit=_TRANSCRIPT_TAIL_BYTES) if transcript is not None else {"coverage": "unavailable"}
-            metrics = read_native_events(root / "diagnostics" / "agents" / run_id / attempt.attempt_id / "stdout.log", metrics,
+            metrics = read_native_events(directory / "stdout.log", metrics,
                 model=observation.get("request", {}).get("required_model_identity"))
-            native = read_native_status(root / "diagnostics" / "agents" / run_id / attempt.attempt_id / "stdout.log")
+            native = read_native_status(directory / "stdout.log")
             attempt = replace(attempt, context_observation=metrics,
                 operational_status=native or attempt.operational_status)
-        policy = None
         if observation is not None:
-            from .context_management import context_policy, latest_context
+            from .context_management import latest_context
             from .provider_observation import read_exchanges
-            try:
-                if observation.get("request", {}).get("schema_version", 0) >= 24:
-                    policy = context_policy(AgentRequest.from_dict(observation["request"]))
-            except (AgentACIError, KeyError, TypeError, ValueError):
-                policy = None  # Missing old observation is not a capacity claim.
             current_context = observation.get("request", {}).get("schema_version", 0) >= 25
-            context = latest_context(read_exchanges(root / "diagnostics" / "agents" / run_id
-                / attempt.attempt_id / "provider", latest_generation_only=not current_context,
+            context = latest_context(read_exchanges(directory / "provider", latest_generation_only=not current_context,
                 latest_context_only=current_context,
                 input_usage_semantics=(policy or {}).get("input_usage_semantics", "separate_cache")), policy)
             tokens = context.get("input_tokens")

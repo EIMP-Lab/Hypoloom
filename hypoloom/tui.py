@@ -972,6 +972,21 @@ def _activity_light(counts, *, active, confirmed, color, animate=True):
     return f"[{color}]●[/]"
 
 
+def _subscription_input(attempt, *, detail=False):
+    context = attempt.context or {}
+    tokens, limit = attempt.context_tokens, attempt.context_window_tokens
+    if tokens is None:
+        estimate = context.get("prompt_estimated_input_tokens")
+        if estimate is None:
+            return tr("Latest measured context: unavailable")
+        return tr("Prompt only ≈{0} tokens · context unavailable", _compact(estimate))
+    value = _value(tokens) if detail else _compact(tokens)
+    if limit:
+        return tr("Last input {0} / {1} · {2}% of working limit", value,
+                  _value(limit) if detail else _compact(limit), f"{100 * tokens / limit:.1f}")
+    return tr("Last input {0} tokens · working limit unknown", value)
+
+
 class ExpertsPanel(CockpitPanel):
     _pulse_snapshot = None
     _pulse_role_filter = ""
@@ -992,6 +1007,8 @@ class ExpertsPanel(CockpitPanel):
         lines = []
         cards = []
         overview = snapshot.overview or {}
+        readings = {a.attempt_id: _subscription_input(a) for a in snapshot.attempts
+                    if a.state == "OPEN" and (a.context or {}).get("subscription_adapter")}
         traffic = _live_traffic(snapshot)
         confirmed = _has_host_status(snapshot) or overview.get("host_observation", {}).get("availability") == "responded"
         def light(counts, active, color):
@@ -1019,6 +1036,8 @@ class ExpertsPanel(CockpitPanel):
                 _duration(grounding.get("elapsed_seconds")), _count(grounding.get("active_readers")))]
         for stage in grounding.get("activity", []):
             grounding_lines.append(f"  {_value(stage.get('node'))} · {_stage_badge(stage, overview.get('host_observation', {}).get('availability', 'unconfirmed'))}")
+            if reading := readings.get(stage.get("attempt_id")):
+                grounding_lines.append("  " + reading)
         grounding_lines.extend(("", *_reliability_lines(grounding.get("reliability"))))
         for key, title in (("global_tasks", tr("GLOBAL TASKS")), ("unknown_tasks", tr("OWNERSHIP UNKNOWN"))):
             group = overview.get("other_global_tasks", overview.get(key, {})) if key == "global_tasks" else overview.get(key, {})
@@ -1035,6 +1054,8 @@ class ExpertsPanel(CockpitPanel):
             for stage in group.get("activity", []):
                 lines.append(f"  {_value(stage.get('node'))} · {_stage_badge(stage, overview.get('host_observation', {}).get('availability', 'unconfirmed'))} "
                              f"· {_duration(stage.get('elapsed_seconds'))}")
+                if reading := readings.get(stage.get("attempt_id")):
+                    lines.append("  " + reading)
         sharing = overview.get("grounding_sharing", {})
         if sharing.get("state") == "accepted":
             supplied = sum(item.get("provided", False) for item in sharing.get("experts", []))
@@ -1090,6 +1111,8 @@ class ExpertsPanel(CockpitPanel):
                 kind = " job" if stage.get("kind") == "PROCESS" else ""
                 card.append(f"  {node}{kind} · {_short_text(scope, limit=28)} · {_stage_badge(stage, host)} "
                     f"· {_duration(stage.get('elapsed_seconds'))}")
+                if reading := readings.get(stage.get("attempt_id")):
+                    card.append("  " + reading)
                 if stage.get("operational_status") == "recovery_exhausted":
                     card.append(tr(
                         "  {0} attempts · automatic recovery ended · d details",
@@ -1127,6 +1150,9 @@ class ExpertsPanel(CockpitPanel):
             verifier.get('state') in {'active', 'probing'}, '#b695da')
         verifier_text = f"{verifier_light} ✓ [b #b695da]Verifier[/]\n" + "\n".join(
             escape(line) for line in _verification_summary_lines(verifier, host_available=confirmed))
+        for identity in verifier.get("attempt_ids", []):
+            if reading := readings.get(identity):
+                verifier_text += "\n  " + reading
         rendered = [Panel(Text.from_markup(grounding_text), title=tr("Grounding Agent"), border_style="#24566a", padding=(0, 1)),
             Panel(Text.from_markup(verifier_text), title="Verifier", border_style="#76558e", padding=(0, 1)),
             Text.from_markup("\n".join(lines))]
@@ -1476,7 +1502,20 @@ class AttemptsPanel(CockpitPanel):
                 if authoring.get("repeated_errors"):
                     lines.append(tr("   Repeated validation errors {0}", authoring["repeated_errors"]))
                 context = attempt.context or {}
-                if "current_request_exchange" in context:
+                if context.get("subscription_adapter"):
+                    lines.append("   " + _subscription_input(attempt, detail=True))
+                    if context.get("sample_time_ms") and attempt.context_source:
+                        source = {"antigravity_step": tr("AGY model step"), "codex_last_usage": tr("Codex last request"),
+                                  "claude_assistant": tr("Claude Code assistant message")}.get(attempt.context_source)
+                        lines.append("   " + tr("{0} · observed {1}", source or _value(attempt.context_source),
+                                                 _service_time(context["sample_time_ms"] / 1000)))
+                    elif context.get("prompt_estimated_input_tokens"):
+                        lines.append("   " + tr("Conservative UTF-8 byte estimate for the visible prompt"))
+                    if context.get("reported_context_window_tokens"):
+                        lines.append("   " + tr("CLI reported window · {0} tokens", context["reported_context_window_tokens"]))
+                    if attempt.operational_status == "compacting":
+                        lines.append("   " + tr("Native CLI last reported: compacting"))
+                elif "current_request_exchange" in context:
                     lines.append(tr(
                         "   current request exchange={0} · provider input={1} · source={2}",
                         _value(context.get('current_request_exchange')),
@@ -1515,7 +1554,7 @@ class AttemptsPanel(CockpitPanel):
                     _value(attempt.cumulative_tokens),
                 ))
                 metrics = attempt.context_observation or {}
-                if context.get("cc_window_source"):
+                if context.get("cc_window_source") and not context.get("subscription_adapter"):
                     lines.append(tr("   CC window={0} ({1}) · work={2} · metadata={3} · provider total/input={4}/{5} · compact={6}",
                         _value(context.get("cc_context_tokens")), tr(context.get("cc_window_source")),
                         tr(context.get("working_context_mode")), tr(context.get("metadata_status")),

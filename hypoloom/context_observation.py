@@ -15,6 +15,36 @@ import re
 from pathlib import Path
 
 
+def subscription_projection(adapter, policy, snapshot, *, prompt_bytes=None):
+    """Separate the latest measured input, the prompt-only estimate and the working limit."""
+    from .subscription_context import SOURCES
+
+    sample = snapshot or {}
+    tokens = sample.get("input_tokens")
+    context = {**(policy or {}), "subscription_adapter": adapter,
+               "input_tokens": tokens, "source": SOURCES[adapter] if tokens is not None else None}
+    if tokens is not None:
+        context.update(last_observed_input_tokens=tokens, sample_time_ms=sample["sample_time_ms"],
+                       cache_read_input_tokens=sample.get("cache_read_input_tokens"),
+                       cache_creation_input_tokens=sample.get("cache_creation_input_tokens"))
+    if window := sample.get("reported_context_window_tokens"):
+        context["reported_context_window_tokens"] = window
+    size = sample.get("prompt_bytes", prompt_bytes)
+    if type(size) is int and 0 < size < 2**53:
+        # Same conservative byte heuristic as the relay, but only for the
+        # visible prompt. No estimate of hidden history or capacity admission.
+        context.update(prompt_estimated_input_tokens=size, prompt_estimate_source="utf8_bytes_conservative_estimate")
+    metrics = {"coverage": "partial" if sample else "unavailable"}
+    if "compaction_starts" in sample:
+        metrics.update(native_compaction_started_count=sample["compaction_starts"],
+                       native_compaction_start_coverage="explicit_events_only",
+                       native_compaction_completion_unobserved=sample["compacting"])
+    if "compactions" in sample:
+        metrics.update(native_compaction_count=sample["compactions"],
+                       native_compaction_duration_unknown=sample["compactions"])
+    return context, metrics
+
+
 def _rows(content):
     for line in content.splitlines():
         try:

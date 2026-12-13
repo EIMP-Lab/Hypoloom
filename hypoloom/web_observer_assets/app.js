@@ -1893,6 +1893,31 @@
     return entry;
   }
 
+  function subscriptionInput(attempt) {
+    const context = attempt.context || {};
+    const tokens = attempt.context_tokens, limit = attempt.context_window_tokens;
+    const measured = Number.isSafeInteger(tokens) && tokens >= 0;
+    const percent = measured && Number.isSafeInteger(limit) && limit > 0 ? (100 * tokens / limit).toFixed(1) : null;
+    const estimate = !measured && Number.isSafeInteger(context.prompt_estimated_input_tokens)
+      ? compactNumber(context.prompt_estimated_input_tokens) : null;
+    const lines = [];
+    if (measured) {
+      lines.push(percent !== null ? t("Last input {0} / {1} · {2}% of working limit", tokens, limit, percent)
+        : t("Last input {0} tokens · working limit unknown", tokens));
+      const sources = {antigravity_step: t("AGY model step"), codex_last_usage: t("Codex last request"),
+        claude_assistant: t("Claude Code assistant message")};
+      if (context.sample_time_ms) lines.push(t("{0} · observed {1}", sources[attempt.context_source] || t("unknown source"), formatTimestamp(context.sample_time_ms / 1000)));
+    } else if (estimate !== null) {
+      lines.push(t("Prompt only ≈{0} tokens · context unavailable", estimate),
+        t("Conservative UTF-8 byte estimate for the visible prompt"));
+    } else {
+      lines.push(t("Latest measured context: unavailable"));
+    }
+    if (context.reported_context_window_tokens) lines.push(t("CLI reported window · {0} tokens", context.reported_context_window_tokens));
+    return {lines, value: measured ? compactNumber(tokens) + (percent !== null ? " · " + percent + "%" : "")
+      : estimate !== null ? t("Prompt ≈{0}", estimate) : "—"};
+  }
+
   function updateWorkingTile(entry, attempt, label, hostResponded, observedAt) {
     const {tile, fill, indicator, value} = entry;
     tile.classList.toggle("host-unconfirmed", !hostResponded);
@@ -1905,6 +1930,8 @@
     tile.classList.toggle("leader", attempt.command === "LEADER");
     const isProcess = attempt.kind === "PROCESS";
     const context = attempt.context || {};
+    const subscription = !isProcess && context.subscription_adapter ? subscriptionInput(attempt) : null;
+    tile.classList.toggle("subscription", Boolean(subscription));
     const separatedContext = Object.prototype.hasOwnProperty.call(context, "current_request_exchange");
     const known = !isProcess && Number.isInteger(attempt.context_tokens) && attempt.context_tokens >= 0;
     const priorKnown = separatedContext && Number.isInteger(context.last_observed_input_tokens) && context.last_observed_input_tokens >= 0;
@@ -1915,14 +1942,15 @@
     const valueText = isProcess ? compactDuration(elapsed) : measuredTokens !== null ? compactNumber(measuredTokens) : "—";
     const measuredLabel = measuredTokens !== null ? t("Latest measured context: {0} tokens", measuredTokens) : t("Latest measured context: unavailable");
     const compacting = !isProcess && attempt.operational_status === "compacting";
-    value.textContent = valueText;
+    value.textContent = subscription ? subscription.value : valueText;
     indicator.textContent = compacting ? "↻" : "";
     fill.style.width = measuredTokens !== null && limit ? `${Math.min(100, Math.round((measuredTokens / limit) * 1000) / 10)}%` : "0%";
     const lines = [t("{0} · attempt {1}", label, attempt.attempt_id)];
     if (isProcess) {
       lines.push(t("elapsed {0} · OPEN is durable state, not process liveness", compactDuration(elapsed)));
     } else {
-      lines.push(measuredLabel);
+      if (subscription) lines.push(...subscription.lines);
+      else lines.push(measuredLabel);
       lines.push(limit ? t("Effective context limit: {0} tokens · bar denominator before reserves", limit)
         : t("Effective context limit: unavailable"));
       if (separatedContext) {
@@ -1934,13 +1962,13 @@
         lines.push(t("Current request estimate: {0} · {1}", Number.isInteger(estimate) ? compactNumber(estimate) : "unknown", estimateSources[context.current_request_estimate_source] || context.current_request_estimate_source || t("unknown source")));
         if (typeof context.current_request_fits === "boolean") lines.push(t("Current request capacity check: {0} input allowance", context.current_request_fits ? "within" : "exceeds"));
         if (context.current_request_estimate_reason) lines.push(t("Estimate basis: {0}", context.current_request_estimate_reason));
-      } else {
+      } else if (!subscription) {
         lines.push(!known ? t("no context reading yet")
           : t("last input {0}{1} · {2}", compactNumber(attempt.context_tokens), limit ? t(" / {0} working context limit", compactNumber(limit)) : t(" · context window unknown"), attempt.context_source || t("unknown source")));
         if (Number.isInteger(context.estimated_input_tokens)) lines.push(t("Estimated input: {0} (conservative UTF-8 byte estimate, separate from provider usage)", compactNumber(context.estimated_input_tokens)));
       }
       if (attempt.context_window_source === "working_limit_only" && !context.cc_window_source) lines.push(t("Provider window unconfirmed; limit is the framework working estimate."));
-      if (context.cc_window_source) {
+      if (context.cc_window_source && !subscription) {
         const sources = {cc_config: t("CC explicit configuration"), cc_model_suffix: t("CC model suffix"), cc_builtin: t("CC built-in assumption"), cc_default: t("CC default assumption"), profile_config: t("Profile configuration"), provider_metadata: t("Provider model metadata"), framework_fallback: t("Framework fallback")};
         lines.push(t("CC window: {0} tokens · {1}", context.cc_context_tokens ?? "?", sources[context.cc_window_source] || context.cc_window_source));
         lines.push(t("Working context: {0}", context.working_context_mode === "automatic" ? t("automatic") : context.working_context_tokens));
@@ -1960,7 +1988,7 @@
         lines.push(t("CC reported window: {0} tokens", observation.reported_cc_context_tokens));
         if (Number.isInteger(context.cc_context_tokens) && observation.reported_cc_context_tokens !== context.cc_context_tokens) lines.push(t("CC reported window differs from launch configuration."));
       }
-      if (Number.isInteger(observation.native_compaction_count)) lines.push(t("Native compactions completed: {0} · explicit starts {1} · completion unobserved {2} · observed duration {3} ms · unknown durations {4} · transcript coverage {5} · start-event coverage {6}", observation.native_compaction_count, observation.native_compaction_started_count ?? "unknown", observation.native_compaction_completion_unobserved ?? "unknown", observation.native_compaction_duration_ms, observation.native_compaction_duration_unknown, observation.coverage, observation.native_compaction_start_coverage ?? "unavailable"));
+      if (Number.isInteger(observation.native_compaction_count)) lines.push(t("Native compactions completed: {0} · explicit starts {1} · completion unobserved {2} · observed duration {3} ms · unknown durations {4} · transcript coverage {5} · start-event coverage {6}", observation.native_compaction_count, observation.native_compaction_started_count ?? "unknown", observation.native_compaction_completion_unobserved ?? "unknown", observation.native_compaction_duration_ms ?? "?", observation.native_compaction_duration_unknown, observation.coverage, observation.native_compaction_start_coverage ?? "unavailable"));
       const compact = observation.last_native_compaction;
       if (compact) lines.push(t("Last native compaction: {0} → {1} input tokens · {2} ms", compact.pre_tokens ?? "?", compact.post_tokens ?? "?", compact.duration_ms ?? "?"));
       if (Number.isInteger(observation.read_calls)) lines.push(t("Successful Read calls: {0} · exact frozen-input rereads {1} (shell reads excluded)", observation.read_calls, observation.exact_reread_calls));
@@ -1969,7 +1997,7 @@
     }
     tile.title = lines.join("\n");
     tile.dataset.workTitle = tile.title;
-    tile.dataset.workLabel = `${label}: ${isProcess ? valueText : measuredLabel}${compacting ? ` · ${t("Native CLI last reported: compacting")}` : ""}`;
+    tile.dataset.workLabel = `${label}: ${isProcess ? valueText : subscription ? subscription.lines[0] : measuredLabel}${compacting ? ` · ${t("Native CLI last reported: compacting")}` : ""}`;
     tile.setAttribute("aria-label", tile.dataset.workLabel);
     if (isProcess) tile.querySelector('.agent-tile-metric').title = lines[1];
   }
@@ -2798,6 +2826,10 @@
       appendDefinition(grid, t("return code"), attempt.returncode ?? "—");
       appendDefinition(grid, "diagnostic", attempt.diagnostic_summary || "—");
       if (attempt.proxy_mode) appendDefinition(grid, t("Proxy mode"), attempt.proxy_mode);
+      if (attempt.context?.subscription_adapter) {
+        appendDefinition(grid, t("Subscription context"), subscriptionInput(attempt).lines.join(" · "));
+        if (Number.isInteger(attempt.cumulative_tokens)) appendDefinition(grid, t("Cumulative tokens"), attempt.cumulative_tokens);
+      }
       if (attempt.wall_seconds != null) appendDefinition(grid, t("Hard time limit"), compactDuration(attempt.wall_seconds) + " · " + attempt.wall_source);
       if (attempt.soft_wall_seconds != null) appendDefinition(grid, t("Progress window"), compactDuration(attempt.soft_wall_seconds) + " · budget.agent_invocation.wall_seconds");
       if (attempt.authoring?.progress_due_at) appendDefinition(grid, t("Progress deadline"), formatTimestamp(attempt.authoring.progress_due_at));
