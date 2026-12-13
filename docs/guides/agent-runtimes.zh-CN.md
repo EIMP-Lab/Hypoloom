@@ -32,7 +32,12 @@ cp -n config/agent-runtimes.example.json .local/agent-runtimes.json
 
 Host 先检查厂商域名和 DNS 返回的全部公网地址，再向代理请求连接指定 IP 的 443 端口。官方 CLI 负责 TLS 校验。代理需要支持以 IP 地址为目标的 CONNECT。代理连接失败时请求终止。此项与终端代理变量、通知代理及 API 计费相互独立。
 
-离线预检只检查登录文件。运行中的登录错误也可能由 OAuth 网络不通引起。请检查官方 CLI 登录状态和 Host 上的代理。变更注册表后请使用新的运行 ID。
+对于已选用的订阅代理，`inspect`、启动预览和 `profile-check` 会尝试连接配置的本机 TCP 端口。即使指定 `--offline` 也会执行这项检查。检查不发送 HTTP 请求或账号信息。端口可达只代表本机有服务监听，实际的 HTTPS 隧道和账号登录仍由调用时的检查确认。
+
+- `subscription_proxy_unavailable` 表示本机端口无法连接。检查代理服务和注册表中对应厂商的 `subscription_proxy_url`。启动时会阻止创建任务。若运行期间本机端口拒绝连接，当前节点会停止自动重试。
+- `subscription_proxy_tunnel_failed` 表示代理未能建立 HTTPS 隧道。检查代理是否支持向公网 IP 发起 CONNECT 以及上游连通性。这类故障沿用基础设施重试上限。
+
+切换端口时，请分别检查订阅注册表、`methodology.yaml` 中的 `literature.proxy_url` 和 `notify.yaml` 中的 `proxy_url`。变更注册表后请使用新的运行 ID。
 
 ## 2. 在个人 Profile 中保存分工
 
@@ -104,7 +109,7 @@ Profile 中的 `provider` 优先于 JSON 的 `default_provider`。示例设为 `
 
 ## 4. 审阅与启动
 
-检查 `status`、`blockers`、`effective_configuration.models.selection`、`overrides`、预算、路径、数据授权与资源。预检只检查本地登录文件的可用性。实际调用时由官方 CLI 检查账号。登录、权限、剩余额度和模型可用性仍需由服务商确认。`--offline` 只跳过版本检查，Claude API 路径可能查询模型元数据。
+检查 `status`、`blockers`、`effective_configuration.models.selection`、`overrides`、预算、路径、数据授权与资源。订阅预检检查本地登录文件和已配置的本机代理端口。实际调用时由官方 CLI 检查账号。登录、权限、剩余额度和模型可用性仍需由服务商确认。`--offline` 只跳过版本检查，Claude API 路径可能查询模型元数据。
 
 达到 `ready_for_review` 后，使用返回的 `launch_argv` 参数数组预览。确认启动后才追加 `--start`。受管启动中的 `--auth-transport environment` 表示 Host 接收环境变量的方式，订阅客户端不会获得 API 密钥。变更分工请使用新的运行 ID。监控和停止方法见[使用指南](../../USAGE.zh-CN.md)。也可以通过 [Codex 技能](https://developers.openai.com/codex/skills/)或 [Antigravity 技能](https://antigravity.google/docs/skills/)调用 `autoresearch` 和 `autoresearch-monitor`。
 

@@ -747,12 +747,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             from . import agent_routing
             profile_dir = _profile_path(args.profile, args.profiles_root)
             agent_routing.prepare(args, agent_routing.repository_for(profile_dir), profile_dir)
+            routing = agent_routing.from_args(args)
             report = admit_profile(
                 profile_dir,
                 run_id=args.run_id,
                 allow_gpu=args.allow_gpu,
                 delay_seconds=args.process_delay,
-                verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=agent_routing.from_args(args),
+                verifier_model=args.verifier_model, verifier_effort=args.verifier_effort, routing=routing,
             )
             try:
                 _profile_literature_source(args, report)
@@ -778,6 +779,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ),
                     create_run_payload=None,
                 )
+            if report.admitted and routing is not None:
+                try:
+                    routing.check_subscription_proxies()
+                except agent_routing.SubscriptionProxyUnavailable as exc:
+                    report = replace(report, blockers=(ProfileBlocker(exc.code, exc.location, str(exc)),),
+                                     create_run_payload=None)
             if args.subcommand == "profile-check" or not report.admitted:
                 stream = sys.stdout if report.admitted else sys.stderr
                 payload = report.to_dict()

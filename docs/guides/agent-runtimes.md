@@ -32,7 +32,12 @@ If the signed-in CLI relies on a local HTTP CONNECT proxy, set `subscription_pro
 
 The Host checks the provider's domain list and public DNS addresses before requesting a tunnel to a numeric address on port 443. The official CLI verifies TLS. The proxy must support CONNECT to IP addresses. A failed tunnel stops the request. Shell proxy variables, notification proxies and API billing are independent of this setting.
 
-An offline inspection checks the login file. A sign-in error during a run can also indicate blocked OAuth traffic. Check the official CLI login and the proxy on the Host. Use a new run ID after changing the registry.
+For selected subscription providers with a proxy, `inspect`, launch preview and `profile-check` connect to the configured loopback TCP port, including with `--offline`. This check sends no HTTP request or credentials. A listening port alone cannot confirm HTTPS tunnel support or account access.
+
+- `subscription_proxy_unavailable` means the local proxy port is unreachable. Check the local service and the provider's `subscription_proxy_url`. This blocks a fresh start. A local connection refusal during a run stops automatic retries for the affected node.
+- `subscription_proxy_tunnel_failed` means the proxy could not establish an HTTPS tunnel. Check upstream connectivity and support for CONNECT to public IP addresses. Infrastructure retry limits apply.
+
+When switching ports, check the provider registry, `literature.proxy_url` in `methodology.yaml` and `proxy_url` in `notify.yaml` separately. Use a new run ID after changing the registry.
 
 ## 2. Save choices in a personal Profile
 
@@ -104,7 +109,7 @@ Valid stages include `grounding`, `literature_review` (also `.query_plan`, `.mai
 
 ## 4. Review and launch
 
-Review `status`, `blockers`, `effective_configuration.models.selection`, `overrides`, paths, data permissions, resources and budgets. Inspection checks login file availability. The official client checks sign-in during actual execution. Only the provider can confirm entitlement, quotas and model access. The `--offline` flag skips version checks. Claude API metadata queries may still run.
+Review `status`, `blockers`, `effective_configuration.models.selection`, `overrides`, paths, data permissions, resources and budgets. Subscription inspection checks login file availability and any configured local proxy ports. The official client checks sign-in during actual execution. Only the provider can confirm entitlement, quotas and model access. The `--offline` flag skips version checks. Claude API metadata queries may still run.
 
 When the result is `ready_for_review`, use the returned `launch_argv` array to preview. Append `--start` only after deciding to launch. The managed launcher's `--auth-transport environment` describes how the Host receives variables. Subscription clients receive no API keys. Use a fresh run ID for new assignments. See [Usage](../../USAGE.md) for monitoring and stopping runs. Clients supporting [Codex skills](https://developers.openai.com/codex/skills/) or [Antigravity skills](https://antigravity.google/docs/skills/) can also invoke `autoresearch` and `autoresearch-monitor`.
 

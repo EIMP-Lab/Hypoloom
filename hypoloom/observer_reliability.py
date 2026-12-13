@@ -93,6 +93,10 @@ def _attribution(observation, terminal, correction, trace):
         return {"category": "control", "confidence": "observed", "reason": "Cancelled, excluded from quality failure rates."}
     if code == "host_restart":
         return {"category": "framework", "confidence": "observed", "reason": "Recorded Host restart; not evidence of model failure."}
+    if code in {"subscription_proxy_unavailable", "subscription_proxy_tunnel_failed"}:
+        return {"category": "service_boundary", "confidence": "observed",
+            "reason": "The local subscription proxy refused the connection." if code == "subscription_proxy_unavailable"
+            else "The subscription proxy could not establish a tunnel to the provider."}
     if (correction and correction["rejected"]) or observation.get("failure_stage") in {
             "host_candidate_validation", "provider_output", "provider_structured_output"}:
         return {"category": "model_output", "confidence": "suspected",

@@ -473,6 +473,13 @@ class WorkflowHost:
             self.agent_runtime.plan.validate_projected(document["methodology"]["controls"]["product"]["experts"])
             for entry in model_review(document, self.agent_model)["routes"]:
                 self.agent_runtime.route(entry["model"]).selector(entry.get("effort"))
+            # Recheck fresh admissions without depending on proxy availability for replay or recovery.
+            if self.store.get_run(run_id) is None:
+                from .agent_routing import SubscriptionProxyUnavailable
+                try:
+                    self.agent_runtime.plan.check_subscription_proxies()
+                except SubscriptionProxyUnavailable as exc:
+                    return ControlResponse.failure(request.request_id, "rejected", exc.code, str(exc))
         if _uses_expert_loop(contract) and self.agent_runtime is not None and (self.literature_io is None or self.literature_io.configuration.get("adapter") != "openalex"):
             raise ValueError("real ACI-7 expert loop requires a qualified OpenAlex literature adapter")
         execution_blockers = component_execution_blockers(contract.document)
