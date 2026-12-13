@@ -53,6 +53,7 @@ Hypoloom 是一个开源的自主研究框架，支持文献调研、假设提�
   将[示例](config/network.example.yaml)复制到 `.local/network.yaml`，设置一次端口即可沿用交互式 CLI 的域名分流。
   API 调用、文献检索和[通知](docs/guides/notifications.zh-CN.md)可分别选择是否共用。
 - 启动预览列出各厂商的路由，并核对 Codex 本机模型目录。TUI 和 Web 显示每次调用的代理模式。
+- 新运行的 TUI 和 Web 可显示[订阅 Agent 的最近一次模型输入](docs/guides/context-management.zh-CN.md#订阅模式的上下文观测)及其占工作窗口的比例，累计 Token 单独统计。
 - [Antigravity 调用诊断](docs/guides/agent-runtimes.zh-CN.md#antigravity-订阅调用失败)
   可区分地区限制与临时服务故障。最终报告生成失败时，可在运行的 `projection` 目录查看 `FAILURE_REPORT.md`。
 - 在 Claude Code 或 Antigravity CLI 中输入 `/autoresearch-monitor RUN_ID` 即可

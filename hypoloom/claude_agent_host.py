@@ -270,6 +270,8 @@ class RunningClaudeAgent:
     _runtime_diagnostics: RuntimeDiagnostics | None = field(default=None, repr=False)
     _provider_relay: ProviderRelay | None = field(default=None, repr=False)
     _subscription_network: SubscriptionNetwork | None = field(default=None, repr=False)
+    _subscription_context: dict | None = field(default=None, repr=False)
+    _next_context_check: float = field(default=0.0, repr=False)
     _output_validator: NativeOutputValidator | None = field(default=None, repr=False)
     _prompt_manifest: Mapping[str, object] | None = field(default=None, repr=False)
     _session_usage_baseline: Mapping[str, object] | None = field(default=None, repr=False)
@@ -919,6 +921,25 @@ class ProcessAgentHost:
         with handle._lock:
             return self._poll(handle, handle.deadline_at)
 
+    @staticmethod
+    def _refresh_subscription_context(handle: RunningClaudeAgent, *, final=False) -> None:
+        network = getattr(handle, "_subscription_network", None)
+        if network is None:
+            return
+        from .subscription_context import SNAPSHOT, read_snapshot
+
+        # Process supervision can run every 20 ms. Keep telemetry off that
+        # cadence, and always collect the last sample before sandbox cleanup.
+        now = time.monotonic()
+        if not final and now < handle._next_context_check:
+            return
+        handle._next_context_check = now + 0.4
+        sample = read_snapshot(network.socket_path.parent / SNAPSHOT, network.route.adapter)
+        if sample is not None and sample != handle._subscription_context:
+            handle._subscription_context = sample
+            if handle._runtime_diagnostics is not None:
+                handle._runtime_diagnostics.write_json(SNAPSHOT, sample)
+
     def _poll(self, handle: RunningClaudeAgent, deadline: float) -> ClaudeAgentObservation | None:
         if handle._observation is not None:
             return handle._observation
@@ -939,6 +960,7 @@ class ProcessAgentHost:
                 reason = AgentHostTerminalReason.INVALID_OUTPUT
         if handle._process.poll() is None:
             if reason is None:
+                self._refresh_subscription_context(handle)
                 return None
             self._terminate_group(handle)
         return self._observe(handle, reason, failure_code=failure_code)
@@ -1287,6 +1309,7 @@ class ProcessAgentHost:
             diagnostics["stderr_excerpt"] = _diagnostic_excerpt(
                 handle._stderr_file, _MAX_DIAGNOSTIC_BYTES
             )
+        self._refresh_subscription_context(handle, final=True)
         cleanup_error = self._finalize_resources(handle)
         if cleanup_error is not None:
             diagnostics["resource_cleanup_error"] = cleanup_error
@@ -1295,7 +1318,12 @@ class ProcessAgentHost:
                 response = None
                 failure_code = "resource_cleanup_failed"
         _classify_cli_oversized_input(handle.request, diagnostics)
-        if isinstance(handle.tool_workspace, PreparedSessionWorkspace):
+        if handle._subscription_network is not None:
+            from .context_management import context_policy
+            from .context_observation import subscription_projection
+            diagnostics["context"], diagnostics["context_observation"] = subscription_projection(
+                self.route.adapter, context_policy(handle.request), handle._subscription_context)
+        elif isinstance(handle.tool_workspace, PreparedSessionWorkspace):
             from .context_observation import read_transcript_metrics
             workspace = handle.tool_workspace
             diagnostics["context_observation"] = read_transcript_metrics(
@@ -1313,10 +1341,11 @@ class ProcessAgentHost:
                 diagnostics["served_models"] = sorted({model for exchange in exchanges
                     for model in exchange.get("served_models", []) if isinstance(model, str)})
                 diagnostics["provider_observed_usage"] = summarize_exchanges(exchanges)
-                from .context_observation import exchange_context_metrics, read_native_events
-                diagnostics["context_observation"] = {**read_native_events(recorder.root / "stdout.log", diagnostics.get("context_observation"), model=handle.request.required_model_identity), **exchange_context_metrics(exchanges)}
-                from .context_management import context_policy, latest_context
-                diagnostics["context"] = latest_context(exchanges, context_policy(handle.request))
+                if handle._subscription_network is None:
+                    from .context_management import context_policy, latest_context
+                    from .context_observation import exchange_context_metrics, read_native_events
+                    diagnostics["context_observation"] = {**read_native_events(recorder.root / "stdout.log", diagnostics.get("context_observation"), model=handle.request.required_model_identity), **exchange_context_metrics(exchanges)}
+                    diagnostics["context"] = latest_context(exchanges, context_policy(handle.request))
                 fresh_session = (isinstance(handle.tool_workspace, PreparedSessionWorkspace)
                     and handle.tool_workspace.session_arguments[:1] == ("--session-id",))
                 if ((handle.request.schema_version < 44 or forced_reason is None)

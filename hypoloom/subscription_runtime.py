@@ -149,7 +149,13 @@ class SubscriptionProtocol:
 
 def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket, session_root, extra_paths):
     """Launch the filesystem/tool worker and the CLI as siblings under the existing process guardian."""
-    from . import native_output, network_proxy, portable_cli, subscription_cli
+    from . import (
+        native_output,
+        network_proxy,
+        portable_cli,
+        subscription_cli,
+        subscription_context,
+    )
     from .full_cc_runtime import runtime_mounts
 
     route.check_login()
@@ -183,9 +189,14 @@ def launch_pair(*, bwrap, worker, options, route, network_socket, output_socket,
     # No research paths, project config, personal home, account keyring, or unrelated logins.
     for source, target in runtime_mounts(extra_paths):
         native.extend(("--ro-bind", str(source), target))
-    for module in (native_output, network_proxy, portable_cli, subscription_cli):
+    for module in (native_output, network_proxy, portable_cli, subscription_cli, subscription_context):
         source = Path(module.__file__).resolve()
         native.extend(("--ro-bind", str(source), "/runtime/" + source.name))
+    # A single disposable file, inaccessible to the workspace worker. The Host
+    # validates its counters before publishing anything in diagnostics.
+    snapshot = network_socket.parent / subscription_context.SNAPSHOT
+    snapshot.touch(mode=0o600, exist_ok=False)
+    native.extend(("--bind", str(snapshot), "/" + snapshot.name))
     name = "agy" if route.adapter == "antigravity" else route.adapter
     native.extend(
         (

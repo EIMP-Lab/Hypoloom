@@ -403,6 +403,27 @@ message={"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"shell","
 raw=subprocess.check_output(["/usr/bin/python3","/runtime/subscription_cli.py","proxy","workspace"],input=(json.dumps(message)+"\n").encode())
 assert b"isolated-proof" in raw
 if kind=="codex":
+    assert "--ephemeral" not in sys.argv
+    thread="01234567-89ab-cdef-0123-456789abcdef"
+    folder=Path(os.environ["CODEX_HOME"])/"sessions/2026/12/01"
+    folder.mkdir(parents=True)
+    (folder/("rollout-fixture-"+thread+".jsonl")).write_text(json.dumps({
+        "type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":9,"cached_input_tokens":4},
+            "total_token_usage":{"input_tokens":15},"model_context_window":128000}}})+"\n")
+    print(json.dumps({"type":"thread.started","thread_id":thread}),flush=True)
+elif kind=="agy":
+    print(json.dumps({"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE",
+        "usage":{"input_tokens":7,"cache_read_tokens":2},"text_delta":"private-step"}}),flush=True)
+else:
+    print(json.dumps({"type":"assistant","message":{"usage":{
+        "input_tokens":6,"cache_read_input_tokens":2,"cache_creation_input_tokens":1}}}),flush=True)
+# Wait for the test Host to see live counters before emitting terminal totals.
+import time
+until=time.monotonic()+8
+while not Path("/sessions/test-sampled").exists() and time.monotonic()<until:
+    time.sleep(.02)
+if kind=="codex":
     print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":ANSWER}}))
     print(json.dumps({"type":"turn.completed","usage":{"input_tokens":15,"cached_input_tokens":4,"output_tokens":5}}))
 elif kind=="agy":
@@ -410,6 +431,7 @@ elif kind=="agy":
         "usage":{"input_tokens":15,"cache_read_tokens":98,"thinking_tokens":3,"output_tokens":5,"total_tokens":20}}}))
 else:
     print(json.dumps({"type":"result","subtype":"success","result":ANSWER,"num_turns":1,
+        "modelUsage":{"claude-native":{"contextWindow":200000}},
         "usage":{"input_tokens":11,"cache_read_input_tokens":4,"output_tokens":5}}))
 """
 
@@ -529,8 +551,11 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
             bind_process_group=lambda _: None,
             diagnostics_root=tmp_path,
         )
+        live = tmp_path / "diagnostics/agents" / req.run_id / req.attempt_id / "subscription-context.json"
         while (observed := runtime.poll(handle)) is None:
             runtime.service_tools()
+            if live.is_file() and json.loads(live.read_text()).get("input_tokens") == 9:
+                (workspace.session_root / "test-sampled").touch()
             time.sleep(0.02)
         if failure:
             assert not observed.response and "do-not-forward" not in repr(observed.diagnostics)
@@ -604,6 +629,17 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
         assert observed.response.token_usage["total_tokens"] == 20
         assert observed.response.cost == "0"
         assert observed.diagnostics["usage_source"] == "native_cli"
+        assert (workspace.session_root / "test-sampled").exists()
+        assert observed.diagnostics["context"]["input_tokens"] == 9
+        assert observed.diagnostics["context"]["source"] == {
+            "antigravity": "antigravity_step", "claude": "claude_assistant", "codex": "codex_last_usage"
+        }[adapter]
+        assert observed.diagnostics["context"].get("reported_context_window_tokens") == {
+            "antigravity": None, "claude": 200000, "codex": 128000
+        }[adapter]
+        assert "private-step" not in live.read_text() + repr(observed.diagnostics)
+        assert "01234567-89ab" not in live.read_text() + repr(observed.diagnostics)
+        assert not list(tmp_path.rglob("rollout-*.jsonl"))
         assert observed.diagnostics["auth_mode"] == "subscription"
         assert observed.diagnostics["cost_source"] == "tokens_only"
         assert set(observed.diagnostics["provider_accounting"]) == {"token_usage", "turn_count"}

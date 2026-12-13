@@ -206,7 +206,9 @@ def configure(options, url, environment):
             "exec",
             "--json",
             "--skip-git-repo-check",
-            "--ephemeral",
+            # A subscription uses the last_token_usage in its own rollout.
+            # CODEX_HOME lives on the account sandbox's per-attempt tmpfs.
+            *([] if native else ["--ephemeral"]),
             "--model",
             options["selector"],
             *(["-c", "model_reasoning_effort=" + json.dumps(effort)] if effort else []),
@@ -338,6 +340,7 @@ def run(options):
                 diagnostic_stderr,
                 observe,
             )
+            from subscription_context import track_context
 
             proxy = stack.enter_context(NetworkBridge("/account.sock", timeout_seconds=options["wall"]))
             environment.update(
@@ -383,7 +386,8 @@ def run(options):
                 classify = ({"antigravity": antigravity_failure, "codex": codex_failure}.get(options["adapter"])
                             if native else None)
                 capture = diagnostic_stderr(bool(classify)) if native else nullcontext((None, None))
-                with capture as (stderr, tail):
+                context = track_context(events, options, prompt) if native else nullcontext()
+                with capture as (stderr, tail), context:
                     proc = subprocess.run(
                         command,
                         input=payload.encode(),
