@@ -1083,9 +1083,17 @@ class ProcessAgentHost:
             diagnostics["cost_source"] = "tokens_only" if self.route.auth == "subscription" else "configured_usd_per_million"
             # Never parse a CLI-supplied billing envelope, even on the failure path.
             try:
+                if output and returncode and self.route.adapter == "codex":
+                    packet = json.loads(output)
+                    if (isinstance(packet, dict) and packet.get("adapter") == "codex"
+                            and packet.get("tool_runtime_unavailable") is True):
+                        diagnostics["codex_tool_runtime_unavailable"] = True
+                        diagnostics["provider_diagnostic"] = (
+                            "Codex could not start a required tool in the sandbox. "
+                            "Restore the complete CLI installation and inspect again.")
                 if output and self.route.auth == "subscription":
                     from .subscription_runtime import normalize_subscription, subscription_failure
-                    if returncode:
+                    if returncode and not diagnostics.get("codex_tool_runtime_unavailable"):
                         network = handle._subscription_network
                         diagnostics.update(subscription_failure(
                             output, self.route, proxy_failure=network.proxy_failure if network else None
@@ -1134,7 +1142,9 @@ class ProcessAgentHost:
                 )
                 diagnostics.update(parsed_diagnostics)
             reason = AgentHostTerminalReason.FAILED
-            if "subscription_usage_error" in diagnostics:
+            if diagnostics.get("codex_tool_runtime_unavailable"):
+                failure_code = "codex_tool_runtime_unavailable"
+            elif "subscription_usage_error" in diagnostics:
                 failure_code = "invalid_subscription_usage"
             elif "subscription_proxy_error" in diagnostics:
                 failure_code = str(diagnostics["subscription_proxy_error"])
@@ -1485,13 +1495,15 @@ class ProcessAgentHost:
 
     @property
     def runtime_files(self) -> tuple[Path, ...]:
-        return tuple(path for path in (self.executable, self.bwrap_path, self.settings_path)
+        return tuple(path for path in (self.executable, self.bwrap_path, self.settings_path,
+                                       *getattr(self.route, "codex_helpers", ()))
                      if path is not None)
 
     def _check_sandbox(self) -> None:
         for name, path in (
             ("bubblewrap", self.bwrap_path),
             ("Agent executable", self.executable),
+            *((path.name, path) for path in getattr(self.route, "codex_helpers", ())),
         ):
             if not path.is_absolute() or path.is_symlink() or not path.is_file():
                 raise SandboxUnavailable(f"{name} must be an absolute real file")

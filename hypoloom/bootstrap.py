@@ -386,6 +386,8 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
                 if row["sources"]["model"] == "Host --claude-model":
                     row["sources"]["model"] = "agent-config default_model"
             review["models"]["selection"] = adapter.selection
+            if adapter.codex_tools:
+                review["models"]["codex_tools"] = adapter.codex_tools
             if "subscription" in adapter.selection["auth"].values():
                 review["models"]["subscription"] = {
                     "preflight": "login_file_and_loopback_tcp" if proxy_checks else "login_file_only",
@@ -662,6 +664,7 @@ def compact_result(result: dict) -> dict:
         "execution": payload.get("execution"),
         "models": {"host_default_model": models.get("host_default_model"),
             **({"selection": models["selection"]} if "selection" in models else {}),
+            **({"codex_tools": models["codex_tools"]} if "codex_tools" in models else {}),
             **({"subscription": models["subscription"]} if "subscription" in models else {}),
             **({"network": models["network"]} if "network" in models else {}),
             **({"runtimes": models["runtimes"]} if "runtimes" in models else {}),

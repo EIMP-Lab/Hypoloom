@@ -241,6 +241,9 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
                     print(log.name, log.read_text()[-1200:])
             assert task.value in json.dumps(documents[0])
             if adapter == "codex":
+                for helper in runtime.route(req.required_model_identity).codex_helpers:
+                    index = handle.launch_argv.index("/runtime/" + helper.name)
+                    assert handle.launch_argv[index - 2:index] == ("--ro-bind", str(helper))
                 assert received[0][0] == "/v1/responses"
                 if task == AgentCommand.LEADER:
                     assert documents[0]["reasoning"]["effort"] == "high"

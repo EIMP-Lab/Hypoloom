@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Mapping
 
-from . import host_tools_server, native_output, provider_bridge
+from . import codex_tools, host_tools_server, native_output, provider_bridge
 from .agent_aci import (AgentRequest, RESOURCE_LEARNING_ACI_SCHEMA_VERSION, ENGINEERING_MEMORY_ACI_SCHEMA_VERSION,
                         ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, RESEARCH_PROGRESS_ACI_SCHEMA_VERSION, GOAL_PREFLIGHT_ACI_SCHEMA_VERSION,
                         EFFICIENT_AGENT_ACI_SCHEMA_VERSION, STAGE_EVIDENCE_ACI_SCHEMA_VERSION, supports_grounding_web, grounding_acceptance_request)
@@ -117,6 +117,43 @@ def runtime_mounts(extra_paths: tuple[Path, ...]) -> tuple[tuple[Path, str], ...
     return tuple(mounts)
 
 
+def isolated_cli_argv(bwrap, route, extra_paths=()):
+    """Client-only mounts shared by subscription calls and offline CLI preflight."""
+    argv = [
+        str(bwrap),
+        "--unshare-all",
+        "--die-with-parent",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/home",
+        "--dir",
+        "/home/agent",
+        "--dir",
+        "/workspace",
+        "--dir",
+        "/bin",
+        "--dir",
+        "/usr/bin",
+        "--dir",
+        "/usr/lib",
+        "--dir",
+        "/runtime",
+    ]
+    # No research paths, project config, personal home, account keyring, or unrelated logins.
+    for source, target in runtime_mounts(extra_paths):
+        argv.extend(("--ro-bind", str(source), target))
+    name = "agy" if route.adapter == "antigravity" else route.adapter
+    argv.extend(("--ro-bind", str(route.executable), "/runtime/" + name))
+    if route.adapter == "codex":
+        argv.extend(codex_tools.mounts(route))
+    return argv
+
+
 def _profile_mounts(workspace: PreparedSessionWorkspace, runtime_prefix: Path | None,
                     read_roots: tuple[Path, ...], protected_paths: tuple[Path, ...]
                     ) -> tuple[tuple[Path, str], ...]:
@@ -221,6 +258,8 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
         "--bind" if workspace.writable else "--ro-bind", str(workspace.worktree_root), "/workspace",
         "--ro-bind", str(workspace.worktree_root / ".git"), "/workspace/.git",
         "--ro-bind", str(workspace.input_root), "/inputs"]
+    if protocol is not None and protocol.codex and not subscription:
+        argv.extend(codex_tools.mounts(protocol.route))
     if getattr(workspace, "acceptance_root", None) is not None:
         argv.extend(("--bind" if request.command.value == "GROUNDING" else "--ro-bind",
             str(workspace.acceptance_root), "/acceptance"))

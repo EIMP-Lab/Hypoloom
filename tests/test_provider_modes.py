@@ -393,13 +393,16 @@ assert not any(os.environ.get(name) for name in ("ANTHROPIC_API_KEY","GEMINI_API
 assert not Path("/inputs").exists()
 assert not Path("/provider.sock").exists()
 assert not Path("/network.sock").exists()
+if kind=="codex":
+    assert subprocess.check_output(["/runtime/codex-code-mode-host","--help"]) == b"helper"
+    assert not Path("/runtime/unrelated").exists()
 assert Path(LOGIN).read_text()=="fictional-login-content"
 if "login" in sys.argv or "auth" in sys.argv:
     print('{"loggedIn":true,"authMethod":"claude.ai"}' if kind=="claude" else "Logged in using ChatGPT")
     sys.exit(0)
 assert "LEADER" in sys.stdin.read()
 message={"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"shell","arguments":{"command":
-    "test ! -e "+LOGIN+" && test ! -e /account.sock && test -f /runtime/output-schema.json && printf isolated-proof"}}}
+    "test ! -e "+LOGIN+" && test ! -e /account.sock && test ! -e /runtime/codex-code-mode-host && test -f /runtime/output-schema.json && printf isolated-proof"}}}
 raw=subprocess.check_output(["/usr/bin/python3","/runtime/subscription_cli.py","proxy","workspace"],input=(json.dumps(message)+"\n").encode())
 assert b"isolated-proof" in raw
 if kind=="codex":
@@ -441,6 +444,7 @@ else:
     [
         ("codex", None),
         ("codex", "unsupported_model"),
+        ("codex", "tool_startup"),
         ("claude", None),
         ("antigravity", None),
         ("antigravity", "usage"),
@@ -464,6 +468,11 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
     login.chmod(0o600)
     cli = tmp_path / "fixture-cli"
     script = _CLI
+    if adapter == "codex":
+        helper = tmp_path / "codex-code-mode-host"
+        helper.write_text("#!/bin/bash\nprintf helper")
+        helper.chmod(0o700)
+        (tmp_path / "unrelated").touch()
     provider = {"auth": "subscription", "login_file": str(login)}
     if failure == "usage":
         script = script.replace('"total_tokens":20', '"total_tokens":1,"private":"do-not-forward"')
@@ -495,6 +504,11 @@ def test_native_client_and_workspace_are_separate_sandboxes(tmp_path, adapter, f
     client.request("CONNECT", "oauth2.googleapis.com:443")
     assert client.getresponse().status == 502
     sys.exit("do-not-forward")""")
+    elif failure == "tool_startup":
+        script = script.replace('assert "LEADER"', '''
+print(json.dumps({"type":"item.completed","item":{"type":"error","message":
+    "Code Mode is unavailable because failed to spawn code-mode host /runtime/codex-code-mode-host: host executable was not found. do-not-forward"}}))
+assert "LEADER"''')
     elif failure == "unsupported_model":
         script = script.replace('assert "LEADER"', '''
 message = "The model is not supported when using Codex with a ChatGPT account. do-not-forward"
@@ -566,6 +580,11 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
             elif failure == "token_limit":
                 assert observed.failure_code == "token_budget_exceeded"
                 assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 80001
+            elif failure == "tool_startup":
+                assert observed.failure_code == "codex_tool_runtime_unavailable"
+                assert observed.diagnostics["provider_accounting"]["token_usage"]["total_tokens"] == 20
+                assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
+                assert "native_output_delivery" not in observed.diagnostics
             elif failure == "unsupported_model":
                 assert observed.failure_code == "subscription_model_unavailable"
                 error = observed.diagnostics["subscription_client_error"]

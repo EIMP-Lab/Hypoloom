@@ -249,6 +249,40 @@ def configure(options, url, environment):
     ]
 
 
+def codex_tool_unavailable(events, stderr=b""):
+    """Codex can report a startup error and still return a successful turn."""
+    def failed(message):
+        if not isinstance(message, str):
+            return False
+        return ("failed to spawn code-mode host /runtime/codex-code-mode-host:" in message
+                or "failed to spawn exec server /runtime/codex-exec-server:" in message)
+
+    # Check the startup notices even when a long turn pushed them out of the tail.
+    # Never interpret assistant messages or tool output as a runtime diagnostic.
+    size = events.seek(0, os.SEEK_END)
+    limit = 64 * 1024
+    try:
+        for start in dict.fromkeys((0, max(0, size - limit))):
+            events.seek(start)
+            for line in events.read(limit).splitlines()[int(bool(start)):]:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                item = row.get("item") if row.get("type") == "item.completed" else None
+                if isinstance(item, dict) and item.get("type") == "error" and failed(item.get("message")):
+                    return True
+                error = row.get("error") if row.get("type") == "turn.failed" else None
+                if isinstance(error, dict) and failed(error.get("message")):
+                    return True
+        return any(line.startswith(b"error:") and failed(line.decode(errors="replace"))
+                   for line in bytes(stderr[-limit:]).splitlines())
+    finally:
+        events.seek(size)
+
+
 def completion(events, adapter):
     final = None
     done = False
@@ -410,6 +444,18 @@ def run(options):
                     except (ValueError, KeyError, TypeError):
                         pass  # Missing optional telemetry cannot reject a completion.
                     events.seek(0, 2)
+                if options["adapter"] == "codex" and codex_tool_unavailable(events, tail or b""):
+                    # Preserve measured usage, but never validate or retry the draft
+                    # as a research result when the CLI could not run its tools.
+                    if native and not proc.returncode and events.tell() <= _LIMIT:
+                        events.seek(0)
+                        try:
+                            observe(events, options, meter)
+                        except (ValueError, KeyError, TypeError):
+                            pass
+                    print(json.dumps({"adapter": "codex", "tool_runtime_unavailable": True, "final": "",
+                                      **({"meter": meter, "model": options["model"]} if native else {})}))
+                    raise SystemExit(1)
                 if classify and (failure := classify(events, tail, proc.returncode)):
                     _subscription_failure("client_exit", exit_code=proc.returncode, **failure)
                 if native and proc.returncode:

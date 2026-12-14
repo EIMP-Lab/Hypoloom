@@ -1330,7 +1330,7 @@ class WorkflowHost:
         """Only the immediately preceding refusal on the same route can block dispatch."""
         failures = self._expert_final_failures(request.run_id)
         if not failures or failures[-1].get("failure_code") not in (
-                "subscription_region_unsupported", "subscription_model_unavailable"):
+                "subscription_region_unsupported", "subscription_model_unavailable", "codex_tool_runtime_unavailable"):
             return None
         rows = self.store.inspect(
             "SELECT attempt_id,observation_json FROM execution_attempts WHERE run_id=? AND kind='AGENT' "
@@ -1340,9 +1340,14 @@ class WorkflowHost:
         previous = json.loads(rows[0]["observation_json"])
         prior = previous["request"]
         diagnostics = previous.get("diagnostics", {})
-        if (prior["required_model_identity"] == request.required_model_identity
-                and prior["required_adapter_version"] == request.required_adapter_version
-                and diagnostics.get("auth_mode") == "subscription"
+        if (prior["required_model_identity"] != request.required_model_identity
+                or prior["required_adapter_version"] != request.required_adapter_version):
+            return None
+        if failures[-1]["failure_code"] == "codex_tool_runtime_unavailable":
+            if diagnostics.get("runtime_adapter") == "codex" and diagnostics.get("codex_tool_runtime_unavailable") is True:
+                return rows[0]["attempt_id"], "codex", failures[-1]["failure_code"]
+            return None
+        if (diagnostics.get("auth_mode") == "subscription"
                 and diagnostics.get("runtime_adapter") in ("antigravity", "codex")
                 and diagnostics.get("subscription_client_error", {}).get("code") == failures[-1]["failure_code"]):
             return rows[0]["attempt_id"], diagnostics["runtime_adapter"], failures[-1]["failure_code"]
@@ -2621,6 +2626,12 @@ class WorkflowHost:
         if (command is AgentCommand.FINAL_REPORT and ordinal == 1 and run_state == RunState.ACTIVE.value
                 and (refusal := self._blocked_report_source(request))):
             source, adapter, code = refusal
+            if code == "codex_tool_runtime_unavailable":
+                self._agent_failure(request, AttemptTerminalReason.FAILED, code, retryable=False,
+                    details={"failure_stage": "agent_workspace", "diagnostics": {
+                        "blocked_by_attempt_id": source, "runtime_adapter": adapter,
+                        "provider_diagnostic": "Final report skipped. The same Codex runtime could not start its tools."}})
+                return
             reason = "for this request location" if code == "subscription_region_unsupported" else "as unavailable"
             self._agent_failure(request, AttemptTerminalReason.FAILED, code, retryable=False,
                 details={"failure_stage": "subscription_preflight", "diagnostics": {

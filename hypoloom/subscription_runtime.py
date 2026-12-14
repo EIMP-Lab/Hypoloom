@@ -149,46 +149,15 @@ class SubscriptionProtocol:
 
 def account_sandbox(bwrap, route, network_socket, modules, extra_paths=()):
     """Share the same login, isolation and network boundary with quota reads."""
-    from .full_cc_runtime import runtime_mounts
+    from .full_cc_runtime import isolated_cli_argv
 
     route.check_login()
-    native = [
-        str(bwrap),
-        "--unshare-all",
-        "--die-with-parent",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--tmpfs",
-        "/home",
-        "--dir",
-        "/home/agent",
-        "--dir",
-        "/workspace",
-        "--dir",
-        "/bin",
-        "--dir",
-        "/usr/bin",
-        "--dir",
-        "/usr/lib",
-        "--dir",
-        "/runtime",
-    ]
-    # No research paths, project config, personal home, account keyring, or unrelated logins.
-    for source, target in runtime_mounts(extra_paths):
-        native.extend(("--ro-bind", str(source), target))
+    native = isolated_cli_argv(bwrap, route, extra_paths)
     for module in modules:
         source = Path(module.__file__).resolve()
         native.extend(("--ro-bind", str(source), "/runtime/" + source.name))
-    name = "agy" if route.adapter == "antigravity" else route.adapter
     native.extend(
         (
-            "--ro-bind",
-            str(route.executable),
-            "/runtime/" + name,
             "--ro-bind",
             str(route.login_file),
             "/home/agent/" + LOGIN_FILES[route.adapter],

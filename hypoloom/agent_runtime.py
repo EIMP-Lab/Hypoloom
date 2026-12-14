@@ -12,11 +12,12 @@ import re
 import shutil
 import stat
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
+from . import codex_tools
 from .agent_routing import DEFAULT_SUBSCRIPTION_PROXY_MODE, RoutingPlan
 from .claude_agent_host import (
     CLAUDE_AGENT_HOST_VERSION,
@@ -67,6 +68,11 @@ class Route:
     subscription_proxy: tuple[str, int] | None = None
     subscription_proxy_mode: str | None = None
     subscription_proxy_source: str = "registry"
+    codex_helpers: tuple[Path, ...] = field(init=False, default=())
+
+    def __post_init__(self):
+        if self.adapter == "codex":
+            object.__setattr__(self, "codex_helpers", codex_tools.discover(self.executable))
 
     def check_login(self):
         if self.auth != "subscription":
@@ -198,9 +204,9 @@ class RoutedRuntime:
             raise ValueError("--agent-adapter must match the default model runtime")
         self.bwrap_path = Path(bwrap)
         network_files = (plan.network.path,) if plan.network.path else ()
-        self.runtime_files = tuple(
-            dict.fromkeys((self.path, *network_files, self.bwrap_path, *(r.executable for r in self.routes.values())))
-        )
+        binaries = (path for route in self.routes.values() for path in (route.executable, *route.codex_helpers))
+        self.runtime_files = tuple(dict.fromkeys((self.path, *network_files, self.bwrap_path, *binaries)))
+        self.codex_tools = {}
         self.instances = {}
         protected_paths = (*network_files, *{r.login_file for r in self.routes.values() if r.login_file})
         for name, route in self.routes.items():
@@ -309,8 +315,14 @@ class RoutedRuntime:
             validate_proxy_target(provider_environment.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))
         self.route(model)
         self.environment(provider_environment)
+        checked = {}
         for name, instance in self.instances.items():
             instance.preflight(model=name, provider_environment=self._env(name, provider_environment))
+            route = self.routes[name]
+            if route.adapter == "codex":
+                if route.executable not in checked:
+                    checked[route.executable] = codex_tools.probe(self.bwrap_path, route)
+                self.codex_tools[name] = checked[route.executable]
 
     def resolve_context_window(self, model, memory, provider_environment=None):
         route = self.route(model)
