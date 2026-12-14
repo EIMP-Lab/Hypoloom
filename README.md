@@ -180,23 +180,20 @@ from this repository; the original code remains read-only.
 
 ### 4. Initialize, review and start
 
-Start Claude Code in the repository:
+Open your client at the repository root and enter the skill in its chat prompt.
 
-```bash
-claude
-```
+| Client | Interactive setup | Select an existing topic |
+| --- | --- | --- |
+| Codex CLI | `$autoresearch init` | `$autoresearch init my-topic` |
+| Claude Code, Antigravity CLI | `/autoresearch init` | `/autoresearch init my-topic` |
 
-Then enter the skill command:
+If you omit the topic, choose a Profile first. Select compute resources and
+literature access, then review the models, sign-in methods, time limits and
+notification recipients. Subscription runs track tokens and turns. Dollar limits
+apply to API calls. Setup checks make no paid model calls.
 
-```text
-/autoresearch init
-```
-
-Select the existing `my-topic` Profile. Confirm the model, credentials, time
-limits, CPU/GPU allocation and notification recipients. Subscription runs track
-tokens and turns. Dollar limits apply to API calls. Choose **Prepare only**
-to save the configuration, or **Start now** to begin research. The setup checks
-do not make a paid model call.
+Confirm launch separately. **Prepare only** keeps the existing Profile and
+allocates no resources. Choose **Start now** to begin research.
 
 The stage breakdown separates reported tokens, pending reservations and
 failures before model dispatch. You can set per-invocation targets with
@@ -212,7 +209,7 @@ In Claude Code or Antigravity CLI, enter the monitor shortcut.
 ```
 
 Select your run, or use the terminal/Web commands returned by initialization.
-In Codex, ask to open the TUI for a specific run ID.
+In Codex CLI, enter `$autoresearch-monitor`, optionally followed by a run ID.
 For a known run ID, the [direct TUI command](USAGE.md#tui-web-and-human-decisions)
 also works in Antigravity CLI's Bash mode without a model call.
 

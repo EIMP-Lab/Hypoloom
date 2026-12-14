@@ -8,36 +8,28 @@ argument-hint: "[init|pause|resume|monitor|status|oracle|cancel] [run-id]"
 
 Use this skill only for the independent `hypoloom` runtime. The user
 invokes `/autoresearch <subcommand> [args]`. If the subcommand or an exact
-target is missing, show the supported operations and stop, except that `monitor`,
-`pause` and `resume` use the read-only choosers below. Never infer a run from a legacy active pointer. `init` orchestrates the selected runtimes. Other subcommands use the Hypoloom CLI.
+target is missing, show the supported operations and stop, except that `init`,
+`monitor`, `pause` and `resume` use the read-only choosers below. Never infer a run from a legacy active pointer. `init` orchestrates the selected runtimes. Other subcommands use the Hypoloom CLI.
 
 ## Routed runtimes
 
-When the user selects Codex, Google Antigravity, subscription login, per-stage providers or a model registry for research nodes, follow the [shared bootstrap procedure](../../../.agents/skills/autoresearch/SKILL.md) for init. Pass the registry and selected provider and authentication flags through inspection and launch. Existing controls and the explicit launch decision still apply.
+For Codex, Google Antigravity, subscriptions, per-stage routing or a model registry,
+follow the [shared interactive init](../../../.agents/skills/autoresearch/SKILL.md#interactive-init).
+Use Claude Code's native question tool throughout, independent of the research provider.
+Preserve explicit routing choices, the review below and the separate launch decision.
 
 ## Runtime boundary
 
 For Grounding questions and shared acceptance, read the [runtime boundaries](references/init-details.md#grounding-and-shared-acceptance).
 User answers and scientific acceptance remain separate from launch authorization.
 
-`HYPOLOOM_RUNTIME_FAMILY` is a fail-closed routing assertion, not a session
-bootstrap requirement for this Hypoloom-only skill. At the beginning of every
-invocation, inspect the inherited value without changing it. An absent value is
-allowed for every operation in this skill. A nonempty value other than exactly
-`hypoloom` stops every operation, including `init`; never reinterpret or override
-a conflicting family.
+Check inherited `HYPOLOOM_RUNTIME_FAMILY` before every invocation. An absent value is allowed for every operation.
+A nonempty value other than exactly `hypoloom` stops every operation, including init. Never override a conflict.
+Set `HYPOLOOM_RUNTIME_FAMILY=hypoloom` in the environment of every Python helper, independent check and CLI child.
+Pass the qualified control Python and explicit Profile and state roots wherever needed.
+Complete init in the same Claude interaction. Do not force a relaunch to export variables.
 
-Set `HYPOLOOM_RUNTIME_FAMILY=hypoloom` explicitly in the environment of every
-Python helper, hook-independent check, and `hypoloom.cli` subprocess
-started by this skill. Also pass the selected control Python, profiles root,
-and state root explicitly to each command that needs them. A child process
-cannot update the already-running Claude parent, but it does not need to: init
-and the automatic flow complete in this same Claude interaction. Do not force
-a relaunch merely to export runtime variables.
-
-Use the qualified project interpreter, not an ambient base Python whose SQLite
-may be too old. For a real local topic, the profiles root is `profiles/local`,
-not the tracked template root:
+Use the project interpreter and the private Profile root.
 
 ```bash
 CONTROL_PYTHON="$REPOSITORY/.conda/envs/hypoloom/bin/python"
@@ -52,10 +44,9 @@ PYTHONDONTWRITEBYTECODE=1 HYPOLOOM_RUNTIME_FAMILY=hypoloom \
 Never fall back to another runtime or an old research repository. An unsupported
 profile is a stopped Hypoloom admission. No legacy runtime bridge is provided.
 
-For a new subscription run, forward `--quota-auto-resume` only on explicit opt-in.
-Mention it in the review. It covers confirmed quota holds only. For status and
-resume, report the affected model group, remaining windows and reset times when
-known. A 429 alone does not identify a depleted window.
+Only forward `--quota-auto-resume` on explicit opt-in for this run and show it in review.
+It covers confirmed quota holds only. For status and resume report the affected model group,
+windows and reset times when known. A 429 alone does not identify a depleted window.
 
 ## Bootstrap init — aggregate checks, one reviewed launch
 
@@ -83,30 +74,19 @@ PYTHONDONTWRITEBYTECODE=1 HYPOLOOM_RUNTIME_FAMILY=hypoloom \
   --repository "$REPOSITORY"
 ```
 
-Pass the selected Profile and choices, including `--allow-gpu` and an explicitly selected
-`--claude-model`, without asking again. GPU mode manages all usable GPUs by default;
-do not ask per-card or scheduling questions. The Profile determines initial selection;
-`--gpu-device-uuid` overrides it. `--cpu-only` and `--nonpooled` are explicit modes.
-External endpoints use `--gpu-pool-socket`, namespace and server-UID options; no silent fallback.
+Without an explicit Profile, ask the generated Profile question first, even for a single topic.
+Inspect resolves its registry and sign-in method after selection. Preserve explicit choices without asking again.
+For unrouted Claude runs, ask the generated base-model question unless the user supplied `--claude-model`.
+Never supply a settings default as a user answer. Choosing a model leaves settings and credentials intact.
 
-Do not copy a settings-file model into `--claude-model` as if the user selected it.
-When no model has been explicitly chosen, inspect emits the fixed base-model
-question. Pass its answer through the ordinary answer-file flow; selecting a
-different model does not change the provider credentials or settings file.
+Use `--allow-gpu` only when selected. Default to all usable pool members without per-card questions.
+The Profile sets initial selection unless overridden by `--gpu-device-uuid`. CPU-only and nonpooled modes
+require explicit choices. External pools require the socket, namespace and server UID without fallback.
 
-Inspection discovers paths, authentication/model defaults, the project pool,
-GPU inventory and supervisor readiness. It admits the selected Profile and
-validates complete launch choices with the existing validators. It performs
-no paid probe. Output is a compact summary, missing choices, blockers, phase
-timings and, for complete choices, a `launch_argv` array. Do not print whole
-populated Profiles, settings, token values or raw command environments.
-
-`--offline` skips the advisory remote version reminder. Remote comparison is
-not an execution blocker. Tool admission/auto-mode classifier timeouts occur
-before the helper runs; report them separately from helper phase timings.
-After a repeated identical admission timeout, retain the current choices and
-explain the unavailable tool approval service. Do not disguise the command,
-disable a Hook, expand permissions or loop through equivalent shell forms.
+Inspect returns checks, blockers, timings and `launch_argv` when ready. Never print populated Profiles,
+settings, tokens or raw environments. `--offline` skips the advisory version reminder.
+Report classifier timeouts separately from helper timings. On repeated admission timeout, keep choices
+and report the unavailable approval service. Never disguise commands, disable Hooks, expand permissions or loop.
 
 ### 2. Fill only missing choices and review
 
@@ -215,10 +195,11 @@ limit independent single-GPU experiments even when the pool has capacity. Sugges
 reviewing that Profile value, without automatically changing it; pool queueing
 does not raise the cap or guarantee sufficient memory.
 
-- **Start now (Recommended)** when all prerequisites either pass or have the
-  displayed executable managed-pool plan. Execute only the reviewed actions.
 - **Prepare only** — only reviewed Profile/settings preparation; no pool
   creation, stop or upgrade, no Host, state root, run or provider call.
+- **Start now** when all prerequisites either pass or have the
+  displayed executable managed-pool plan. Execute only the reviewed actions.
+- **Change settings** to revise choices and review again, or **Cancel** to stop.
 
 Rejection/cancellation before execution makes zero bootstrap writes; release preparation via `finish_argv`.
 After an authorized operation has partly executed, report actual changes;

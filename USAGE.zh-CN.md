@@ -6,9 +6,10 @@
 当前请求估算、上次实测与累计用量的区别。容量恢复重建短会话，API 等待使用既有连接控制；
 恢复耗尽的节点显示失败原因，不能通过 API 重试重新打开。
 
-首次配置见 [SETUP](SETUP.zh-CN.md)。在项目目录启动 Claude Code 后使用 `/autoresearch init`，
-选择 Profile 和语言，审阅真实路径、模型、预算、通知对象及 CPU/GPU，然后选择
-`Start now` 或 `Prepare only`。默认 Run ID 为 `<profile>-<YYYYMMDDHHMM>`，Request ID
+首次配置见 [SETUP](SETUP.zh-CN.md)。在仓库根目录的 Codex CLI 中输入 `$autoresearch init`，
+在 Claude Code 或 Antigravity CLI 中输入 `/autoresearch init`。可在指令后附上课题名，跳过 Profile 选择。
+按提示选择资源和文献访问方式，核对模型、认证、路径、预算及通知对象。
+最后选择 `Prepare only` 结束预览，或 `Start now` 启动研究。默认 Run ID 为 `<profile>-<YYYYMMDDHHMM>`，Request ID
 为同一标识加 `-create-1`；所有命令都针对明确的状态目录和 Run ID。
 
 ## 启动与状态

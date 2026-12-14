@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from hypoloom import bootstrap, bootstrap_inspect, bootstrap_questions
-from tests.runtime.test_bootstrap import checkout, arguments  # noqa: F401
+from tests.runtime.test_bootstrap import arguments, checkout as checkout
 
 
 def inspect_profile(checkout, capsys, monkeypatch, language="zh-CN"):
@@ -117,12 +117,14 @@ def test_model_selection_is_explicit_and_survives_next_inspect(selected, tmp_pat
 
 
 def test_inspect_does_not_silently_accept_settings_model(checkout, capsys, monkeypatch):
-    repo, _ = checkout
+    repo, overrides = checkout
+    assert bootstrap.main([*arguments(repo, overrides), "--write"]) == 0
+    capsys.readouterr()
     monkeypatch.setattr(bootstrap_inspect, "_auth", lambda *a: {
         "status": "ready", "auth_source": "settings", "settings_path": "/tmp/synthetic-settings.json",
         "configured_default": {"claude_model": "configured-model"}})
     monkeypatch.setattr(bootstrap_inspect, "supervisor_check", lambda: {"status": "ready"})
-    argv = ["inspect", "--repository", str(repo), "--cpu-only", "--offline", "--claude-executable", "/bin/true",
+    argv = ["inspect", "topic", "--repository", str(repo), "--cpu-only", "--offline", "--claude-executable", "/bin/true",
         "--institutional-browser-mode", "off"]
     assert bootstrap.main(argv) == 0
     result = json.loads(capsys.readouterr().out)

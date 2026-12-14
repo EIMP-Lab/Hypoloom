@@ -4,8 +4,9 @@
 
 为 Claude Code、Codex 或 Google Antigravity 分配阶段、选择 API 或订阅登录时，请先完成第 1 步，再按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)配置。
 
-沿用 Claude Code 原有流程时，准备好本地 Profile 后执行 `/autoresearch init`。它先做只读检查，展示完整启动方案，
-最后由用户选择 `Start now` 或 `Prepare only`。项目交互配置以
+初始化所用的客户端与执行研究的模型供应商可以不同。在仓库根目录打开客户端。
+在 Codex CLI 对话框输入 `$autoresearch init`，在 Claude Code 或 Antigravity CLI 中输入 `/autoresearch init`。
+选择本地 Profile，核对启动方案后再选择 `Prepare only` 或 `Start now`。Claude Code 的项目交互配置以
 [settings.example.json](.claude/settings.example.json) 为来源；已有配置需要人工合并，
 不能覆盖。正常 `Start now` 不需要先 export 四组变量、退出 Claude Code 或重开会话，
 也不要求用户另开 Host/monitor 终端。
@@ -138,7 +139,7 @@ PDF 默认后备为 Semantic Scholar，也可显式选择 Unpaywall：在同一�
 
 ## 3. 准备本地 Profile
 
-先复制并编辑模板，再运行 `/autoresearch init`，选择已准备的 Profile。
+先复制并编辑模板，再通过交互式初始化选择已准备的 Profile。
 [个人配置指南](config/README.zh-CN.md)逐一说明六个文件及模板字段，
 [模板指南](profiles/README.zh-CN.md)介绍研究控制和开发兼容性。
 `multi-expert-zh` 为中文模板，`multi-expert-en` 为英文模板，均使用 v4。

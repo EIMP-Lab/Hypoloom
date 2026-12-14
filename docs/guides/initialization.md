@@ -6,8 +6,13 @@ English · [简体中文](initialization.zh-CN.md)
 
 See [runtime recovery](runtime-recovery.md) for ACI 28 pool preflight, node-scoped GPU recovery and context/progress observations.
 
-`/autoresearch init` reviews a fresh run. `bootstrap prepare` fills and admits a
-prospective Profile in memory; `bootstrap launch` produces commands and an
+Enter `$autoresearch init` in Codex CLI or `/autoresearch init` in Claude Code
+or Antigravity CLI. Omitting the topic opens a Profile chooser, even when there
+is only one local Profile. Use `$autoresearch init my-topic` or
+`/autoresearch init my-topic` to go straight to that topic.
+
+`bootstrap prepare` fills and validates a prospective Profile in memory.
+`bootstrap launch` produces commands and an
 `effective_configuration` explanation. Neither preview starts a Host, contacts
 a provider, sends a notification or edits an existing Profile/run. Review the
 result before the existing Start now / Prepare only decision.
@@ -36,11 +41,12 @@ semantics. Explicit `--gpu-device-uuid` flags narrow the initial run, independen
 of full pool membership. After launch use **uppercase G / Select GPUs** in the
 TUI; see [live GPU selection](gpu-resource-planning.md). Explicit external pools
 retain their existing membership and authorization. `--nonpooled` is an explicit
-alternative, subject to the existing Profile budget rules. Authentication and the
-candidate model come from the selected CC source. Without an explicit
-`--claude-model`, a fixed question offers that model or a freely entered exact
-model ID supported by the provider. It does not silently accept the default.
-An explicit selector is not asked again; settings files remain unchanged and
+alternative, subject to the existing Profile budget rules. Inspection resolves
+models and sign-in methods after Profile selection. Profiles with `agent_runtime`
+use the [runtime registry](agent-runtimes.md). When using Claude settings without
+an explicit `--claude-model`, choose the configured model or enter another exact
+model ID supported by the provider. Explicit choices skip that question.
+Settings files remain unchanged and
 Profile role overrides remain effective. Final review lists literature routing
 separately from Telegram and institutional-browser configuration.
 
@@ -159,12 +165,25 @@ behavior. Existing direct launch/serve scripts may still omit the mode. Off reje
 conflicting connection or institutional-specific options; remove those options
 when changing the selection.
 
-Init uses the fixed `interaction.questions` returned by inspect (`--ui-language en`
-or `zh-CN`). CC relays these unchanged and saves the original AskUserQuestion
-`answers` object in `.local/`. The generated `answer_argv` accepts that JSON path,
-retains prior choices/identity, and performs the existing admission checks. Partial,
-renamed, stale or contradictory answers fail without starting a run. Configuration
-that is not a question is reported in `configuration_required`.
+## Interactive questions
+
+`bootstrap inspect` generates each page in English or Chinese with
+`--ui-language en` or `zh-CN`. Claude Code uses `interaction.questions`.
+Codex uses `interaction.request_user_input`. Antigravity uses the format its
+native question tool accepts. Single-choice menus offer all combinations of
+publishers in each group. Wait for the complete page. Cancellation ends init
+even if more replies arrive later.
+
+The client saves the original `answers` object or an array of `question` and
+`answer` replies in a private JSON file under `.local/`. Replace only
+`<answers.json>` in `interaction.answer_argv` with its path. Recheck with
+`interaction.inspect_argv` to retain earlier choices and run identity.
+Incomplete, duplicate or mismatched replies cannot advance the page.
+`interaction.configuration_required` lists missing settings outside the form.
+
+After an ordinary preview, ask `interaction.launch_confirmation` separately.
+Only an explicit **Start now** authorizes launch. A live Windows preparation
+session handles its own final decision. Configuration answers cannot start a run.
 
 The initial choices appear through Claude Code's built-in `AskUserQuestion`,
 before any Host or institutional preparation session starts. `ToolSearch` searches

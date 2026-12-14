@@ -1,11 +1,12 @@
 """Deterministic initial questions, projected from inspect's existing facts.
 
-No stored wizard state: ordinary bootstrap arguments remain the only choices.
-The answer file is the unedited AskUserQuestion response, never a launch permit.
+Ordinary bootstrap arguments carry the choices between pages. The answer file
+contains only configuration replies. Launch requires a separate decision.
 """
 from __future__ import annotations
 
 import argparse
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -14,7 +15,7 @@ def _text(args, en, zh):
     return zh if args.ui_language == "zh-CN" else en
 
 
-def questions(args, result):
+def _all_questions(args, result):
     """Return (field, native question, label-to-value map) in a fixed order."""
     missing = result["missing"]
     rows = []
@@ -39,8 +40,6 @@ def questions(args, result):
                 f"Publishers {number}",
                 [(p["value"], p["value"], p["value"], p["description"], p["description"]) for p in group]
                 + [("None in this group", "本组不选", None, "Do not prepare these publishers", "不准备本组的出版社")], True)
-        return rows
-
     if "profile" in missing:
         profiles = result["paths"]["local_profiles"]
         templates = result["paths"]["profile_templates"]
@@ -52,7 +51,7 @@ def questions(args, result):
         options = [(p, p, p, "Use this existing private Profile", "使用已有私有 Profile") for p in profiles[:2]]
         options += [(f"New: {t}", f"新建：{t}", (name, t),
             f"Review a new {name} Profile from {t}", f"审阅使用 {t} 模板的新 Profile {name}") for t in templates[:2]]
-        if len(options) == 1:
+        if 0 < len(options) < 4 and "Cancel" not in profiles:
             options.append(("Cancel", "取消", None, "Stop initialization", "停止初始化"))
         if options:
             add("profile", f"Choose a Profile ({', '.join(profiles) or 'none'}). New options use name {name}; for another name enter name from template ({', '.join(templates)}).",
@@ -115,13 +114,60 @@ def questions(args, result):
                 ("Review offline closure", "审阅离线收尾", True, "Include exactly these runs and the report limitation in the final review", "将以上准确运行及报告限制纳入最终审阅")])
     # Missing credentials/executable/default model are configuration problems,
     # not secrets or paths to collect through multiple-choice guesses.
-    return rows[:4]
+    return rows
+
+
+def _page(rows):
+    # Publisher groups occupy their own page. Other questions are deferred
+    # until those answers have been applied and inspection has run again.
+    publishers = [row for row in rows if row[0] == "institutional_prepare_provider"]
+    return publishers or rows[:4]
+
+
+def questions(args, result):
+    return _page(_all_questions(args, result))
+
+
+def _single_choice(question):
+    """Project the same page onto a title/options UI without losing multi-select."""
+    labels = [option["label"] for option in question["options"]]
+    if question["multiSelect"]:
+        # Publisher groups have at most three entries plus an exclusive skip.
+        # Every non-empty subset maps to the existing comma-separated answer.
+        publishers, skip = labels[:-1], labels[-1]
+        labels = [skip] + [", ".join(group) for size in range(1, len(publishers) + 1)
+                           for group in combinations(publishers, size)]
+    return {"title": question["question"], "options": labels}
+
+
+def read_answers(path):
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("duplicate field in interactive answers")
+        return values
+
+    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+def _answers(response):
+    if isinstance(response, dict):
+        return response.get("answers", response)
+    if not isinstance(response, list):
+        raise ValueError("expected a question-to-answer object or a list of interactive replies")
+    # Native clients may deliver one event per question, in any order. Do not
+    # silently overwrite a reply or interpret a question item ID as an answer.
+    answers = {}
+    for item in response:
+        question = item.get("question") if isinstance(item, dict) else None
+        if not isinstance(question, str) or question in answers:
+            raise ValueError("expected one interactive reply per question")
+        answers[question] = item.get("answer")
+    return answers
 
 
 def apply_answers(args, result, response):
-    if not isinstance(response, dict):
-        raise ValueError("answers must be an AskUserQuestion response object")
-    answers = response.get("answers", response)
+    answers = _answers(response)
     rows = questions(args, result)
     if not isinstance(answers, dict) or set(answers) != {q["question"] for _, q, _ in rows} or not rows:
         raise ValueError("answer every generated question unchanged; cancelled, partial or stale answers cannot advance init")
@@ -189,6 +235,7 @@ def apply_answers(args, result, response):
 
 def interaction(args, result, repository: Path):
     """Serialize the existing parser, so another question cannot lose prior choices."""
+    from .agent_routing import reviewed_runtime_json
     from .bootstrap import build_parser
     parser = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["inspect"]
     argv = [args.control_python, "-B", "-m", "hypoloom.bootstrap", "inspect"]
@@ -196,7 +243,9 @@ def interaction(args, result, repository: Path):
         if action.dest in {"help", "answers_file"}: continue
         value = getattr(args, action.dest, None)
         if value is None or value == action.default: continue
-        if not action.option_strings:
+        if action.dest == "profile_runtime":
+            argv.extend([action.option_strings[0], reviewed_runtime_json(value)])
+        elif not action.option_strings:
             argv.append(str(value))
         elif isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
             if value == action.const: argv.append(action.option_strings[0])
@@ -206,8 +255,26 @@ def interaction(args, result, repository: Path):
             argv.extend([action.option_strings[0], str(value)])
     # Repository default may have depended on a previous caller's cwd.
     if "--repository" not in argv: argv += ["--repository", str(repository)]
-    rows = questions(args, result)
-    return {"questions": [q for _, q, _ in rows],
-            "answer_argv": [*argv, "--answers-file", "<answers.json>"] if rows else None,
-            "inspect_argv": argv,
-            "configuration_required": [field for field in result["missing"] if field not in {f for f, _, _ in rows}]}
+    all_rows = _all_questions(args, result)
+    covered = {field for field, _, _ in all_rows}
+    rows = _page(all_rows)
+    page = {
+        "questions": [q for _, q, _ in rows],
+        "answer_argv": [*argv, "--answers-file", "<answers.json>"] if rows else None,
+        "inspect_argv": argv,
+        "configuration_required": [field for field in result["missing"] if field not in covered],
+    }
+    if rows:
+        page["request_user_input"] = {"questions": [_single_choice(q) for q in page["questions"]]}
+    elif (result.get("status") == "ready_for_review" and result.get("launch_argv")
+          and not result.get("init_session_argv")
+          and not result.get("effective_configuration", {}).get("institutional_preparation_argv")):
+        # Never include this decision in the answer file or preselect a launch.
+        run = result["identity"]["run_id"]
+        page["launch_confirmation"] = {"questions": [{
+            "title": _text(args, f"How should we proceed with the reviewed run {run}?",
+                           f"已审阅运行 {run} 的配置，接下来怎么做？"),
+            "options": _text(args, ["Prepare only", "Start now", "Change settings", "Cancel"],
+                             ["仅准备（Prepare only）", "立即启动（Start now）", "修改配置", "取消"]),
+        }]}
+    return page

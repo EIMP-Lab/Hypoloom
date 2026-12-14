@@ -211,14 +211,25 @@ def test_aggregate_inspect_is_compact_and_returns_executable_arguments(checkout,
     assert summary["effective_configuration"]["budget"] == result["effective_configuration"]["budget"]
 
 
-def test_inspect_collects_missing_choices_without_default_gpu_authorization(checkout, capsys, monkeypatch):
+def test_inspect_collects_missing_choices_without_default_gpu_authorization(checkout, capsys, monkeypatch, tmp_path):
     from hypoloom import bootstrap_inspect
-    repo, _ = checkout
+    repo, overrides = checkout
+    assert bootstrap.main([*arguments(repo, overrides), "--write"]) == 0
+    capsys.readouterr()
     monkeypatch.setattr(bootstrap_inspect, "supervisor_check", lambda: {"status": "ready"})
     monkeypatch.setattr(bootstrap_inspect, "_gpu_inventory", lambda *a: {"status": "observed", "devices": [{"uuid": "suggestion-only"}]})
     assert bootstrap.main(["inspect", "--repository", str(repo), "--auth-transport", "none", "--offline"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["missing"] == ["profile", "execution_mode", "institutional_browser_mode"]
+    assert result["missing"] == ["profile"] and "gpu_inventory" not in result["checks"]
+    assert "launch_argv" not in result and not (repo / "state").exists()
+    page = result["interaction"]
+    profile, = page["questions"]
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps({profile["question"]: "topic"}))
+    assert bootstrap.main([*page["answer_argv"][4:-1], str(answers)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["missing"] == ["execution_mode", "institutional_browser_mode"]
+    assert "--allow-gpu" not in result["interaction"]["inspect_argv"]
     assert "launch_argv" not in result and not (repo / "state").exists()
     assert bootstrap.main(["inspect", "--repository", str(repo), "--start"]) == 2
     assert "read-only" in capsys.readouterr().err

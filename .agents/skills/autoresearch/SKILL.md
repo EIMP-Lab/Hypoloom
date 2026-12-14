@@ -1,18 +1,47 @@
 ---
 name: autoresearch
-description: Prepare and run a Hypoloom research topic from this repository using Codex, Google Antigravity or Claude Code. Use for init, pause, resume, runtime review, launch and run operations.
+description: Interactively configure and run a Hypoloom research topic from this repository using Codex, Google Antigravity or Claude Code. Use for init, pause, resume, runtime review, launch and run operations.
 ---
 
 # Hypoloom research
 
 Work from the Git root. Follow [the runtime guide](../../../docs/guides/agent-runtimes.md) or its [Chinese version](../../../docs/guides/agent-runtimes.zh-CN.md). Use the user's language. This skill orchestrates the Host. Research decisions and experiment execution stay with Hypoloom.
 
-1. Check inherited `HYPOLOOM_RUNTIME_FAMILY`. Stop on any nonempty value other than `hypoloom`. For children set it to `hypoloom`. Use the qualified control Python, normally `.conda/envs/hypoloom/bin/python -B`.
-   For `/autoresearch pause` and `/autoresearch resume`, follow [Pause and resume](#pause-and-resume) below and skip setup and launch. An explicit participant scope such as `--expert` uses the [scoped controls](../../../.claude/skills/autoresearch/references/operations.md) instead.
-2. For setup, use `-m hypoloom.bootstrap paths --offline` and the [Profile guide](../../../config/README.md). Keep private Profiles under `profiles/local/`. Use `bootstrap prepare` to preview a new topic, adding `--write` only for an authorized new destination. Never print secret files, credentials or the raw environment.
-3. For routed runs use `-m hypoloom.bootstrap inspect PROFILE --agent-config ABSOLUTE_PATH --auth-transport environment --literature-adapter openalex --offline`. Honor the topic’s `methodology.yaml` → `agent_runtime` selections. Inspect with no routing flags for the saved choices. Explicit user overrides take priority. Prefer the user's registry, then `.local/agent-runtimes/PROFILE.json`, then `.local/agent-runtimes.json`. Pass through the user's `--provider`, `--stage-provider`, `--auth-mode` and `--provider-auth` choices. A single provider covers verification too. Collect any missing verifier model, resource choice and institutional access settings. Use `--ui-language zh-CN` for Chinese. Address missing inputs and blockers, then repeat inspection. Keep the selected sign-in method per provider. Never switch a failed subscription to API billing. Pass `--quota-auto-resume` to bootstrap only when the user explicitly opts in for the new run. Include that choice in launch review. Manual recovery is the default.
-4. Show the effective model, runtime and authentication assignments, run ID, state root, budget, resources, notifications and access. Use the returned argument array directly, without shell evaluation. Preview with `launch_argv`. For client-side institutional access follow `init_session_argv` and its live prompts. Preserve the **Start now** and **Prepare only** choices. Append `--start` to an ordinary reviewed launch only after explicit start authorization. Report the actual creation and observation result.
-5. For monitoring use the sibling [monitor skill](../autoresearch-monitor/SKILL.md). For other operations follow [Usage](../../../USAGE.md) with the exact run ID and state root. Use the Host CLI for state changes. Keep inspection read-only and never infer permission to start, resume or cancel from a status request.
+Check inherited `HYPOLOOM_RUNTIME_FAMILY`. Stop on any nonempty value other than `hypoloom`. For children set it to `hypoloom`. Use the qualified control Python, normally `.conda/envs/hypoloom/bin/python -B`. Never print secret files, credentials or the raw environment.
+
+- Codex CLI uses `$autoresearch init`. Antigravity CLI and Claude Code use `/autoresearch init`. An optional Profile name follows `init`. In Codex always give the user the `$` form in follow-up instructions.
+- For `pause` and `resume`, skip init and follow [Pause and resume](#pause-and-resume). An explicit participant scope such as `--expert` uses the [scoped controls](../../../.claude/skills/autoresearch/references/operations.md).
+- For monitoring use the sibling [monitor skill](../autoresearch-monitor/SKILL.md). For other operations follow [Usage](../../../USAGE.md) with the exact run ID and state root. Use the Host CLI for state changes. A status request is read-only.
+
+## Interactive init
+
+### Select a Profile
+
+Run `-m hypoloom.bootstrap paths --offline`, then `-m hypoloom.bootstrap inspect --ui-language zh-CN --offline` for Chinese or use `--ui-language en`. Include only choices explicitly supplied for this init. Without a named topic, ask the generated Profile question first, even with one local topic. Never fill in resource or browser choices from examples, past runs or earlier previews.
+
+Let inspect resolve `methodology.yaml` → `agent_runtime` and the topic registry in `.local/agent-runtimes/` before the shared `.local/agent-runtimes.json`. For an explicit registry pass `--agent-config ABSOLUTE_PATH --auth-transport environment --literature-adapter openalex`. Preserve explicit `--provider`, `--stage-provider`, `--auth-mode` and `--provider-auth` choices. Show the proposed model and sign-in method from `checks.auth` when available. Single-provider selection includes verification. Never switch a subscription to API billing. Use `--quota-auto-resume` only on explicit opt-in for this run.
+
+### Ask each generated page
+
+For `needs_input`, **call the interactive question tool** before continuing.
+
+- In Codex CLI, pass `interaction.request_user_input` directly to `request_user_input_async` when available. Wait for the user's replies, which can arrive separately. A tool acknowledgement, preselection or timeout never answers a question.
+- In Claude Code, pass `interaction.questions` unchanged to `AskUserQuestion`. In Antigravity CLI, use its native question tool with the matching format. The single-choice version includes all publisher combinations and the skip option.
+- If the client offers a different question interface, adapt only the field names. Keep question text, options and page boundaries. If it has no interactive tool, show the same choices in chat and wait.
+
+**Cancel stops init immediately.** Ignore late replies to the cancelled page. Collect every answer for the current page before submitting it. Save the full array of Codex `question` and `answer` events or the original question-to-answer mapping as private JSON under `.local/` with mode 0600. Run `interaction.answer_argv` as an argument array, replacing only `<answers.json>` with its path. Never evaluate shell text. Repeat for each new page.
+
+Preserve the returned run ID, state root and request ID. Use `interaction.inspect_argv` to recheck blockers. Resolve `interaction.configuration_required` separately. On errors keep the current choices and ask for corrections. Never guess missing answers or proceed past a blocker.
+
+### Review and confirm
+
+Keep existing Profiles read-only. For a new topic follow the [Profile guide](../../../config/README.md), preview with `bootstrap prepare`, use `--write` only for an authorized new destination under `profiles/local/` and inspect the written Profile again.
+
+If institutional preparation is offered, follow the [connection lifecycle](../../../.claude/skills/autoresearch/references/init-details.md#connection-lifecycle). When `init_session_argv` is returned, use its live prompts and launch review exclusively. Submit only the user's explicit reply to that session. Never also run a separate launch. For separate `institutional_preparation_argv`, complete the reviewed preparation and merge its results before reviewing launch.
+
+For an ordinary `ready_for_review` result preview `launch_argv` unchanged. Show the run ID, state root, effective models and sign-in methods including verification, quota recovery (manual by default), budget, compute and pool plan, notifications and access.
+
+**Ask a separate launch question** using `interaction.launch_confirmation` in Codex or an equivalent native menu after review. **Prepare only** leaves the Host, pool and run untouched. For changes re-inspect and review again. Only an explicit **Start now** for this exact preview authorizes appending `--start` to that array once. Configuration replies never authorize launch. Report the actual creation and observation result.
 
 ## Pause and resume
 

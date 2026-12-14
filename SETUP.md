@@ -5,10 +5,11 @@ English · [简体中文](SETUP.zh-CN.md)
 For per-stage routing or API and subscription access with Claude Code, Codex or Google Antigravity, complete step 1 and continue
 with the [runtime guide](docs/guides/agent-runtimes.md).
 
-For the original Claude Code workflow, prepare a local Profile and use
-`/autoresearch init`. It runs
-read-only checks first, presents the complete launch plan, and finally lets
-you choose `Start now` or `Prepare only`. Project interaction settings are
+The client used for setup can differ from the providers selected for research.
+At the repository root, enter `$autoresearch init` in Codex CLI or
+`/autoresearch init` in Claude Code or Antigravity CLI. Choose a local Profile
+and review the configuration before choosing `Prepare only` or `Start now`.
+Claude Code project interaction settings are
 sourced from [settings.example.json](.claude/settings.example.json); existing
 settings must be merged manually and are never overwritten. A normal
 `Start now` does not require exporting the four variable groups first,
@@ -184,7 +185,7 @@ records are never committed to Git.
 
 ## 3. Prepare a local Profile
 
-Copy and edit a template before running `/autoresearch init`, then select that
+Copy and edit a template before interactive setup, then select that
 existing Profile. The [configuration guide](config/README.md) explains the six
 files and every template field. The [template guide](profiles/README.md) covers
 research controls and development compatibility. Use `multi-expert-en` for English

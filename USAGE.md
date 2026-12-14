@@ -7,10 +7,12 @@ current input estimate, last measured request and cumulative usage are separate.
 recovery reconstructs a short session; API waits use the existing connection
 controls. Exhausted nodes show their failure and cannot be reopened by API retry.
 
-First-time configuration is in [SETUP](SETUP.md). After starting Claude Code
-in the project directory, use `/autoresearch init`, choose a Profile and a
-language, review the real paths, models, budgets, notification recipients and
-CPU/GPU, then choose `Start now` or `Prepare only`. The default Run ID is
+First-time configuration is in [SETUP](SETUP.md). At the repository root, enter
+`$autoresearch init` in Codex CLI or `/autoresearch init` in Claude Code or
+Antigravity CLI. Append a topic name to skip Profile selection. Choose resources
+and literature access, then review models, sign-in methods, paths, budgets and
+notification recipients. Choose `Prepare only` to finish the preview or
+`Start now` to launch the run. The default Run ID is
 `<profile>-<YYYYMMDDHHMM>` and the Request ID is that identity plus
 `-create-1`; every command targets an explicit state root and Run ID.
 
