@@ -45,7 +45,7 @@ RETRYABLE_AGENT_FAILURES = RETRYABLE_MODEL_FAILURES | RETRYABLE_INFRASTRUCTURE_F
 _TERMINAL_INFRASTRUCTURE_FAILURES = frozenset({
     *SUBSCRIPTION_TERMINAL_ERRORS,
     "provider_transport_limit", "transport_output_too_large", "invalid_subscription_usage",
-    "subscription_proxy_unavailable",
+    "subscription_proxy_unavailable", "codex_tool_runtime_unavailable",
 })
 _TERMINAL_PROVIDER_SUBTYPES = frozenset({"error_max_budget_usd", "error_max_turns"})
 _RETRYABLE_CANDIDATE_FAILURES = frozenset({
@@ -123,7 +123,7 @@ def agent_failure_stage(code: str, details: Mapping[str, Any] | None) -> str:
     if isinstance(explicit, str) and explicit: return explicit
     if code.startswith("literature_"): return "literature_retrieval"
     if code in {"agent_workspace_preparation", "target_binding_missing"}: return "workspace_preparation"
-    if code == "invalid_tool_workspace": return "agent_workspace"
+    if code in {"invalid_tool_workspace", "codex_tool_runtime_unavailable"}: return "agent_workspace"
     if code == "host_restart": return "host_recovery"
     if code == "invalid_subscription_usage": return "provider_accounting"
     if code in SUBSCRIPTION_TERMINAL_ERRORS or code in SUBSCRIPTION_LOGIN_ERRORS: return "provider_admission"

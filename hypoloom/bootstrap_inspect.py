@@ -14,6 +14,7 @@ import sys
 import time
 
 from . import bootstrap
+from .codex_tools import CodexToolsUnavailable
 from .model_options import inspect_environment, inspect_settings, ResolverError
 
 
@@ -291,6 +292,8 @@ def inspect(args, repository: Path) -> dict:
                             result["init_session_argv"] = _launch_argv(args, repository, action="session")
             except bootstrap.agent_routing.AgentProxyUnavailable as exc:
                 blockers.append({"code": exc.code, "location": exc.location, "message": str(exc)})
+            except CodexToolsUnavailable as exc:
+                blockers.append({"code": exc.code, "message": str(exc)})
             except (ValueError, OSError) as exc:
                 blockers.append({"code": "launch_preflight_failed", "message": str(exc)})
         else:

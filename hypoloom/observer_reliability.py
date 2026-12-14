@@ -99,6 +99,9 @@ def _attribution(observation, terminal, correction, trace):
         return {"category": "control", "confidence": "observed", "reason": "Cancelled, excluded from quality failure rates."}
     if code == "host_restart":
         return {"category": "framework", "confidence": "observed", "reason": "Recorded Host restart; not evidence of model failure."}
+    if code == "codex_tool_runtime_unavailable":
+        return {"category": "framework", "confidence": "observed",
+                "reason": "Codex could not start a required tool in the sandbox."}
     if code in SUBSCRIPTION_LOGIN_ERRORS:
         return {"category": "service_boundary", "confidence": "observed", "reason": SUBSCRIPTION_LOGIN_ERRORS[code]}
     if code in SUBSCRIPTION_TERMINAL_ERRORS or code in SUBSCRIPTION_TRANSIENT_ERRORS:

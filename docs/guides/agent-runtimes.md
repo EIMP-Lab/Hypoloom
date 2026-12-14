@@ -64,6 +64,12 @@ The Host checks the provider allowlist and every local DNS answer for public add
 - `subscription_proxy_tunnel_failed` indicates a failed CONNECT. Check target support and upstream connectivity. AGY subscription login checks use the backoff below. Other calls retain their infrastructure retry limits.
 - `models.subscription.codex` compares selected models with the local CLI cache and the executable on PATH. The cache can be stale or absent. `not_listed` is advisory. Use the current CLI path and a model available to the signed-in account. A confirmed unsupported model stops retries for that node. Network failures and rate limits keep bounded retries.
 
+### Codex workspace tools
+
+For both subscription and API routes, `inspect`, launch preview and Host startup check the selected Codex installation offline. In `effective_configuration.models.codex_tools`, each model lists the helper programs that started in an isolated sandbox with no login, network access or research files. Older standalone binaries may have an empty list.
+
+Keep `codex-code-mode-host` and `codex-exec-server` beside the resolved Codex executable when supplied by your installation. Hypoloom mounts these files read-only in the CLI sandbox. A missing required helper or a confirmed tool startup failure produces `codex_tool_runtime_unavailable`. Restore the full installation, repeat `inspect` and start a new run. An existing run keeps its original runtime bundle. Restarting it cannot apply a sandbox fix.
+
 ### Subscription windows
 
 - The Host queries [AGY usage](https://antigravity.google/docs/cli/commands/usage/) through `agy usage --json` and [Codex App Server](https://developers.openai.com/codex/app-server/) through `account/rateLimits/read`. It uses the configured CLI, isolated login and subscription proxy. These reads do not submit prompts. A Host shares one query per provider across agents and observers. It normally polls every 60 seconds, checks again on a generation limit or at reset, and backs off on failure.

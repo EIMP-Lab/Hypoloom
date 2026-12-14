@@ -651,6 +651,31 @@ def codex_topic(prepared, monkeypatch):
     return repo, profile, args, registry, login
 
 
+def test_codex_tool_preflight_blocks_incomplete_cli_before_launch(codex_topic, capsys):
+    repo, _, _, registry, login = codex_topic
+    cli = repo.parent / "codex"
+    cli.write_text('#!/bin/bash\necho "code_mode_host stable true"\n')
+    cli.chmod(0o700)
+    config = json.loads(registry.read_text())
+    config["models"]["gpt-topic"]["executable"] = str(cli)
+    registry.write_text(json.dumps(config))
+    args = ["inspect", "topic", "--repository", str(repo), "--offline", "--cpu-only",
+            "--institutional-browser-mode", "off"]
+    bootstrap.main(args)
+    result = json.loads(capsys.readouterr().out)
+    assert [row["code"] for row in result["blockers"]] == ["codex_tool_runtime_unavailable"]
+    assert "codex-code-mode-host" in result["blockers"][0]["message"]
+    assert "launch_argv" not in result and not result["provider_probe_performed"]
+    assert str(login) not in repr(result)
+    helper = cli.with_name("codex-code-mode-host")
+    helper.write_text('#!/bin/bash\ntest "$1" = --help\n')
+    helper.chmod(0o700)
+    assert bootstrap.main(args) == 0
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "ready_for_review"
+    assert ready["effective_configuration"]["models"]["codex_tools"] == {"gpt-topic": [helper.name]}
+
+
 @pytest.mark.parametrize("language,native,compute,browser", [
     ("zh-CN", True, "GPU", "关闭"),
     ("en", False, "CPU only", "Off"),
