@@ -149,21 +149,16 @@ Hypoloom 会从该仓库创建私有实验工作树，原始代码保持只读�
 
 ### 4. 初始化、确认并启动
 
-在仓库目录启动 Claude Code：
+在仓库根目录打开客户端，在对话框中输入对应的技能指令。
 
-```bash
-claude
-```
+| 客户端 | 交互式初始化 | 指定已有课题 |
+| --- | --- | --- |
+| Codex CLI | `$autoresearch init` | `$autoresearch init my-topic` |
+| Claude Code、Antigravity CLI | `/autoresearch init` | `/autoresearch init my-topic` |
 
-然后输入技能命令：
-
-```text
-/autoresearch init
-```
-
-选择已有的 `my-topic` Profile，核对模型、凭据、时间限制、CPU/GPU 分配以及通知接收者。
+未指定课题时，先选择 Profile。根据提示选择计算资源和文献访问方式，再核对模型、登录方式、时间限制和通知接收者。
 订阅调用统计 token 数和轮数，美元预算仅适用于 API 调用。
-选择 **Prepare only**（仅准备）保存配置，或选择 **Start now**（立即启动）开始研究。
+最后单独确认启动。**Prepare only**（仅准备）保留已有 Profile，不分配资源。选择 **Start now**（立即启动）才开始研究。
 配置检查本身不会发起付费模型调用。
 
 阶段统计会分别显示已报告的 token、用量未知时的预留量和模型调用前的失败次数。
@@ -179,7 +174,7 @@ claude
 ```
 
 选择要查看的研究运行，也可使用初始化返回的终端或 Web 命令。
-在 Codex 中，可以直接提供运行 ID，请它打开对应的 TUI。
+在 Codex CLI 中输入 `$autoresearch-monitor`，也可在指令后附上运行 ID。
 已知运行 ID 时，可在 Antigravity CLI 的 Bash 模式中[直接打开 TUI](USAGE.zh-CN.md#tuiweb-与人工决策)，无需调用模型。
 
 在 TUI 按 **s** 可确认暂停或恢复研究。也可在新会话中输入 `/autoresearch pause` 或

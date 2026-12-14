@@ -620,10 +620,8 @@ def test_provider_choices_survive_inspect_launch_and_host_commands(prepared, mon
     assert "fictional-login" not in repr((commands, result))
 
 
-def test_profile_alone_routes_inspect_and_detached_host_and_rechecks_on_start(prepared, monkeypatch, capsys):
-    from hypoloom import agent_routing, cli
-    from hypoloom.agent_runtime import RoutedRuntime
-
+@pytest.fixture
+def codex_topic(prepared, monkeypatch):
     repo, profile, args, _ = prepared
     args.allow_gpu = False
     args.auth_transport = args.verifier_model = None
@@ -636,7 +634,6 @@ def test_profile_alone_routes_inspect_and_detached_host_and_rechecks_on_start(pr
         "stage_providers": {"verifier": "claude", "literature_review": "claude"},
     }
     method.write_text(yaml.safe_dump(doc))
-    before = method.read_bytes()
     login = repo.parent / "login"
     login.write_text("fixture-login-secret")
     login.chmod(0o600)
@@ -651,6 +648,176 @@ def test_profile_alone_routes_inspect_and_detached_host_and_rechecks_on_start(pr
                    "gpt-topic": {"adapter": "codex", "executable": sys.executable}},
     }))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    return repo, profile, args, registry, login
+
+
+@pytest.mark.parametrize("language,native,compute,browser", [
+    ("zh-CN", True, "GPU", "关闭"),
+    ("en", False, "CPU only", "Off"),
+])
+def test_interactive_init_round_trip(codex_topic, monkeypatch, capsys, language, native, compute, browser):
+    repo, profile, _, registry, login = codex_topic
+    snapshot = {p: p.read_bytes() for p in (*profile.iterdir(), registry)}
+    monkeypatch.setattr(bootstrap_inspect, "inspect_settings", lambda *a, **kw: pytest.fail("unselected Claude"))
+    monkeypatch.setattr(bootstrap_inspect, "inspect_environment", lambda *a, **kw: pytest.fail("unselected API"))
+
+    def inspect(argv):
+        assert "--start" not in argv
+        assert bootstrap.main(argv) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert str(login) not in repr(result) and "fixture-login-secret" not in repr(result)
+        return result
+
+    def reply(result, *answers):
+        page = result["interaction"]
+        assert "launch_confirmation" not in page and "launch_argv" not in result
+        questions = page["request_user_input"]["questions"]
+        assert [q["title"] for q in questions] == [q["question"] for q in page["questions"]]
+        assert all(a in q["options"] for q, a in zip(questions, answers, strict=True))
+        pairs = {q["title"]: a for q, a in zip(questions, answers)}
+        payload = ([{"question": q, "answer": a, "questionItemId": str(i)}
+                    for i, (q, a) in enumerate(reversed(pairs.items()))]
+                   if native else {"answers": pairs})
+        path = repo / ".local" / "answers.json"
+        path.write_text(json.dumps(payload))
+        argv = page["answer_argv"]
+        assert argv[4] == "inspect" and argv[-2:] == ["--answers-file", "<answers.json>"]
+        return inspect([*argv[4:-1], str(path)])
+
+    first = inspect(["inspect", "--repository", str(repo), "--ui-language", language, "--offline"])
+    assert first["missing"] == ["profile"] and "identity" not in first
+    assert [q["header"] for q in first["interaction"]["questions"]] == ["Profile"]
+    second = reply(first, "topic")
+    assert second["missing"] == ["execution_mode", "institutional_browser_mode"]
+    assert second["checks"]["auth"]["selection"]["auth"] == {"codex": "subscription"}
+    recheck = second["interaction"]["inspect_argv"]
+    runtime = recheck[recheck.index("--reviewed-agent-runtime") + 1]
+    assert json.loads(runtime) == yaml.safe_load(snapshot[profile / "methodology.yaml"])["agent_runtime"]
+    assert inspect(recheck[4:])["interaction"] == second["interaction"]
+    ready = reply(second, compute, browser)
+    assert ready["status"] == "ready_for_review", ready["blockers"]
+    assert ready["identity"] == second["identity"]
+    assert ready["effective_configuration"]["models"]["selection"] == second["checks"]["auth"]["selection"]
+    review = ready["interaction"]
+    assert review["answer_argv"] is None and not review["questions"] and "request_user_input" not in review
+    decision, = review["launch_confirmation"]["questions"]
+    assert ready["identity"]["run_id"] in decision["title"]
+    assert "Prepare only" in decision["options"][0] and "Start now" in decision["options"][1]
+    argv = ready["launch_argv"]
+    assert ("--allow-gpu" if compute == "GPU" else "--cpu-only") in argv
+    assert "--start" not in argv and "--quota-auto-resume" not in argv
+    assert argv[argv.index("--reviewed-agent-runtime") + 1] == runtime
+    assert bootstrap.main(argv[4:]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert "launch" not in preview and preview["run_id"] == ready["identity"]["run_id"]
+    assert not (repo / "state").exists() and snapshot == {p: p.read_bytes() for p in snapshot}
+
+
+def test_interactive_init_pins_runtime_and_explicit_choices(codex_topic, capsys):
+    repo, profile, _, _, _ = codex_topic
+    args = ["inspect", "--repository", str(repo), "--offline", "--provider", "codex",
+            "--cpu-only", "--stage-provider", "verifier=codex", "--stage-provider", "grounding=codex",
+            "--quota-auto-resume"]
+    assert bootstrap.main(args) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["missing"] == ["profile"]
+    page = first["interaction"]
+    answers = repo / ".local" / "reply.json"
+    answers.write_text(json.dumps({page["questions"][0]["question"]: "topic"}))
+    assert bootstrap.main([*page["answer_argv"][4:-1], str(answers)]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["missing"] == ["institutional_browser_mode"]
+    page = second["interaction"]
+    resolved = bootstrap.build_parser().parse_args(page["inspect_argv"][4:])
+    assert resolved.stage_provider == ["verifier=codex", "grounding=codex"]
+    assert resolved.allow_gpu is False and resolved.quota_auto_resume and resolved.provider == "codex"
+    method = profile / "methodology.yaml"
+    data = yaml.safe_load(method.read_text())
+    data["agent_runtime"]["auth_mode"] = "api"
+    method.write_text(yaml.safe_dump(data))
+    answers.write_text(json.dumps({page["questions"][0]["question"]: "Off"}))
+    for argv in (page["inspect_argv"], [*page["answer_argv"][:-1], str(answers)]):
+        assert bootstrap.main(argv[4:]) == 2
+        assert "agent_runtime changed since review" in capsys.readouterr().err
+    assert not (repo / "state").exists()
+
+
+def test_interactive_init_rejects_incomplete_cancelled_and_unrelated_replies(codex_topic):
+    repo, _, _, _, _ = codex_topic
+    args = bootstrap.build_parser().parse_args(["inspect", "--repository", str(repo), "--offline"])
+    result = bootstrap_inspect.inspect(args, repo)
+    profile, = bootstrap_questions.interaction(args, result, repo)["questions"]
+    with pytest.raises(ValueError, match="cancelled"):
+        bootstrap_questions.apply_answers(args, result, [{"question": profile["question"], "answer": "Cancel"}])
+    duplicate = repo / ".local" / "duplicate.json"
+    key = json.dumps(profile["question"])
+    duplicate.write_text(f'{{{key}: "Cancel", {key}: "topic"}}')
+    with pytest.raises(ValueError, match="duplicate"):
+        bootstrap_questions.read_answers(duplicate)
+    assert args.profile is None
+    args.profile = "topic"
+    result = bootstrap_inspect.inspect(args, repo)
+    page = bootstrap_questions.interaction(args, result, repo)
+    compute, browser = page["questions"]
+    cpu = {"question": compute["question"], "answer": "CPU only"}
+    off = {"question": browser["question"], "answer": "Off"}
+    for response in ([], [cpu], [cpu, cpu, off], [cpu, {"question": "stale", "answer": "Off"}],
+                     [cpu, {"question": browser["question"], "answer": "Start now"}],
+                     {"answers": {compute["question"]: "CPU only", browser["question"]: ""}}):
+        with pytest.raises(ValueError):
+            bootstrap_questions.apply_answers(args, result, response)
+        assert args.allow_gpu is None and args.institutional_browser_mode is None
+    bootstrap_questions.apply_answers(args, result, [cpu, off])
+    ready = bootstrap_inspect.inspect(args, repo)
+    decision, = bootstrap_questions.interaction(args, ready, repo)["launch_confirmation"]["questions"]
+    with pytest.raises(ValueError):
+        bootstrap_questions.apply_answers(args, ready, [{"question": decision["title"], "answer": "Start now"}])
+    assert not args.start and not (repo / "state").exists()
+
+
+def test_interactive_init_publisher_combinations_use_live_review(codex_topic, capsys):
+    repo, _, _, _, _ = codex_topic
+    args = ["inspect", "topic", "--repository", str(repo), "--offline",
+            "--institutional-browser-mode", "client", "--ui-language", "zh-CN"]
+    assert bootstrap.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    page = result["interaction"]
+    assert result["missing"] == ["execution_mode", "institutional_prepare_provider"]
+    assert not page["configuration_required"]
+    assert "launch_confirmation" not in page
+    replies = []
+    for original, projected in zip(page["questions"], page["request_user_input"]["questions"], strict=True):
+        labels = [option["label"] for option in original["options"]]
+        assert original["multiSelect"] and projected["title"] == original["question"]
+        assert len(projected["options"]) == 2 ** (len(labels) - 1)
+        assert projected["options"][0] == "本组不选"
+        assert all("本组不选" not in combo for combo in projected["options"][1:])
+        assert projected["options"][-1] == ", ".join(labels[:-1])
+        replies.append({"question": projected["title"], "answer": projected["options"][-1]})
+    answers = repo / ".local" / "reply.json"
+    answers.write_text(json.dumps(replies))
+    assert bootstrap.main([*page["answer_argv"][4:-1], str(answers)]) == 0
+    compute = json.loads(capsys.readouterr().out)
+    assert compute["missing"] == ["execution_mode"] and compute["identity"] == result["identity"]
+    page = compute["interaction"]
+    question, = page["questions"]
+    answers.write_text(json.dumps({question["question"]: "仅 CPU"}))
+    assert bootstrap.main([*page["answer_argv"][4:-1], str(answers)]) == 0
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "ready_for_review", ready["blockers"]
+    assert len(ready["effective_configuration"]["institutional_preparation"]["selected"]) == 8
+    assert ready["init_session_argv"][4] == "session" and "--start" not in ready["init_session_argv"]
+    assert "launch_confirmation" not in ready["interaction"] and not (repo / "state").exists()
+
+
+def test_profile_alone_routes_inspect_and_detached_host_and_rechecks_on_start(codex_topic, monkeypatch, capsys):
+    from hypoloom import agent_routing, cli
+    from hypoloom.agent_runtime import RoutedRuntime
+
+    repo, profile, args, registry, login = codex_topic
+    method = profile / "methodology.yaml"
+    before = method.read_bytes()
+    doc = yaml.safe_load(before)
     report = admit_profile(profile, run_id="run", allow_gpu=False)
     assert report.admitted, report.blockers
     product = report.create_run_payload["research_contract"]["methodology"]["controls"]["product"]

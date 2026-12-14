@@ -22,9 +22,11 @@ Review the providers, sign-in modes and verifier in `effective_configuration.mod
 Once the status is `ready_for_review`, preview the returned `launch_argv` command.
 Append `--start` only when ready to start the reviewed run.
 
-In Claude Code at the repository root, enter `/autoresearch init`. Review the
-Profile, model, paths, budgets, resources and notification recipients. Choose
-**Prepare only** to save the configuration or **Start now** to launch it.
+At the repository root, enter `$autoresearch init` in Codex CLI or
+`/autoresearch init` in Claude Code or Antigravity CLI. Append a topic name
+to skip Profile selection. Choose resources and literature access, then review the
+models, sign-in methods, paths, budgets and notification recipients. Choose
+**Prepare only** to finish the preview or **Start now** to launch the run.
 
 Managed start uses `manage_host.py` and user-systemd. The helper checks
 `control.sock` readiness before submitting the reviewed request. Each new run

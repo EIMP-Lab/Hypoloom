@@ -19,8 +19,10 @@ HYPOLOOM_RUNTIME_FAMILY=hypoloom python -B -m hypoloom.bootstrap inspect my-topi
 在 `effective_configuration.models` 核对厂商、登录方式和独立检验模型。
 状态为 `ready_for_review` 后，使用返回的 `launch_argv` 预览。确定要启动时才追加 `--start`。
 
-在仓库目录的 Claude Code 中输入 `/autoresearch init`，审阅 Profile、模型、路径、
-预算、资源和通知接收者。选择 **Prepare only** 保存配置，或 **Start now** 启动研究。
+在仓库根目录的 Codex CLI 中输入 `$autoresearch init`，在 Claude Code 或 Antigravity CLI
+中输入 `/autoresearch init`。可在指令后附上课题名，跳过 Profile 选择。
+按提示选择资源和文献访问方式，核对模型、认证、路径、预算及通知接收者。
+最后选择 **Prepare only** 结束预览，或 **Start now** 启动研究。
 
 托管启动使用 `manage_host.py` 和 user-systemd，检查 `control.sock` 就绪后才提交运行。
 每个新运行使用新的状态目录。若启动回复丢失，先核对原请求与运行状态，不要重复创建。

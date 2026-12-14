@@ -3,8 +3,8 @@
 English · [简体中文](SETUP.zh-CN.md)
 
 For per-stage routing or API and subscription access with Claude Code, Codex or Google Antigravity, complete step 1 and continue
-with the [runtime guide](docs/guides/agent-runtimes.md). For Claude Code alone,
-use `/autoresearch init` to prepare a topic and review its launch.
+with the [runtime guide](docs/guides/agent-runtimes.md). The client you use
+for setup can differ from the providers selected for research.
 Complete the following setup before your first run.
 
 ## 1. Install the control environment
@@ -96,11 +96,8 @@ placeholders with real absolute paths. The target repository must be clean;
 experiments use private worktrees and read the original repository and approved
 data without modifying them.
 
-Then start Claude Code in this checkout and enter:
-
-```text
-/autoresearch init
-```
+At the repository root, enter `$autoresearch init` in Codex CLI or
+`/autoresearch init` in Claude Code or Antigravity CLI.
 
 Select the local Profile you prepared. Init can also guide creation of a new
 Profile from the [English or Chinese templates](profiles/README.md); it does not

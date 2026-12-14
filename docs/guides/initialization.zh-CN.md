@@ -6,7 +6,11 @@
 
 启动预检、节点级 GPU 故障恢复及上下文/进度观测见[运行恢复指南](runtime-recovery.zh-CN.md)。
 
-`/autoresearch init` 用于审阅新运行。`bootstrap prepare` 在内存中填写并校验
+在 Codex CLI 对话框中输入 `$autoresearch init`，在 Claude Code 或 Antigravity CLI
+中输入 `/autoresearch init`。省略课题名时，即使本地只有一个 Profile，也会先让你选择。
+已有课题可直接输入 `$autoresearch init my-topic` 或 `/autoresearch init my-topic`。
+
+`bootstrap prepare` 在内存中填写并校验
 Profile；`bootstrap launch` 输出启动命令及 `effective_configuration` 生效说明。
 预览不启动 Host、不调用模型、不发送通知，也不修改已有 Profile 或运行。
 审阅后仍通过既有的 Start now / Prepare only 选择决定是否执行。
@@ -31,7 +35,8 @@ PYTHONDONTWRITEBYTECODE=1 HYPOLOOM_RUNTIME_FAMILY=hypoloom \
 运行后在 TUI 按 **大写 G / Select GPUs** 调整项目使用的卡，详见[运行中选卡](gpu-resource-planning.zh-CN.md)。
 显式外部池只使用它已授权的设备，不扩展或接管外部池。
 `--nonpooled` 表示明确选择非池 GPU，仍须通过 Profile 的预算规则。
-认证来源和候选模型来自选中的 CC 配置。未显式传入 `--claude-model` 时，固定问题
+选定 Profile 后，预检才读取该课题的模型与认证设置。配置了 `agent_runtime` 的课题
+按[运行时配置](agent-runtimes.zh-CN.md)选择注册表。传统 Claude 配置下，未显式传入 `--claude-model` 时，固定问题
 会显示当前模型，允许沿用或自由输入当前供应商支持的准确模型 ID；不会自动替用户
 选择。已显式指定则不再询问。此选择只影响新运行，不修改 CC settings；最后仍需
 核对 Profile 的角色覆盖。init 也会单独展示文献默认路由及域名覆盖，与 Telegram
@@ -288,11 +293,22 @@ Host 参数及既有读取器继续作为配置来源；运行时保护不会因
 成功响应后才确认可用。显式连接/消息测试及 Web/TUI 状态说明见
 [通知指南](notifications.zh-CN.md#投递状态与恢复)。
 
-init 的初始问卷由 inspect 的 `interaction.questions` 固定生成；中文会话传入
-`--ui-language zh-CN`。CC 原样展示，将 AskUserQuestion 返回的原始 `answers`
-对象写入 `.local/` JSON 文件，再执行生成的 `answer_argv`。程序保留已选项和运行
-标识，转换成既有 CLI 参数并校验。缺失、改名、过期或矛盾答案不能推进初始化；
-问卷之外需补齐的配置列于 `configuration_required`。这不代替最后的启动确认。
+## 交互式问卷
+
+`bootstrap inspect` 按页生成问题，中文会话传入 `--ui-language zh-CN`。
+Claude Code 使用 `interaction.questions`。Codex 使用 `interaction.request_user_input`，
+Antigravity 按原生提问工具选择对应格式。单选界面会列出本组出版社的所有组合。
+等待整页回答到齐，取消后停止，即使另一个选择稍后送达也不继续。
+
+客户端把本页的原始 `answers` 对象或包含 `question` 和 `answer` 的回答数组写入
+`.local/` 下的私有 JSON 文件，仅替换 `interaction.answer_argv` 中的
+`<answers.json>` 并执行。用 `interaction.inspect_argv` 复查可保留已选配置和运行标识。
+缺失、重复或不匹配的回答无法提交。问卷外需补齐的配置列于
+`interaction.configuration_required`。
+
+普通预览通过后，客户端单独展示 `interaction.launch_confirmation`。只有明确选择
+**Start now** 才会启动。Windows 客户端准备会话使用该会话自己的最终确认。
+填写配置问卷不会启动研究。
 
 初始选择通过 Claude Code 内置的 `AskUserQuestion` 显示，此时尚不需要启动 Host
 或机构准备会话。`ToolSearch` 只搜索延迟加载工具，搜索无结果不能证明该内置工具

@@ -55,7 +55,7 @@ def _auth(args, repository: Path) -> dict:
         runtime = RoutedRuntime(args.agent_config, **agent_routing.options(args))
         try:
             runtime.environment(os.environ)
-            return {"status": "qualified", "auth_source": "environment",
+            return {"status": "qualified", "auth_source": "environment", "selection": runtime.selection,
                     "configured_default": {"model": runtime.default_model, "adapter": runtime.adapter}}
         finally:
             runtime.close_diagnostics()
@@ -162,9 +162,6 @@ def _pool_choices(args, result, review):
 
 def inspect(args, repository: Path) -> dict:
     from .version_check import check_updates
-    destination, texts = (bootstrap.candidate(repository, args.profile, args.template, args.overrides)
-                          if args.profile else (None, None))
-    bootstrap.agent_routing.prepare(args, repository, destination, texts)
     before = time.monotonic()
     phases = []
     def timed(name, function):
@@ -172,16 +169,21 @@ def inspect(args, repository: Path) -> dict:
         value = function()
         return value, {"phase": name, "seconds": round(time.monotonic() - start, 3)}
     tasks = {
-        "auth": lambda: _auth(args, repository),
         "supervisor": supervisor_check,
         "version": lambda: check_updates(repository, offline=args.offline, timeout=args.version_timeout),
     }
-    if args.allow_gpu is not False:
-        tasks["gpu_inventory"] = lambda: _gpu_inventory(repository)
-        tasks["project_pool"] = lambda: _pools(repository)
-    if args.institutional_browser_mode or args.institutional_browser_url:
-        from .institutional_options import preview as institutional_preview
-        tasks["institutional_connection"] = lambda: institutional_preview(args, repository)["institutional_connection"]
+    # Resolving ambient credentials before Profile selection would pin the
+    # wrong sign-in method in the next page's command.
+    if args.profile:
+        destination, texts = bootstrap.candidate(repository, args.profile, args.template, args.overrides)
+        bootstrap.agent_routing.prepare(args, repository, destination, texts)
+        tasks["auth"] = lambda: _auth(args, repository)
+        if args.allow_gpu is not False:
+            tasks["gpu_inventory"] = lambda: _gpu_inventory(repository)
+            tasks["project_pool"] = lambda: _pools(repository)
+        if args.institutional_browser_mode or args.institutional_browser_url:
+            from .institutional_options import preview as institutional_preview
+            tasks["institutional_connection"] = lambda: institutional_preview(args, repository)["institutional_connection"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {name: pool.submit(timed, name, function) for name, function in tasks.items()}
         checks = {}
@@ -199,6 +201,10 @@ def inspect(args, repository: Path) -> dict:
     result["control"] = {"python": str(Path(sys.executable).resolve()), "sqlite": sqlite3.sqlite_version}
     if not args.profile:
         missing.append("profile")
+        checks["auth"] = {"status": "deferred"}
+        result.update(phases=phases, elapsed_seconds=round(time.monotonic() - before, 3),
+                      next_actions=["complete_choices", "cancel"])
+        return result
     if args.allow_gpu is None:
         missing.append("execution_mode")
     if args.institutional_browser_mode is None and not args.institutional_browser_url:

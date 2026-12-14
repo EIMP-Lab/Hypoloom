@@ -738,7 +738,7 @@ def build_parser() -> argparse.ArgumentParser:
                 help="review offline closure of this legacy run, without a new model report; Start now still required")
         if action == "inspect":
             command.add_argument("--ui-language", choices=("en", "zh-CN"), default="en")
-            command.add_argument("--answers-file", help="unedited answers from the generated AskUserQuestion payload; never starts a run")
+            command.add_argument("--answers-file", help="inspect one complete page of native replies or an answers object without starting a run")
             command.add_argument("--offline", action="store_true")
             command.add_argument("--version-timeout", type=float, default=DEFAULT_TIMEOUT)
             for option in command._actions:
@@ -774,9 +774,9 @@ def main(argv=None) -> int:
                 raise ValueError("inspect is read-only; review and use launch --start")
             from .bootstrap_inspect import inspect
             result = inspect(args, repository)
-            from .bootstrap_questions import apply_answers, interaction
+            from .bootstrap_questions import apply_answers, interaction, read_answers
             if args.answers_file:
-                response = json.loads(Path(args.answers_file).read_text())
+                response = read_answers(args.answers_file)
                 apply_answers(args, result, response)
                 args.answers_file = None
                 result = inspect(args, repository)

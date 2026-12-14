@@ -126,6 +126,11 @@ def options(args):
     return values
 
 
+def reviewed_runtime_json(runtime):
+    """One wire format for inspect replies, previews and detached processes."""
+    return json.dumps(runtime, sort_keys=True, separators=(",", ":"))
+
+
 def flags(args, *, host=False):
     values = options(args)
     if not host:
@@ -139,9 +144,7 @@ def flags(args, *, host=False):
         for item in ("--" + name.replace("_", "-"), value)
     ]
     if runtime:
-        result.extend(
-            ["--reviewed-agent-runtime", json.dumps(runtime, sort_keys=True, separators=(",", ":"))]
-        )
+        result.extend(["--reviewed-agent-runtime", reviewed_runtime_json(runtime)])
     return result
 
 

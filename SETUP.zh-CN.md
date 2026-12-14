@@ -3,7 +3,7 @@
 [English](SETUP.md) · 简体中文
 
 为 Claude Code、Codex 或 Google Antigravity 分配阶段、选择 API 或订阅登录时，请先完成第 1 步，再按[多运行时指南](docs/guides/agent-runtimes.zh-CN.md)配置。
-单用 Claude Code 时，可使用 `/autoresearch init` 准备课题并审阅启动方案。
+初始化所用的客户端与执行研究的模型供应商可以不同。
 首次运行前，请完成以下配置。
 
 ## 1. 安装控制环境
@@ -82,11 +82,7 @@ python -c 'import sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_
 将目标、数据和运行环境占位路径替换为真实绝对路径。目标仓库必须干净；
 实验使用私有工作树，原始仓库和获准数据保持只读。
 
-然后在仓库目录启动 Claude Code，输入：
-
-```text
-/autoresearch init
-```
+在仓库根目录打开客户端。在 Codex CLI 对话框输入 `$autoresearch init`，在 Claude Code 或 Antigravity CLI 中输入 `/autoresearch init`。
 
 选择刚准备的本地 Profile。init 也支持从[中文或英文模板](profiles/README.zh-CN.md)
 引导创建新的配置，不会覆盖已有本地 Profile。
