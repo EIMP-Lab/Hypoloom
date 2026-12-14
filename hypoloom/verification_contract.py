@@ -6,9 +6,27 @@ import math
 from pathlib import PurePosixPath
 
 MAX_PROBE_SECONDS = 120
+MAX_GPU_PROBE_SECONDS = 300
 MAX_PROBE_BYTES = 256 * 1024
 MAX_PROBE_REPAIRS = 2
 MAX_REVIEW_NARRATIVE_BYTES = 16 * 1024
+
+
+def probe_time_limit(version, execution):
+    """Allow longer GPU smoke runs within the admitted experiment deadline."""
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+    if version < BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+        return MAX_PROBE_SECONDS
+    seconds = execution.get("timeout_seconds", MAX_PROBE_SECONDS)
+    limit = MAX_PROBE_SECONDS
+    if (execution.get("resource_intent") or {}).get("kind") == "GPU":
+        limit = min(MAX_GPU_PROBE_SECONDS, max(limit, math.ceil(seconds / 100)))
+    return min(seconds, limit)
+
+
+def paired_measurement(candidate):
+    comparison = (candidate.get("measurement") or {}).get("comparison")
+    return comparison in {"DELTA_FROM_BASELINE", "RELATIVE_DELTA_FROM_BASELINE"}
 
 
 def structured_submission(request):
@@ -111,12 +129,14 @@ def review_edits_available(request):
 
 
 def probe_repair_plan(request):
-    """Use only the failed plan already bound to this review's immutable inputs."""
+    """Edit only the plan already bound to this review's immutable inputs."""
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
     if not review_edits_available(request):
         return None
     ctx = context(request)
     evidence = ctx.get("probe_evidence") or {}
-    if (can_repair_probe(request, ctx) and evidence.get("usable") is False
+    if (can_repair_probe(request, ctx)
+            and (evidence.get("usable") is False or request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION)
             and ctx.get("probe_report_ref") and ctx.get("probe_attempt_id")
             and evidence.get("attempt_id") == ctx["probe_attempt_id"]):
         return ctx.get("probe_plan")
@@ -126,7 +146,7 @@ def probe_repair_plan(request):
 def apply_probe_edits(plan, patch):
     """Expand exact replacements in memory. Normal review validation still applies."""
     if not plan or set(patch) != {"edits"}:
-        raise ValueError("/probe: edits require the current failed plan and cannot override other fields")
+        raise ValueError("/probe: edits require the current probe plan and cannot override other fields")
     edits = patch["edits"]
     if not isinstance(edits, list) or not 1 <= len(edits) <= 64:
         raise ValueError("/probe/edits: supply 1 to 64 edits or submit complete files")
@@ -148,7 +168,7 @@ def apply_probe_edits(plan, patch):
 
 def validate_review(request, raw):
     """The same validator serves native correction and Host admission."""
-    from .agent_aci import SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
     from .verification_probe import ENTRYPOINT_CHECK
     expected = {"task_kind", "summary", "supporting_refs", "verdict", "findings", "probe", "resolved_refs"}
     if structured_probe(request): expected.add("coverage")
@@ -221,12 +241,20 @@ def validate_review(request, raw):
             raise ValueError("probe repair allowance exhausted or unsupported; decide from evidence or report inconclusive")
         if blockers:
             raise ValueError("candidate blockers require changes_required, not a probe repair")
-        if not ctx.get("probe_evidence") or ctx["probe_evidence"].get("usable"):
-            raise ValueError("probe repair requires unsuccessful current Host probe evidence")
         prior = ctx.get("probe_plan") or {}
+        evidence = ctx.get("probe_evidence")
+        if not evidence:
+            raise ValueError("probe repair requires current Host probe evidence")
+        if evidence.get("usable") and request.schema_version < BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+            raise ValueError("probe repair requires unsuccessful current Host probe evidence")
         if not isinstance(probe, dict) or probe.get("checks") != prior.get("checks"):
             raise ValueError("probe repair must preserve every declared check, purpose, basis and required flag")
-        if probe.get("files") == prior.get("files"):
+        extend_timeout = (request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+                          and evidence.get("terminal_reason") == "TIMED_OUT"
+                          and probe.get("argv") == prior.get("argv")
+                          and type(probe.get("timeout_seconds")) in (int, float)
+                          and probe["timeout_seconds"] > prior["timeout_seconds"])
+        if probe.get("files") == prior.get("files") and not extend_timeout:
             raise ValueError("probe repair must change the defective probe source")
     if verdict == "passed" and not (ctx.get("probe_evidence") or {}).get("usable"):
         raise ValueError("a pass requires successful current Host Process evidence")
@@ -269,6 +297,8 @@ def validate_review(request, raw):
             required = {row["id"] for row in probe["checks"] if row["required"] and row["kind"] == "assertion"}
             if missing := set(ctx.get("implementation_requirements", {})) - required:
                 raise ValueError("Profile implementation requirements need same-ID required assertions: " + ", ".join(sorted(missing)))
+            if ctx.get("paired_measurement") and "paired_control" not in required:
+                raise ValueError("paired_control must be a required assertion exercising the actual baseline and candidate")
             entry = next((c for c in probe["checks"] if c["id"] == ENTRYPOINT_CHECK), None)
             if (request.schema_version >= SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION and (ctx.get("entrypoint_smoke") or entry)
                     and (entry is None or not entry["required"] or entry["kind"] != "assertion")):
@@ -316,8 +346,18 @@ def _validate_coverage(raw, ctx):
                 raise ValueError("uncovered conditions need a reason and boolean blocking")
     if ctx["phase"] == "inspect" and coverage["covered"]:
         raise ValueError("inspect coverage.covered must be []; proposed checks have not run")
+    if raw["verdict"] == "probe_required" and (ctx.get("probe_evidence") or {}).get("usable"):
+        required = {key for key, c in checks.items() if c["required"] and c["kind"] == "assertion"}
+        gaps = {row["condition"] for row in coverage["uncovered"] if row["blocking"]}
+        if not required.intersection(gaps) or covered.intersection(gaps):
+            raise ValueError("to strengthen a successful probe, identify the untested required assertion ID "
+                             "as a blocking coverage.uncovered condition and explain the missing behavior")
     if raw["verdict"] == "passed":
         from .verification_probe import validate_result
+        if ctx.get("paired_measurement"):
+            control = checks.get("paired_control", {})
+            if control.get("kind") != "assertion" or control.get("required") is not True:
+                raise ValueError("passed requires a paired_control assertion in the observed probe")
         evidence = ctx.get("probe_evidence") or {}
         try:
             assessment = validate_result(evidence["observation"]["check_results"], list(checks.values()),
@@ -388,7 +428,7 @@ def review_schema(request):
 
 
 def instructions(request):
-    from .agent_aci import SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
     ctx = context(request)
     phase = ctx["phase"]
     result = INSTRUCTIONS + "\n" + (
@@ -416,6 +456,19 @@ def instructions(request):
         result += ("For each implementation_requirements entry exercise its actual implementation using a required assertion "
                    "with the exact same ID. Trace the admitted command and load its real outputs when required. "
                    "If evidence cannot establish the condition, report the gap; a mock path or a file name cannot establish it.\n")
+    if ctx.get("paired_measurement"):
+        result += ("Declare paired_control as a required assertion. Run both admitted scoring paths on matched examples "
+                   "and seeds. Independently reconstruct the expected control, compare its output, and check the intended "
+                   "intervention is absent there and active in the candidate. A random untrained candidate is not a "
+                   "disabled control. Include a discriminating example and exercise the invoked path, not an unused helper.\n")
+    if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+        if (ctx.get("probe_evidence") or {}).get("usable") and can_repair_probe(request, ctx):
+            result += ("If a successful probe only checked a proxy for required behavior, strengthen its source now. "
+                       "Use probe_required and coverage.uncovered with condition equal to the exact required assertion ID, "
+                       "blocking=true and the concrete gap. Omit that ID from covered. Preserve the check declarations.\n")
+        result += ("Bound the sample and reuse one real execution across related checks. For a slow GPU startup or "
+                   "checkpoint round trip choose the available timeout up to max_probe_seconds. After TIMED_OUT, "
+                   "a full probe may increase only timeout_seconds within this bound using a repair slot.\n")
     if ctx.get("probe_actions"):
         result += ("The Host attributed observed failures in probe_actions. Give the author the submitted entrypoint error, "
                    "and the verifier the sample setup errors. A verifier fixture error alone cannot establish a candidate defect. "

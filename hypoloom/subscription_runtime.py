@@ -340,7 +340,16 @@ def subscription_failure(output, route, *, proxy_failure=None):
                 prefix += f" HTTP {http}"
             return {"subscription_client_error": detail, "provider_diagnostic": f"{prefix}. {messages[code]}",
                     **login_wait(code, detail)}
-        return {"provider_diagnostic": f"{route.adapter} exited with code {packet['exit_code']}"}
+        message = f"{route.adapter} exited with code {packet['exit_code']}"
+        context = packet.get("codex_exit")
+        if route.adapter == "codex" and isinstance(context, dict):
+            phase = context.get("phase")
+            if (phase in ("turn_failed", "after_completion", "during_turn", "before_turn", "unknown")
+                    and type(context.get("stderr_present")) is bool):
+                return {"codex_exit": {"phase": phase, "stderr_present": context["stderr_present"],
+                                       "exit_code": packet["exit_code"]},
+                        "provider_diagnostic": f"{message}. CLI phase {phase}. No confirmed provider cause."}
+        return {"provider_diagnostic": message}
     return {}
 
 

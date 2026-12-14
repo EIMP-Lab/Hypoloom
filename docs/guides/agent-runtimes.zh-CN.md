@@ -70,6 +70,8 @@ Codex 订阅和 API 模式都会在 `inspect`、启动预览和 Host 启动时�
 
 如果安装包提供 `codex-code-mode-host` 和 `codex-exec-server`，请将它们保留在 Codex 主程序真实路径所在的目录。框架将这两个文件只读挂载到 CLI 沙箱。缺少必需组件或确认工具启动失败时，会报告 `codex_tool_runtime_unavailable`。请恢复完整安装，重新执行 `inspect` 并新建运行。旧任务沿用创建时的运行时副本，恢复旧任务无法应用沙箱修复。
 
+Codex 订阅客户端异常退出且原因未明时，Host 会记录退出码、最后识别到的 CLI 阶段和是否有标准错误输出。这些字段不保存客户端原文。仅凭异常退出无法判定额度耗尽或登录失败。此类退出或临时网络、服务、限流错误导致同一任务连续发生基础设施故障时，Host 在现有重试预算内依次等待 60、120、240、480 秒，之后每次等待 900 秒。其他任务仍按各自的调度规则和供应商级暂停状态处理。
+
 ### 订阅额度窗口
 
 - Host 通过 [AGY 官方用量命令](https://antigravity.google/docs/cli/commands/usage/) `agy usage --json` 和 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `account/rateLimits/read` 查询额度，沿用配置的客户端、隔离登录和订阅代理。查询不发送模型提示词。同一 Host 的 Agent 和观察界面按供应商共享查询。通常每 60 秒刷新，模型调用限流或窗口到期时复查，查询失败会退避。

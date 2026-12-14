@@ -89,6 +89,40 @@ def test_first_submission_rejects_before_allocating_a_workflow_or_command(host):
     assert not host.store.list_workflow_heads(request.run_id, "EXPERIMENT")
 
 
+def test_admission_checks_the_host_resolved_formal_command(host, monkeypatch):
+    request, args = submission()
+    request = replace(request, schema_version=49)
+    source = b"""import argparse
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--smoke', action='store_true')
+    options = parser.parse_args()
+    if options.smoke:
+        return 'result.json'
+    raise RuntimeError('formal computation missing')
+if __name__ == '__main__':
+    main()
+"""
+    args["workspace_files"][0] = WorkspaceArtifact.from_bytes("experiment.py", source).to_dict()
+    candidate, files, snapshot = validate_experiment_submission(request, args)
+    component = SimpleNamespace(deferred_measurement=False, owner_role=request.role, metric=candidate.metrics[0])
+    contract = SimpleNamespace(component=lambda _: component, document={})
+    monkeypatch.setattr(host, "_research_contract", lambda _: contract)
+    artifacts = host.state_root / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    monkeypatch.setattr(host, "publisher", SimpleNamespace(root=artifacts))
+    monkeypatch.setattr("hypoloom.workflow_host.component_is_production", lambda *_: False)
+    monkeypatch.setattr("hypoloom.workflow_host.assert_candidate_patch_compiles", lambda *a, **kw: None)
+    monkeypatch.setattr(host, "_validate_required_input_family", lambda *a, **kw: None)
+    argv = ["python", "experiment.py"]
+    monkeypatch.setattr(host, "_submission_execution_plan", lambda *_: (None, None, None, argv, 30))
+    with pytest.raises(AgentACIError, match="formal execution"):
+        host._validate_submission_candidate(request, candidate, files, snapshot)
+    host._validate_submission_candidate(replace(request, schema_version=48), candidate, files, snapshot)
+    argv.append("--smoke")
+    host._validate_submission_candidate(request, candidate, files, snapshot)
+
+
 def test_withdrawn_draft_can_be_repaired_until_its_controller_finishes(host, monkeypatch):
     from hypoloom.agent_aci import validate_execution_completion
     request, _, _ = historical_draft(host, open_chain="a")

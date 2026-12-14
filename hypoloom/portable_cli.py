@@ -370,6 +370,7 @@ def run(options):
                 SubscriptionUsageError,
                 antigravity_failure,
                 check_account,
+                codex_exit_context,
                 codex_failure,
                 diagnostic_stderr,
                 observe,
@@ -459,7 +460,9 @@ def run(options):
                 if classify and (failure := classify(events, tail, proc.returncode)):
                     _subscription_failure("client_exit", exit_code=proc.returncode, **failure)
                 if native and proc.returncode:
-                    _subscription_failure("client_exit", exit_code=proc.returncode)
+                    context_detail = ({"codex_exit": codex_exit_context(events, tail)}
+                                      if options["adapter"] == "codex" else {})
+                    _subscription_failure("client_exit", exit_code=proc.returncode, **context_detail)
                 if proc.returncode or events.tell() > _LIMIT:
                     raise ValueError(f"{options['adapter']} failed (exit {proc.returncode})")
                 events.seek(0)

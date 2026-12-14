@@ -152,7 +152,7 @@ def test_exact_edits_cannot_remove_checks_override_timeout_or_target_external_fi
                          {"old": "absent"}, {"old": ""}, {"new": "aaa"}, {"new": "x" * 262145}))):
         with pytest.raises(ValueError, match="probe"):
             apply_probe_edits(plan, invalid)
-    with pytest.raises(ValueError, match="failed plan"):
+    with pytest.raises(ValueError, match="current probe plan"):
         apply_probe_edits(None, patch)
 
 

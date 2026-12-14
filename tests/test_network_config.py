@@ -224,6 +224,8 @@ def test_api_proxy_is_opt_in_and_no_credentials_reach_failed_connect(tmp_path):
     ("unexpected status 429", "rate_limited", True),
     ("unexpected status 503", "service_unavailable", True),
     ("stream disconnected", "network_error", True),
+    ("stream closed before response.completed", "network_error", True),
+    ("websocket connection failed", "network_error", True),
 ])
 def test_codex_diagnostics_are_redacted_and_drive_retry_policy(message, code, retryable):
     event = {"type": "turn.failed", "error": {"message": message + " private-token"}}
@@ -242,6 +244,48 @@ def test_codex_ignores_assistant_text_and_recovered_errors():
     recovered = b'{"type":"error","message":"stream disconnected"}\n{"type":"turn.completed"}'
     assert codex_failure(BytesIO(recovered), b"", 0) == {}
     assert not codex_failure(BytesIO(b""), b"error: model not supported\n" + b"x" * 70000, 1)
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("rate_limit_exceeded", "subscription_rate_limited"),
+    ("server_error", "subscription_service_unavailable"),
+    ("model_not_found", "subscription_model_unavailable"),
+])
+def test_codex_terminal_error_uses_only_allowlisted_codes(label, expected):
+    event = {"type": "turn.failed", "error": {"code": label, "message": "private detail"}}
+    result = codex_failure(BytesIO(json.dumps(event).encode()), b"", 1)
+    assert result["code"] == expected and "private" not in repr(result)
+
+
+def test_codex_unknown_exit_does_not_forward_provider_text():
+    packet = {"subscription_failure": "client_exit", "exit_code": 1,
+              "codex_exit": {"phase": "private detail", "stderr_present": True}}
+    result = subscription_failure(json.dumps(packet), SimpleNamespace(adapter="codex"))
+    assert "private" not in str(result) and "codex_exit" not in result
+    packet["codex_exit"].update(phase="before_turn", detail="private detail")
+    result = subscription_failure(json.dumps(packet), SimpleNamespace(adapter="codex"))
+    assert result["codex_exit"] == {"phase": "before_turn", "stderr_present": True, "exit_code": 1}
+    assert "private" not in str(result)
+    assert "codex_exit" not in subscription_failure(json.dumps(packet), SimpleNamespace(adapter="antigravity"))
+
+
+def test_codex_backoff_is_scoped_to_consecutive_infrastructure_attempts():
+    from hypoloom.provider_recovery import codex_retry_at
+
+    def failed(end, *, adapter="codex", auth="subscription", retry="INFRASTRUCTURE", code="nonzero_exit"):
+        return {"started_at": end - 5, "ended_at": end, "terminal_reason": "FAILED",
+                "observation_json": json.dumps({"retry_class": retry, "failure_code": code,
+                    "diagnostics": {"runtime_adapter": adapter, "auth_mode": auth,
+                                    "codex_exit": {"phase": "during_turn"}}})}
+
+    assert codex_retry_at([failed(10)]) == 70
+    assert codex_retry_at([failed(10), failed(80, code="subscription_network_error")]) == 200
+    assert codex_retry_at([failed(10), failed(80)], cleared_at=25) == 140
+    assert codex_retry_at([failed(10)], cleared_at=20) is None
+    for row in (failed(10, adapter="antigravity"), failed(10, auth="api"),
+                failed(10, retry="MODEL"), failed(10, code="invalid_candidate")):
+        assert codex_retry_at([row]) is None
+        assert codex_retry_at([row, failed(30)]) == 90
 
 
 def test_only_known_modes_enter_monitor_views():

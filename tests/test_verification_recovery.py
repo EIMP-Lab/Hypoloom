@@ -147,10 +147,17 @@ def recovery(tmp_path, monkeypatch, request, bindings):
     host._activate("run-fake")
     candidate = (b"from pathlib import Path\ndef save(n): Path('value').write_text(str(n))\n"
                  b"def load(): return int(Path('value').read_text())\n" if scenario == "reload" else b"answer = 42\n")
+    paired = scenario in {"weak_probe", "wrong_control"}
+    if paired:
+        candidate = b"def score(x, enabled): return 2 * x + (1 if enabled else 0)\n"
+        if scenario == "wrong_control":
+            candidate = candidate.replace(b"if enabled", b"if True")
     smoke = {"args": ["--sample"], "outputs": ["sample.json"]} if scenario == "mixed_entrypoint" else None
     if smoke:
         candidate = b"raise SystemExit(2)\n"
     arguments = {"workspace_files": [WorkspaceArtifact.from_bytes("candidate.py", candidate).to_dict()]}
+    if paired:
+        arguments["candidate"] = {"measurement": {"comparison": "DELTA_FROM_BASELINE"}}
     if smoke:
         arguments["entrypoint_smoke"] = smoke
     with host.store.transaction() as tx:
@@ -160,6 +167,8 @@ def recovery(tmp_path, monkeypatch, request, bindings):
     author = SimpleNamespace(role="author", component_id="code", command_id="delivery")
     source = ({}, {"source_submit_command_id": "submit", "argv": ["python", "candidate.py"], "environment": {}},
         author, {"arguments": arguments}, SimpleNamespace(output_digest="a" * 64, workspace_files={"candidate.py": candidate}))
+    if paired:
+        source[1].update(timeout_seconds=108000, resource_intent={"kind": "GPU"})
     verification = ImplementationVerification(host)
     monkeypatch.setattr(verification, "source", lambda *_: source)
     failures = []
@@ -189,6 +198,12 @@ def recovery(tmp_path, monkeypatch, request, bindings):
                 report["probe"]["files"]["verification/probe.py"] = (
                     "import runpy\nfrom hypoloom_probe import check\nmodule = runpy.run_path('candidate.py')\n"
                     "with check('fixture') as c:\n module['save'](42)\n c.equal(module['load'](), 42)\n")
+            if paired:
+                report["probe"]["checks"][0].update(id="paired_control", purpose="Validate both scoring paths",
+                    basis="Control doubles the input. Only the candidate adds one.")
+                report["probe"]["files"]["verification/probe.py"] = (
+                    "from hypoloom_probe import check\nimport runpy\nmodule = runpy.run_path('candidate.py')\n"
+                    "with check('paired_control') as c:\n c.true('score' in module)\n")
             if scenario == "comparison":
                 report["probe"]["checks"].append({"id": "paired", "kind": "comparison", "required": True,
                     "purpose": "Compare captured integer summation", "basis": "Equal range, independent arithmetic identity"})
@@ -198,7 +213,15 @@ def recovery(tmp_path, monkeypatch, request, bindings):
                     "def candidate(): return answer*(answer-1)//2\n"
                     "with check('fixture') as c: c.equal(reference(), candidate())\n"
                     "compare('paired', reference, candidate, workload='sum range(42), CPU, integer output', repeats=3)\n")
-        elif scenario == "blocker":
+        elif paired and ctx["probe_revision"] == 0:
+            report.update(verdict="probe_required", probe=deepcopy(ctx["probe_plan"]),
+                summary="Existence alone did not check the value against the reference.",
+                coverage={"covered": [], "uncovered": [{"condition": "paired_control", "blocking": True,
+                                                       "reason": "Missing reference comparison"}]})
+            path = "verification/probe.py"
+            report["probe"]["files"][path] = report["probe"]["files"][path].replace(
+                "c.true('score' in module)", "c.equal(module['score'](3, False), 6)\n c.equal(module['score'](3, True), 7)")
+        elif scenario in {"blocker", "wrong_control"}:
             report.update(verdict="changes_required", summary="The candidate contains a demonstrated defect.",
                 findings=[{"id": "wrong", "severity": "blocker", "message": "Candidate is wrong",
                     "evidence_refs": [request.immutable_context_refs[0]], "resolution_condition": "Fix the candidate", "followup_of": None}])
@@ -249,6 +272,26 @@ def recovery(tmp_path, monkeypatch, request, bindings):
     yield host, verification, execute, requests, failures, profile["goal"].get("implementation_requirements", {})
     host.store.close()
     host._projection_executor.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("recovery,correct", [("weak_probe", True), ("wrong_control", False)], indirect=["recovery"])
+def test_successful_but_inadequate_probe_needs_fresh_execution_and_review(recovery, correct):
+    host, verification, execute, requests, failures, _ = recovery
+    _, first = verification.gate("run-fake", "experiment")
+    ctx = context(requests[0])
+    assert ctx["paired_measurement"] is True and ctx["max_probe_seconds"] == 300
+    assert execute(first)["checks"][0]["status"] == "PASS"
+    allowed, repaired = verification.gate("run-fake", "experiment")
+    assert allowed and repaired and not failures
+    assert repaired["checks"] == first["checks"] and repaired["files"] != first["files"]
+    assert verification.gate("run-fake", "experiment") == (True, repaired)
+    assert execute(repaired)["checks"][0]["status"] == ("PASS" if correct else "FAIL")
+    assert verification.gate("run-fake", "experiment") == (correct, None)
+    if not correct:
+        assert failures[-1]["report"]["verdict"] == "changes_required"
+    assert context(requests[-1])["probe_repairs_remaining"] == 1
+    assert len(host.store.list_attempts(kind="PROCESS", run_id="run-fake")) == 2
+    assert "verification/probe.py" not in json.dumps(verification.status("run-fake", "experiment"))
 
 
 def test_host_repairs_probe_then_requires_fresh_evidence_and_review(recovery):

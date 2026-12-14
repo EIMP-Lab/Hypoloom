@@ -21,6 +21,11 @@ def _input(request, suffix):
     return {}
 
 
+def _delivered_refs(supplied):
+    return {r["report_ref"] for key in ("reports", "current_actions") for r in supplied.get(key, ())
+            if isinstance(r, dict) and isinstance(r.get("report_ref"), str)}
+
+
 def verification_view(contract, commands, attempts, *, limit=20, offset=0, expert=None, now=None, delivery_refs=None):
     now = time.time() if now is None else now
     configured = contract.get("methodology", {}).get("controls", {}).get("product", {}).get("experts", {}).get("verifier")
@@ -42,9 +47,9 @@ def verification_view(contract, commands, attempts, *, limit=20, offset=0, exper
             rejections[row.get("experiment_id")] = observation["implementation_verification"]
         if row.get("command_id"): by_command[row["command_id"]].append((row, observation))
         if request.get("command") == "VERIFY_IMPLEMENTATION" and row["state"] == "OPEN": opened.append(row["attempt_id"])
-        for report in _input(request, "--implementation-reviews").get("reports", ()):
-            delivered.add(report["report_ref"])
-            if row.get("terminal_reason") == "SUCCEEDED": responded.add(report["report_ref"])
+        refs = _delivered_refs(_input(request, "--implementation-reviews"))
+        delivered.update(refs)
+        if row.get("terminal_reason") == "SUCCEEDED": responded.update(refs)
         if str(row.get("execution_id", "")).endswith("--implementation-probe"):
             probe_views[row.get("experiment_id")] = {"attempt_id": row["attempt_id"], "state": row["state"],
                 "terminal_reason": row.get("terminal_reason"), "results": observation.get("check_results"),
@@ -247,7 +252,7 @@ def read_verification_view(db, run_id, contract, *, limit=20, offset=0, expert=N
         refs["partial"] = len(rows) > 200
         for row in rows[:200]:
             supplied = _input({"input_artifacts": [_object(row["value"])]}, "--implementation-reviews")
-            selected = {r["report_ref"] for r in supplied.get("reports", ())}
+            selected = _delivered_refs(supplied)
             refs["delivered"].update(selected)
             if row["terminal_reason"] == "SUCCEEDED": refs["responded"].update(selected)
     result = verification_view(contract, commands, attempts, limit=limit, offset=offset, expert=expert, now=now, delivery_refs=refs)

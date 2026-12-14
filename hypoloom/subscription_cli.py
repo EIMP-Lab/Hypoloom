@@ -97,7 +97,8 @@ def codex_failure(events, stderr, exit_code):
             source = kind
             error = event.get("error") or event.get("message")
             if isinstance(error, dict):
-                error = error.get("message")
+                error = " ".join(str(error[key]) for key in ("code", "type", "message")
+                                 if isinstance(error.get(key), str))
             if isinstance(error, str) and error:
                 text = error.lower()
                 break
@@ -123,19 +124,36 @@ def codex_failure(events, stderr, exit_code):
         code = "subscription_access_denied"
     elif any(x in text for x in ("usage limit", "quota exceeded", "quota exhausted", "insufficient_quota")):
         code = "subscription_quota_exhausted"
-    elif http == 429 or "rate limit" in text:
+    elif http == 429 or "rate limit" in text or "rate_limit_exceeded" in text:
         code = "subscription_rate_limited"
-    elif http == 408 or (http and http >= 500):
+    elif http == 408 or (http and http >= 500) or any(x in text for x in (
+        "server_overloaded", "service_unavailable", "server_error", "temporarily unavailable",
+    )):
         code = "subscription_service_unavailable"
     elif http in (400, 404, 422):
         code = "subscription_request_rejected"
     elif any(x in text for x in ("connection refused", "connection reset", "timed out",
-                                 "error sending request", "stream disconnected", "failed to connect")):
+                                 "error sending request", "stream disconnected", "failed to connect",
+                                 "stream closed before response.completed", "connection closed before",
+                                 "websocket connection failed", "dns error", "broken pipe")):
         code = "subscription_network_error"
     else:
         return {}
     return {"code": code, "source": source, "retryable": code in SUBSCRIPTION_TRANSIENT_ERRORS,
             **({"http_status": http} if http else {})}
+
+
+def codex_exit_context(events, stderr):
+    """Report only fixed lifecycle labels for an otherwise unidentified client exit."""
+    phases = {"turn.failed": "turn_failed", "turn.completed": "after_completion",
+              "turn.started": "during_turn", "thread.started": "before_turn"}
+    phase = "unknown"
+    for event in _terminal_events(events):
+        kind = event.get("type")
+        if isinstance(kind, str) and kind in phases:
+            phase = phases[kind]
+            break
+    return {"phase": phase, "stderr_present": bool(stderr)}
 
 
 def antigravity_failure(events, stderr, exit_code):

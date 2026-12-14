@@ -93,7 +93,7 @@ def _review_check_status(plan, observation):
 
 def verification_focus(ctx):
     focus = {key: ctx[key] for key in ("phase", "experiment_id", "implementation_requirements",
-             "entrypoint_smoke", "goal_preflight", "open_blockers", "probe_actions",
+             "entrypoint_smoke", "goal_preflight", "open_blockers", "probe_actions", "paired_measurement", "max_probe_seconds",
              "probe_revision", "probe_repairs_remaining") if key in ctx}
     if ctx["phase"] == "inspect":
         focus.update({key: ctx[key] for key in ("source_delta", "workspace_paths", "argv",

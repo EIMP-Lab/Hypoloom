@@ -11,6 +11,31 @@ from .host_settings import HostConfigurationError, provider_recovery_reused, rea
 from .lifecycle import Command, RunState
 
 
+def codex_retry_at(attempts, *, cleared_at=None):
+    """Space a task's existing infrastructure retries, including after a Host restart."""
+    from .provider_observation import provider_retry_delay
+    from .subscription_cli import SUBSCRIPTION_TRANSIENT_ERRORS
+
+    consecutive = 0
+    for row in reversed(attempts):
+        if (row["terminal_reason"] != "FAILED" or row["ended_at"] is None
+                or (cleared_at is not None and row["started_at"] < cleared_at)):
+            break
+        observation = json.loads(row["observation_json"] or "{}")
+        diagnostic = observation.get("diagnostics", {})
+        if (observation.get("retry_class") != "INFRASTRUCTURE"
+                or diagnostic.get("runtime_adapter") != "codex"
+                or diagnostic.get("auth_mode") != "subscription"):
+            break
+        code = observation.get("failure_code")
+        if code not in SUBSCRIPTION_TRANSIENT_ERRORS and not (code == "nonzero_exit" and diagnostic.get("codex_exit")):
+            break
+        consecutive += 1
+    if consecutive:
+        return attempts[-1]["ended_at"] + provider_retry_delay(consecutive)
+    return None
+
+
 def scheduled_retry(host, run_id):
     head = host.store.latest_transition(run_id)
     if head is None or head["state"] not in {"CREATED", "ACTIVE"}:

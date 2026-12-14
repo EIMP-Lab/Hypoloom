@@ -2367,11 +2367,11 @@ class WorkflowHost:
 
     def _expert_agent_step(self, run_id: str, owner_id: str, task: ResearchNodeTask | AuxiliaryTask,
                            role: str, component_id: str, method_family_id: str | None = None) -> None:
-        def note(reason):
+        def note(reason, **details):
             observed = self._agent_scheduling.setdefault(run_id, {"observed_at": time.time(), "tasks": {}})
             observed["tasks"][task.command_id] = {"command_id": task.command_id, "role": role,
                 "component_id": component_id, "chain": getattr(getattr(task, "key", None), "chain", None),
-                "reason": reason}
+                "reason": reason, **details}
         note("checking")
         if self._tick_deadline is not None and self._agent_dispatches and time.monotonic() >= self._tick_deadline:
             return note("dispatch_yield")  # No intent/effect has been created; continue after servicing control.
@@ -2404,6 +2404,11 @@ class WorkflowHost:
         if any(row["state"] == "OPEN" for row in attempts): return note("active")
         if self.resource_controls.pauses_planning(run_id, component_id, command.value): return note("operator_gpu_selection")
         if self._agent_attempts_exhausted(contract, list(attempts)): return note("attempts_exhausted")
+        if attempts and run_state == RunState.ACTIVE.value and attempts[-1]["terminal_reason"] == "FAILED":
+            from .provider_recovery import codex_retry_at
+            retry_at = codex_retry_at(attempts, cleared_at=retry.get("cleared_at"))
+            if retry_at is not None and retry_at > time.time():
+                return note("provider_backoff", next_retry_at=retry_at)
         if command is AgentCommand.EXPERIMENT_EXECUTION and attempts:
             previous = AgentRequest.from_dict(json.loads(attempts[-1]["observation_json"])["request"])
             if any(self.store.latest_transition(item["exp_id"])["state"] != ExperimentState.TERMINAL.value
@@ -3958,7 +3963,14 @@ class WorkflowHost:
         try: assert_candidate_patch_compiles(workspace, contract.document, str(request.component_id), agent_request=request.to_dict(), agent_response=source_snapshot)
         except (ExecutionWorkspaceError, OSError, ValueError) as exc: raise AgentACIError("invalid_candidate", str(exc)) from exc
         self._validate_required_input_family(request, candidate, retryable=True)
-        _, resource, _, _, _ = self._submission_execution_plan(request, candidate, source_snapshot["arguments"])
+        _, resource, _, argv, _ = self._submission_execution_plan(request, candidate, source_snapshot["arguments"])
+        from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+        if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+            from .entrypoint_validation import validate_entrypoint
+            try:
+                validate_entrypoint(argv, files)
+            except ValueError as exc:
+                raise AgentACIError("invalid_candidate", str(exc)) from exc
         if isinstance(resource, ResourceIntent) and resource.sharing is not None:
             try: resource, _, _ = self.resource_controls.effective(request.run_id, resource)
             except ResourceUnavailable:
