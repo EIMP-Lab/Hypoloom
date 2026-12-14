@@ -113,7 +113,15 @@ def test_demonstrated_blocker_reaches_author_without_starting_training(execution
     _until(host, lambda: bool(host.local_execution_agents))
     resumed = next(iter(host.local_execution_agents.values()))
     feedback = json.loads(next(i.content_bytes() for i in resumed.input_artifacts if i.ref.endswith("--implementation-reviews")))
-    assert feedback["reports"][0]["report"]["findings"][0]["id"] == "dispatch"
+    inspection, = review_rows(host.store, author.run_id, experiment_id=result["exp_id"])
+    recorded = accepted_review(host.store, inspection)
+    action, = feedback["current_actions"]
+    assert action["experiment_id"] == result["exp_id"]
+    assert action["report_ref"] == recorded["report_ref"]
+    assert action["verdict"] == "changes_required"
+    assert action["findings"] == recorded["report"]["findings"]
+    assert action["findings"][0]["id"] == "dispatch"
+    assert feedback["reports"] == []
     assert not host.running and not host.store.list_attempts(execution_id=result["exp_id"] + "--implementation-probe")
 
 

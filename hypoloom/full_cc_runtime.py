@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Mapping
 
 from . import codex_tools, host_tools_server, native_output, provider_bridge
-from .agent_aci import (AgentRequest, RESOURCE_LEARNING_ACI_SCHEMA_VERSION, ENGINEERING_MEMORY_ACI_SCHEMA_VERSION,
+from .agent_aci import (AgentRequest, BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, RESOURCE_LEARNING_ACI_SCHEMA_VERSION, ENGINEERING_MEMORY_ACI_SCHEMA_VERSION,
                         ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, RESEARCH_PROGRESS_ACI_SCHEMA_VERSION, GOAL_PREFLIGHT_ACI_SCHEMA_VERSION,
                         EFFICIENT_AGENT_ACI_SCHEMA_VERSION, STAGE_EVIDENCE_ACI_SCHEMA_VERSION, supports_grounding_web, grounding_acceptance_request)
 from .agent_sessions import PreparedSessionWorkspace, declared_measurement_request
@@ -610,6 +610,13 @@ def _stage_instruction(request: AgentRequest) -> str:
                 common += ("If the project supports a minimal sample on the formal entrypoint, supply entrypoint_smoke "
                     "with args to append to the admitted command and expected output files relative to /output. "
                     "The verifier runs it in the probe Process and shares its time allowance. ")
+            if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+                common += ("Trace the exact formal argv through real data, compute, and declared outputs. "
+                    "Do not submit a smoke-only implementation or a placeholder that aborts. For paired deltas "
+                    "run a matched control on the same examples and seed. Verify the control against an independent "
+                    "reference and confirm candidate-only changes are disabled. Test discriminating inputs on the "
+                    "actual scoring path, including edge cases from the Profile. On repair, keep working code and "
+                    "frozen scoring files, address each cited blocker and check its resolution before resubmitting. ")
             if request.schema_version >= GOAL_PREFLIGHT_ACI_SCHEMA_VERSION:
                 common += ("When expert-config supplies goal_preflight, GOAL submissions use python /input/<its path> "
                     "as the formal entrypoint. Read that pinned script for its candidate input contract. Capture its "

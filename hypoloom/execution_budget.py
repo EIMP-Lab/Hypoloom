@@ -57,6 +57,16 @@ def check_replacement_budget(host, request, owned, predecessor):
 def experiment_execution_feedback(host, spec, observation):
     result = {}
     review = observation.get("implementation_verification") or {}
+    report = review.get("report", {})
+    if report.get("verdict") == "changes_required":
+        result.update(failure_category="implementation_changes_required",
+            repair_instruction="Formal execution did not start. Fix the cited blockers in the retained workspace. "
+                               "Check each resolution condition and reuse the accepted scoring files.",
+            blocker_ids=[f["id"] for f in report.get("findings", ()) if f["severity"] == "blocker"])
+    elif report.get("verdict") == "inconclusive":
+        result.update(failure_category="implementation_inconclusive",
+            repair_instruction="Read the missing evidence before changing code. Reuse the candidate and address "
+                               "only evidenced gaps. Do not infer scientific failure from an unverified implementation.")
     if actions := review.get("probe_actions"):
         result["probe_actions"] = actions
         if actions["author_entrypoint"]:
@@ -79,6 +89,11 @@ def experiment_execution_feedback(host, spec, observation):
         request = AgentRequest.from_dict(json.loads(source["request_json"])["source_request"])
         if request.schema_version >= 30:
             result["execution_budget"] = execution_budget(host, request)
+            from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+            if (request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+                    and report.get("verdict") == "changes_required" and result["execution_budget"]["replacement_budget_available"]):
+                result["repair_references"] = {"candidate_ref": spec["experiment_id"],
+                                               "replaces_experiment_id": spec["experiment_id"]}
     return result
 
 

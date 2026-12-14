@@ -972,7 +972,7 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
             schema["required"].remove("probe")
             if probe_repair:
                 spec = schema["properties"]["probe"]
-                spec["description"] += " To repair the current failed probe, supply only edits. Host retains all checks, argv and timeout."
+                spec["description"] += " For a local repair of the current probe, supply only edits. Host retains all checks, argv and timeout."
                 spec["properties"]["edits"] = {"type": "array", "minItems": 1, "maxItems": 64,
                     "items": {"type": "object", "additionalProperties": False,
                         "required": ["path", "old", "new"], "properties": {

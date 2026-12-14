@@ -445,6 +445,7 @@ else:
         ("codex", None),
         ("codex", "unsupported_model"),
         ("codex", "tool_startup"),
+        ("codex", "interrupted_turn"),
         ("claude", None),
         ("antigravity", None),
         ("antigravity", "usage"),
@@ -515,6 +516,12 @@ message = "The model is not supported when using Codex with a ChatGPT account. d
 print(json.dumps({"type":"error","message":message}))
 print(json.dumps({"type":"turn.failed","error":{"message":message}}))
 sys.exit(1)
+assert "LEADER"''')
+    elif failure == "interrupted_turn":
+        script = script.replace('assert "LEADER"', '''
+print('{"type":"turn.started"}')
+print('{"type":"item.completed","item":{"type":"agent_message","text":"do-not-forward"}}')
+sys.exit("do-not-forward")
 assert "LEADER"''')
     elif failure == "client_exit":
         script = script.replace('assert "LEADER"', "sys.exit('do-not-forward')\nassert 'LEADER'")
@@ -639,6 +646,11 @@ assert "LEADER"'''.replace("MARKER", str(failure == "region")))
                 assert observed.failure_code == "nonzero_exit"
                 message = "exited with code 1"
                 assert message in observed.diagnostics["provider_diagnostic"]
+                if failure == "interrupted_turn":
+                    assert observed.diagnostics["codex_exit"] == {
+                        "phase": "during_turn", "stderr_present": True, "exit_code": 1}
+                    assert "provider_failure" not in observed.diagnostics
+                    assert not any(b"do-not-forward" in f.read_bytes() for f in tmp_path.rglob("*.log"))
             return
         if not observed.response:
             for p in tmp_path.rglob("stderr.log"):

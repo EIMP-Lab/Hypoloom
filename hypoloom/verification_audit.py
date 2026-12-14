@@ -182,6 +182,10 @@ def request_binding(request, command, commands, attempts, observations, *, requi
     assert source["run_id"] == request.run_id and source["workflow_id"] == value["experiment_id"]
     submit = json.loads(source["request_json"])
     snapshot = submit["source_snapshot"]
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+    if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+        from .verification_contract import paired_measurement
+        assert ctx["paired_measurement"] is paired_measurement(snapshot["arguments"].get("candidate", {}))
     candidate_scope = snapshot["arguments"].get("candidate", {}).get("evaluation_scope")
     assert ctx.get("goal_preflight") == (preflight if candidate_scope == "GOAL" else None)
     assert value["source_output_digest"] == snapshot["output_digest"]
@@ -265,7 +269,15 @@ def probe_context(attempt, intent, contexts, commands, attempts, observations, t
     if "entrypoint_smoke" in submission["source_snapshot"]["arguments"]:
         assert any(c["id"] == "formal_entrypoint" and c["kind"] == "assertion" and c["required"] is True
                    for c in probe["checks"])
-    assert 0 < probe["timeout_seconds"] <= 120 and probe["argv"][1] in probe["files"]
+    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+    from .verification_contract import paired_measurement, probe_time_limit
+    version = report["request"]["schema_version"]
+    limit = probe_time_limit(version, context["contract"])
+    if version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+        if paired_measurement(submission["source_snapshot"]["arguments"].get("candidate", {})):
+            assert any(c["id"] == "paired_control" and c["kind"] == "assertion" and c["required"] is True
+                       for c in probe["checks"])
+    assert 0 < probe["timeout_seconds"] <= limit and probe["argv"][1] in probe["files"]
     assert not set(probe["files"]) & set(context["workspace"])
     if attempt["state"] == "CLOSED":
         matches = [row for row in transitions if commands[str(row["command_id"])]["command_type"] == "OBSERVE_IMPLEMENTATION"

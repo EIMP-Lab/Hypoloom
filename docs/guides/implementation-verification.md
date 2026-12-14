@@ -2,6 +2,16 @@
 
 English · [简体中文](implementation-verification.zh-CN.md)
 
+## Checking the formal command and its control
+
+New runs use ACI 49. Before registering an experiment, the Host reads the Python script selected by the formal command. It rejects clear cases where the script or its `main()` ends in an unconditional exception, including simple scripts that only work with a separate smoke flag. This static check executes no candidate code. Independent verification still examines the actual behavior.
+
+For `DELTA_FROM_BASELINE` and `RELATIVE_DELTA_FROM_BASELINE`, the verifier must supply a required assertion named `paired_control`. Exercise both scoring paths on matched samples and seeds. Check the baseline against an independent reference and use an input that can distinguish the intervention. Put project-specific behavior and edge cases in `goal.yaml` under `implementation_requirements`.
+
+If a successful probe missed a required behavior, the reviewer can request `probe_required` while repairs remain and there is no demonstrated candidate blocker. In `coverage.uncovered`, set `condition` to the exact required assertion ID, set `blocking` to true and explain the gap in `reason`. Omit that ID from covered checks. Strengthen the probe source and preserve every check declaration. Each repair requires a new execution and independent review, with at most two repairs in total.
+
+The CPU probe limit is 120 seconds. For GPU probes the Host rounds 1% of the experiment timeout up to whole seconds and limits it to 120–300 seconds. Both limits also respect the experiment timeout. After `TIMED_OUT`, a full probe submission can increase only the timeout up to `max_probe_seconds` using one repair. Resuming an older run keeps its original runtime and Profile. Start a new run to use these checks.
+
 ## Reading and repairing an experiment
 
 In ACI 48 the verifier opens the pages listed under `start_here` in the verification input. Inspection starts with the candidate files or repair delta, the admitted command, project requirements and open blockers. Review starts with the admitted check basis and the recorded result for each check. A missing observation stays visible. The input index locates the complete source, probe and logs. `read_verification_report` pages through an accepted report listed in this invocation’s directory. Unresolved blockers on the same delivery remain visible beyond the recent 16 reports.
@@ -52,7 +62,7 @@ Profiles without a verifier stage can still set `verifier.model` and `verifier.e
 
 Inspection produces sourced findings and a small Python probe when appropriate.
 The Host executes it against read-only candidate code in the normal sandbox, with
-authorized resources and a maximum of 120 seconds. A separate session reviews actual
+authorized resources and the supplied `max_probe_seconds` limit. A separate session reviews actual
 observations before formal execution. Probe records and retry ordinals are separate
 from scientific executions. Failed checks and insufficient evidence return through
 engineering repair. The author releases Agent capacity using execution handoff while waiting.

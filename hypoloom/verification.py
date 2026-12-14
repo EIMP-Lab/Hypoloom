@@ -11,12 +11,13 @@ import os
 import stat
 from pathlib import Path
 
-from .agent_aci import EFFICIENT_AGENT_ACI_SCHEMA_VERSION, ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, EmbeddedInput
+from .agent_aci import (BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, EFFICIENT_AGENT_ACI_SCHEMA_VERSION,
+                        ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, EmbeddedInput)
 from .domain import AttemptTerminalReason
 from .expert_loop import AuxiliaryRequestKind, AuxiliaryTask
 from .lifecycle import Command, ExperimentState, RunState
 from .profile_v4 import resolve_node_runtime
-from .verification_contract import MAX_PROBE_SECONDS, MAX_PROBE_REPAIRS, probe_actions
+from .verification_contract import MAX_PROBE_REPAIRS, paired_measurement, probe_actions, probe_time_limit
 from .verification_history import history_view
 
 
@@ -57,6 +58,11 @@ def accepted_review(store, row):
 
 def is_probe(attempt):
     return attempt.get("kind") == "PROCESS" and str(attempt.get("execution_id", "")).endswith("--implementation-probe")
+
+
+def _author_report(row):
+    """Keep actionable evidence, never echo the verifier's executable probe to the author."""
+    return {**row, "report": {k: v for k, v in row["report"].items() if k != "probe"}}
 
 
 class ImplementationVerification:
@@ -201,10 +207,12 @@ class ImplementationVerification:
         ctx = {**value, "workspace_paths": sorted(validated.workspace_files), "argv": execution["argv"],
                "implementation_description": snapshot["arguments"].get("description"),
                "environment": execution["environment"], "resource_intent": execution.get("resource_intent"),
-               "max_probe_seconds": MAX_PROBE_SECONDS, "probe_evidence": evidence,
+               "max_probe_seconds": probe_time_limit(aci_version, execution), "probe_evidence": evidence,
                "target": config.get("target"), "bindings": config.get("read_only_bindings", []),
                "prior_reports": prior, "finding_refs": [r["report_ref"] + "#" + f["id"] for r in prior for f in r["report"]["findings"]]}
         contract = self.host._research_contract(task.run_id).to_dict()
+        if aci_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+            ctx["paired_measurement"] = paired_measurement(snapshot["arguments"].get("candidate", {}))
         if preflight := (spec.get("payload", {}).get("goal_evaluation") or {}).get("preflight"):
             ctx["goal_preflight"] = preflight
         if aci_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION:
@@ -261,12 +269,24 @@ class ImplementationVerification:
         if not reports: return ()
         # Source and probe files remain in the verifier's own immutable inputs.
         # Authors need the verdict and actions, not another copy of every probe.
-        reports = [{**row, "report": {k: v for k, v in row["report"].items() if k != "probe"}} for row in reports]
+        reports = [_author_report(row) for row in reports]
+        compact = int(self.host.store.get_run(run_id)["agent_aci_version"]) >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+        if compact:
+            # Keep the latest status for each experiment, including pending
+            # verifier repairs. A completed review supersedes its probe plan.
+            latest = {r["experiment_id"]: r["report_ref"] for r in reports}
+            reports = [r for r in reports if latest[r["experiment_id"]] == r["report_ref"]]
         current = [row for row in reports if row["delivery_id"] == task_id]
         actions = [{"experiment_id": row["experiment_id"], "report_ref": row["report_ref"],
             "verdict": row["report"]["verdict"], "summary": row["report"]["summary"],
             "findings": row["report"]["findings"], **({"probe_actions": row["probe_actions"]} if row.get("probe_actions") else {})}
             for row in current[-2:]]
+        if compact:
+            delivered = {a["report_ref"] for a in actions}
+            reports = [r for r in reports if r["report_ref"] not in delivered
+                       and (r["delivery_id"] == task_id or r["report"]["verdict"] == "changes_required")][-4:]
+            if not actions and not reports:
+                return self.memory(run_id, role, component_id, task_id)
         return (EmbeddedInput.from_bytes(task_id + "--implementation-reviews", "application/json",
             json.dumps({"current_actions": actions, "reports": reports,
                 "scope": "Engineering only. Read current_actions first. implementation_not_verified means formal training never started; "
@@ -308,7 +328,8 @@ class ImplementationVerification:
         for row in review_rows(self.host.store, run_id, experiment_id=experiment_id):
             value = row["request"]["implementation_verification"]
             if value["experiment_id"] == experiment_id:
-                if report := accepted_review(self.host.store, row): reports.append({**value, **report})
+                if report := accepted_review(self.host.store, row):
+                    reports.append(_author_report({**value, **report}))
         return {"reports": reports, "scope": "implementation only; no scientific verdict",
                 "handoff": "While verification is pending, return waiting_for_experiment_id to release Agent capacity. Repair engineering blockers from these reports."}
 

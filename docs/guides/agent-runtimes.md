@@ -70,6 +70,8 @@ For both subscription and API routes, `inspect`, launch preview and Host startup
 
 Keep `codex-code-mode-host` and `codex-exec-server` beside the resolved Codex executable when supplied by your installation. Hypoloom mounts these files read-only in the CLI sandbox. A missing required helper or a confirmed tool startup failure produces `codex_tool_runtime_unavailable`. Restore the full installation, repeat `inspect` and start a new run. An existing run keeps its original runtime bundle. Restarting it cannot apply a sandbox fix.
 
+For a Codex subscription exit with no confirmed cause, the Host records the exit code, the last recognized CLI phase and whether stderr was present. These fields contain no raw client text. An unexplained exit alone establishes neither quota exhaustion nor a sign-in failure. Within the existing retry budget, consecutive infrastructure failures from such exits or transient network, service and rate-limit errors delay that task by 60, 120, 240, 480 and then 900 seconds. Other tasks follow their own scheduling rules and any provider-wide holds.
+
 ### Subscription windows
 
 - The Host queries [AGY usage](https://antigravity.google/docs/cli/commands/usage/) through `agy usage --json` and [Codex App Server](https://developers.openai.com/codex/app-server/) through `account/rateLimits/read`. It uses the configured CLI, isolated login and subscription proxy. These reads do not submit prompts. A Host shares one query per provider across agents and observers. It normally polls every 60 seconds, checks again on a generation limit or at reset, and backs off on failure.
