@@ -89,10 +89,48 @@ def context(request):
                           if item.ref.endswith("--verification-context")).content_bytes())
 
 
-def probe_actions(rows, checks, *, author_smoke, previous):
+def coverage_feedback(report):
+    """Keep the first few blocking conditions when compacting a review for its author."""
+    if report.get("verdict") not in {"changes_required", "inconclusive"}:
+        return {}
+    gaps = [{"condition": row["condition"][:128], "reason": row["reason"][:240]}
+            for row in report.get("coverage", {}).get("uncovered", ()) if row["blocking"]]
+    return {"blocking_gaps": gaps[:4]} if gaps else {}
+
+
+def validate_smoke_ownership(source, path):
+    """Catch a literal second registration before spending a Process allocation."""
+    import ast
+    from .verification_probe import ENTRYPOINT_CHECK
+    tree = ast.parse(source, filename=path)
+    helpers = {"check", "measure", "compare"}
+    modules, names = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names if a.name == "hypoloom_probe")
+        elif isinstance(node, ast.ImportFrom) and node.module == "hypoloom_probe" and not node.level:
+            names.update(a.asname or a.name for a in node.names if a.name in helpers)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if not (isinstance(fn, ast.Name) and fn.id in names or
+                isinstance(fn, ast.Attribute) and fn.attr in helpers
+                and isinstance(fn.value, ast.Name) and fn.value.id in modules):
+            continue
+        key = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "key"), None)
+        if isinstance(key, ast.Constant) and key.value == ENTRYPOINT_CHECK:
+            raise ValueError(f"{path} line {node.lineno}: the Host already runs formal_entrypoint for "
+                             "entrypoint_smoke. Keep its required declaration, remove the duplicate call "
+                             "and verify the produced files under a separate check ID.")
+
+
+def probe_actions(rows, checks, *, author_smoke, previous, runner_errors=()):
     """Attribute only known failures of the submitted sample or the verifier's own fixture."""
     required = {check["id"] for check in checks if check["required"]}
     fixtures = {}
+    if author_smoke and "duplicate, undeclared or wrong-kind check: formal_entrypoint" in runner_errors:
+        fixtures["formal_entrypoint"] = "The runner already executed formal_entrypoint. Remove the duplicate registration."
     entrypoint_details = None
     for row in rows:
         if row["id"] not in required:
@@ -111,7 +149,7 @@ def probe_actions(rows, checks, *, author_smoke, previous):
     return {"author_entrypoint": entrypoint_details is not None,
             **({"entrypoint_details": entrypoint_details} if entrypoint_details is not None else {}),
             "verifier_fixtures": fixtures, "repeated_fixtures": repeated,
-            "fixture_only": bool(fixtures) and errors == fixtures.keys()}
+            "fixture_only": bool(fixtures) and entrypoint_details is None and errors <= fixtures.keys()}
 
 
 def can_repair_probe(request, ctx):
@@ -168,7 +206,8 @@ def apply_probe_edits(plan, patch):
 
 def validate_review(request, raw):
     """The same validator serves native correction and Host admission."""
-    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    from .agent_aci import (BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION,
+                            SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION)
     from .verification_probe import ENTRYPOINT_CHECK
     expected = {"task_kind", "summary", "supporting_refs", "verdict", "findings", "probe", "resolved_refs"}
     if structured_probe(request): expected.add("coverage")
@@ -283,6 +322,8 @@ def validate_review(request, raw):
                     try: compile(source, path, "exec")
                     except (SyntaxError, ValueError) as exc:
                         raise ValueError(f"probe source does not compile: {path}: {exc}") from exc
+                    if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION and ctx.get("entrypoint_smoke"):
+                        validate_smoke_ownership(source, path)
         if sum(len(s.encode()) for s in files.values()) > MAX_PROBE_BYTES:
             raise ValueError("probe source exceeds bounded output size")
         argv = probe["argv"]
@@ -428,7 +469,8 @@ def review_schema(request):
 
 
 def instructions(request):
-    from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    from .agent_aci import (BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION,
+                            SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION)
     ctx = context(request)
     phase = ctx["phase"]
     result = INSTRUCTIONS + "\n" + (
@@ -487,10 +529,18 @@ def instructions(request):
             result += ("The author supplied entrypoint_smoke. Declare formal_entrypoint as a required assertion. "
                 "The Host runner executes it before your probe source and records exit status and declared output evidence. "
                 "Reference the check in review coverage. Use independent checks for output contents and parser behavior.\n")
+            if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION:
+                result += ("Never call check('formal_entrypoint') or rerun that sample in your source. "
+                           "Import sample_output from hypoloom_probe and use sample_output(name) to get the Path "
+                           "of a declared output under a separate content check.\n")
         else:
             result += ("Exercise the admitted command with a bounded project sample in its real runtime and verify its outputs. "
                 "Use a required assertion named formal_entrypoint when you do so. If its path cannot be exercised, "
                 "include condition='formal_entrypoint' in coverage.uncovered with the specific reason and whether it blocks passing.\n")
+    if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION and ctx["phase"] == "inspect":
+        result += ("When full training is too costly, exercise the real training, checkpoint reload and scoring functions "
+                   "on a tiny permitted batch where applicable. Reuse those examples and results. Record untested "
+                   "requirements as gaps and distinguish missing evidence from a demonstrated implementation defect.\n")
     result += (
         "Your current filesystem is the review session. Source JSON is inline or at its exact advertised /inputs/NNNN.txt path. "
         "These JSON containers are not Python modules. /input exists ONLY in the later Process sandbox; do not search for it here. "

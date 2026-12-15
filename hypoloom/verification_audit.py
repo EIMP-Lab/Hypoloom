@@ -127,7 +127,7 @@ def _check_report_history(request, ctx, commission, commands, attempts, observat
 
 
 def request_binding(request, command, commands, attempts, observations, *, requirements=None, preflight=None):
-    from .agent_aci import ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, WorkspaceArtifact
+    from .agent_aci import ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION, WorkspaceArtifact
     value = json.loads(command["request_json"])["implementation_verification"]
     assert request.owner_workflow_id == request.run_id and request.role == request.component_id == "verifier"
     assert request.task_context.expert_slot is None and request.task_context.component_id is None
@@ -244,6 +244,7 @@ def request_binding(request, command, commands, attempts, observations, *, requi
                     from .verification_contract import context
                     previous = context(AgentRequest.from_dict(inspection["request"])).get("probe_actions", {})
                 expected = (probe_actions(checks["checks"], ctx["probe_plan"]["checks"],
+                    runner_errors=checks["errors"] if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION else (),
                     author_smoke=bool(snapshot["arguments"].get("entrypoint_smoke")), previous=previous) if checks and observed else {})
                 assert ctx.get("probe_actions", {}) == expected
 

@@ -1672,11 +1672,21 @@ class WorkflowHost:
         def dispatch(*args): agent_work.append(args)
         priority = self.interaction.priority_roles(run_id)
         components = sorted(contract.components, key=lambda item: item.owner_role not in priority)
-        cursor = self._batch_cursors.get(run_id, 0) % len(components)
-        components = components[cursor:] + components[:cursor]
-        self._batch_cursors[run_id] = (cursor + 1) % len(components)
+        # A long run can take several control slices just to visit its closed
+        # batches. Remember only the idle prefix, never a decision or a work
+        # item. Any write or priority change requires a fresh sweep.
+        count = len(components)
+        order = (self.store.total_changes, tuple(c.component_id for c in components))
+        cursor, idle, previous = self._batch_cursors.get(run_id, (0, 0, None))
+        if order != previous:
+            idle = 0
+        components = (components[cursor:] + components[:cursor])[:count - idle]
+        self._batch_cursors[run_id] = ((cursor + 1) % count, 0, None)
+        snapshot = None
         for component_index, component in enumerate(components):
             if component_index and self._tick_deadline is not None and time.monotonic() >= self._tick_deadline:
+                self._batch_cursors[run_id] = ((cursor + component_index) % count,
+                    0 if pending else idle + component_index, order)
                 pending = True
                 break
             if component.tier.value == "should": continue
@@ -1686,7 +1696,8 @@ class WorkflowHost:
                 AgentSessions(self.state_root, self.publisher).retire_adjudicated_worktrees(
                     history, self.store.list_attempts(state="OPEN"), creations=self.store.inspect(
                         "SELECT run_id,workflow_id,payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1", (run_id,)))
-            snapshot = self._policy_snapshot(self.store.latest_transition(run_id))
+            if snapshot is None or pending:
+                snapshot = self._policy_snapshot(self.store.latest_transition(run_id))
             selected_component = next(item for item in snapshot.components if item.component_id == component_id)
             if not _dependencies_ready(selected_component, {item.component_id: item for item in snapshot.components}): continue
             if batch is None:
@@ -1702,7 +1713,7 @@ class WorkflowHost:
                         parent_hypothesis_id=designated["parent_hypothesis_id"],
                         restart_from_hypothesis=designated.get("restart_from_hypothesis", False))
                 continue
-            if self._batch_control_closed(run_id, component_id, role): continue
+            if not selected_component.batch_pending: continue
             pending = True
             if batch.selection is not None:
                 update = ResearchNodeTask(key=ResearchNodeKey(run_id=run_id, component_id=component_id, expert_slot=role,
@@ -2381,7 +2392,7 @@ class WorkflowHost:
         if read_pause(self.store, run_id).requested: return note("research_paused")
         if task.command_id in self.resource_recovery.blocked(run_id): return note("resource_recovery")
         retry = self._provider_retry_status(run_id) if run_state == RunState.ACTIVE.value else {}
-        if retry.get("pending") and retry.get("scope") != "antigravity_login": return note("provider_backoff")
+        if retry.get("pending") and not retry.get("scope"): return note("provider_backoff")
         if run_state == RunState.STOPPING.value and not (self._batch_enabled(run_id) and isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.FINAL_REPORT): return note("run_stopped")
         command = (AgentCommand.PAPER_READ if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.PAPER_READ
             else AgentCommand.GRAPH_EVOLVE if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.GRAPH_EVOLVE
@@ -2435,13 +2446,13 @@ class WorkflowHost:
         # Resolve the same frozen route for admission and launch. A login
         # outage must not pause a different subscription or an API binding.
         from .profile_v4 import request_node_runtime
-        from .provider_observation import AGY_SUBSCRIPTION
+        from .provider_observation import route_blocked
         real = self.agent_runtime is not None
         selected_model = (replay_request.required_model_identity if replay_request is not None else
             validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
         routed_identity = self.agent_runtime.identity(selected_model) if isinstance(self.agent_runtime, RoutedRuntime) else None
         adapter_version = routed_identity[0] if routed_identity else CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
-        if retry.get("pending") and adapter_version == AGY_SUBSCRIPTION:
+        if route_blocked(retry, adapter_version):
             return note("provider_backoff")
         if run_state != RunState.STOPPING.value and self.quotas.blocked(self, run_id, selected_model):
             return note("subscription_quota")
@@ -3210,6 +3221,10 @@ class WorkflowHost:
             **self._grounding_completed_web_metadata(request),
             **({"session": self.agent_session_metadata[request.attempt_id]} if request.attempt_id in self.agent_session_metadata else {})}
         waiting = self.quotas.defer(self, request, code, observation)
+        if not waiting and reason == AttemptTerminalReason.FAILED:
+            from .provider_recovery import codex_subscription_failure
+            if service_wait := codex_subscription_failure(request, observation):
+                observation["diagnostics"] = {**observation["diagnostics"], "provider_failure": service_wait}
         with self.store.transaction() as tx:
             observation.update(design_checkpoint(tx, request, observation))
             tx.close_attempt(request.attempt_id, terminal_reason=reason, ended_at=time.time(), payload=observation)

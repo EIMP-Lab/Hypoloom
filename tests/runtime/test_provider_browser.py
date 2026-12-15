@@ -18,6 +18,21 @@ def test_reader_sees_quota_wait_without_write_access(browser):
     assert "cannot be confirmed" in browser.text("#provider-description")
 
 
+def test_dual_subscription_waits_show_both_recovery_states(browser):
+    browser.evaluate("""Object.assign(fixture.snapshot.status, {run_state:'ACTIVE',provider_retry:{
+      state:'waiting_operator',pending:true,requires_operator:true,scope:'codex_subscription',
+      routes:[{state:'cooldown',scope:'antigravity_login',reason:'subscription_network_error',next_retry_at:1791554720},
+      {state:'waiting_operator',scope:'codex_subscription',reason:'codex_turn_failed',requires_operator:true}]}})""")
+    browser.wait("document.querySelector('#provider-title').textContent.includes('Codex subscription')")
+    assert "AGY" in browser.text("#provider-title")
+    description = browser.text("#provider-description")
+    assert "AGY sign-in paused" in description and "without a confirmed cause" in description
+    browser.click("#language-toggle")
+    browser.wait("document.querySelector('#provider-description').textContent.includes('原因未明')")
+    description = browser.text("#provider-description")
+    assert "AGY" in description and "Codex" in description
+
+
 def test_window_quota_reason_is_localized_with_browser_local_retry_time(browser):
     browser.call("Emulation.setTimezoneOverride", {"timezoneId": "Asia/Shanghai"})
     browser.evaluate("Object.assign(fixture.snapshot.status, {run_state:'ACTIVE',provider_retry:{state:'cooldown',pending:true,reason:'usage_window_exhausted',requires_operator:false,next_retry_at:1791554720}})")

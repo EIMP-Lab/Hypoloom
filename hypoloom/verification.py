@@ -12,12 +12,12 @@ import stat
 from pathlib import Path
 
 from .agent_aci import (BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, EFFICIENT_AGENT_ACI_SCHEMA_VERSION,
-                        ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, EmbeddedInput)
+                        ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION, EmbeddedInput)
 from .domain import AttemptTerminalReason
 from .expert_loop import AuxiliaryRequestKind, AuxiliaryTask
 from .lifecycle import Command, ExperimentState, RunState
 from .profile_v4 import resolve_node_runtime
-from .verification_contract import MAX_PROBE_REPAIRS, paired_measurement, probe_actions, probe_time_limit
+from .verification_contract import MAX_PROBE_REPAIRS, coverage_feedback, paired_measurement, probe_actions, probe_time_limit
 from .verification_history import history_view
 
 
@@ -199,6 +199,7 @@ class ImplementationVerification:
                     if aci_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION and observed:
                         actions = probe_actions(assessment["checks"], plan["checks"],
                             author_smoke=bool(snapshot["arguments"].get("entrypoint_smoke")),
+                            runner_errors=assessment["errors"] if aci_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION else (),
                             previous=inspection.get("probe_actions", {}))
                     evidence["usable"] = last["state"] == "CLOSED" and last["terminal_reason"] == "SUCCEEDED" and observed and assessment["passed"]
                 except (ValueError, TypeError):
@@ -279,7 +280,8 @@ class ImplementationVerification:
         current = [row for row in reports if row["delivery_id"] == task_id]
         actions = [{"experiment_id": row["experiment_id"], "report_ref": row["report_ref"],
             "verdict": row["report"]["verdict"], "summary": row["report"]["summary"],
-            "findings": row["report"]["findings"], **({"probe_actions": row["probe_actions"]} if row.get("probe_actions") else {})}
+            "findings": row["report"]["findings"], **coverage_feedback(row["report"]),
+            **({"probe_actions": row["probe_actions"]} if row.get("probe_actions") else {})}
             for row in current[-2:]]
         if compact:
             delivered = {a["report_ref"] for a in actions}

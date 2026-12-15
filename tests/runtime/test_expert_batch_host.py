@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hypoloom.agent_aci import WorkspaceArtifact, with_output_digest
+from hypoloom.agent_aci import CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION, WorkspaceArtifact, with_output_digest
 from hypoloom.control_protocol import ControlRequest
 from hypoloom.domain import AgentCommand
 from hypoloom.expert_loop import ResearchNodeKind, ResearchNodeSubkind, ResearchNodeTask
@@ -211,7 +211,6 @@ class LeaderRoundAgent(SharedGoalAgent):
 def batch_host(tmp_path, monkeypatch, request):
     # Retain an explicit ACI13 case while exercising ACI14 batch semantics.
     mode = getattr(request, "param", None)
-    from hypoloom.agent_aci import CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
     version = CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION if str(mode).startswith("five-cycle") else 28 if mode == "dispatch-wait" else 26 if str(mode).startswith("proposal-") else 25 if mode == "serial25" else 13 if mode == "legacy13" else 14
     monkeypatch.setattr("hypoloom.workflow_host.EXPERT_LOOP_ACI_SCHEMA_VERSION", version)
     with tempfile.TemporaryDirectory(prefix="hypoloom-batch-target-", dir=tmp_path if mode == "dispatch-wait" else "/var/tmp") as directory:
@@ -631,7 +630,9 @@ def test_ready_experiments_start_in_submit_order_not_chain_name_order(batch_host
     host = batch_host
     order = [("primary.validation_accuracy", chain) for chain in ("chain-b", "chain-a")]
     accepted, _ = _manually_ready_submissions(host, order)
-    host.tick()
+    # Admission can use the last slice of the previous tick. Wait for the
+    # first actual dispatch, then check the full attempt order.
+    _until(host, lambda: bool(host.running))
     processes = [row for row in host.store.list_attempts() if row["kind"] == "PROCESS"]
     assert len(processes) == 1 and processes[0]["experiment_id"] == accepted[order[0]]
 
@@ -661,7 +662,7 @@ def test_process_priority_matches_designated_component_not_whole_role(batch_host
     # Leader G3 separately covers Observer admission and the persisted plan.
     monkeypatch.setattr(host.interaction, "leader_round", lambda run, component: {
         "role": "ml-researcher", "component_id": second, "cycle": 1} if component == second else None)
-    host.tick()
+    _until(host, lambda: bool(host.running))
     processes = [row for row in host.store.list_attempts() if row["kind"] == "PROCESS"]
     assert len(processes) == 1 and processes[0]["experiment_id"] == accepted[(second, "chain-a")]
 
@@ -685,7 +686,8 @@ def test_leader_priority_does_not_preempt_an_existing_process(batch_host, monkey
     first, second = "primary.validation_accuracy", "primary.second"
     order = [(first, "chain-a"), (first, "chain-b"), (second, "chain-a"), (second, "chain-b")]
     accepted, _ = _manually_ready_submissions(host, order)
-    host.tick()
+    _until(host, lambda: bool(host.running))
+    assert len(host.running) == 1
     attempt_id, handle = next(iter(host.running.items()))
     assert host.store.get_attempt(attempt_id)["experiment_id"] == accepted[order[0]]
     cancelled = []
@@ -993,7 +995,7 @@ def test_real_cpu_leader_round_reopens_only_its_designated_component_and_gets_a_
 def test_current_research_continues_until_goal_or_actual_experiment_budget(batch_host, expected_cycles):
     host = batch_host
     _complete(host, timeout=120)
-    assert host.store.get_run("batch-host")["agent_aci_version"] == "48"
+    assert host.store.get_run("batch-host")["agent_aci_version"] == str(CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION)
     history = host._batch_history("batch-host", "primary.validation_accuracy")
     assert [batch.cycle for batch in history.batches] == list(range(1, expected_cycles + 1))
     attempts = host.store.list_attempts()

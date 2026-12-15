@@ -2,9 +2,15 @@
 
 English · [简体中文](implementation-verification.zh-CN.md)
 
+## Reusing the Host sample
+
+New runs use ACI 50. If the author supplies `entrypoint_smoke`, declare `formal_entrypoint` once as a required assertion. The Host runs it before the probe. Calling `check('formal_entrypoint')` again duplicates the check. The Host returns detectable duplicate calls for correction before allocating a Process. A duplicate discovered at runtime counts as a verifier error. An actual sample failure still goes to the author.
+
+Use `from hypoloom_probe import sample_output` in the probe. After the sample passes, `sample_output(name)` returns the Path of a declared file from this execution. Under separate check IDs, inspect the contents and exercise the real parser or scoring path. For expensive training, expose a tiny permitted batch through the same training and checkpoint functions. Reuse its outputs within the probe. The author receives up to four blocking coverage gaps in compact feedback. Missing evidence still prevents approval.
+
 ## Checking the formal command and its control
 
-New runs use ACI 49. Before registering an experiment, the Host reads the Python script selected by the formal command. It rejects clear cases where the script or its `main()` ends in an unconditional exception, including simple scripts that only work with a separate smoke flag. This static check executes no candidate code. Independent verification still examines the actual behavior.
+Since ACI 49, before registering an experiment, the Host reads the Python script selected by the formal command. It rejects clear cases where the script or its `main()` ends in an unconditional exception, including simple scripts that only work with a separate smoke flag. This static check executes no candidate code. Independent verification still examines the actual behavior.
 
 For `DELTA_FROM_BASELINE` and `RELATIVE_DELTA_FROM_BASELINE`, the verifier must supply a required assertion named `paired_control`. Exercise both scoring paths on matched samples and seeds. Check the baseline against an independent reference and use an input that can distinguish the intervention. Put project-specific behavior and edge cases in `goal.yaml` under `implementation_requirements`.
 

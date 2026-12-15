@@ -235,8 +235,12 @@ def test_minimum_sample_executes_captured_source_in_the_admitted_cpu_sandbox(tmp
     probe = {"checks": checks, "argv": ["python", "verification/check.py"]}
     frozen = sandbox_command(receipt["arguments"]["command"], "experiment.py", "python")
     files = execution_files(probe, attempt_id="probe1", report_ref="review1", formal_argv=frozen, smoke=smoke)
-    files["verification/check.py"] = (b"from pathlib import Path\nfrom hypoloom_probe import check\n"
-        b"with check('content') as c: c.equal(Path('sample.json').read_text(), '42')\n")
+    files["verification/check.py"] = (b"from hypoloom_probe import check, sample_output, FixtureError\n"
+        b"with check('content') as c:\n"
+        b"    c.equal(sample_output('sample.json').read_text(), '42')\n"
+        b"    try: sample_output('undeclared.json')\n"
+        b"    except FixtureError: pass\n"
+        b"    else: raise AssertionError('undeclared sample accepted')\n")
     prepared = workspace.plan(agent_request=request.to_dict(), agent_response=receipt, attempt_id="probe1",
         attempt_ordinal=1, execution_id="execution1", target_env={"SAMPLE_MODE": "frozen"}, timeout_seconds=10,
         source_relative_path=RUNNER_PATH, execution_argv=["python", RUNNER_PATH], trusted_workspace_files=files,

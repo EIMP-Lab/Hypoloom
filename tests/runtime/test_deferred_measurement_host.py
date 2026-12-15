@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 import pytest
 
-from hypoloom.agent_aci import (AgentACIError, AgentResponse, DeclaredEffect, WorkspaceArtifact,
+from hypoloom.agent_aci import (CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION, AgentACIError, AgentResponse, DeclaredEffect, WorkspaceArtifact,
                                        request_digest, required_effect, required_output_schema, with_output_digest)
 from hypoloom.control_protocol import ControlRequest
 from hypoloom.domain import AgentCommand
@@ -154,7 +154,7 @@ def test_strict_equality_refutes_then_revised_cpu_hypothesis_completes(tmp_path,
             created = host.handle(ControlRequest(schema_version=1, request_id="strict-create", expected_revision=0,
                 command="CREATE_RUN", payload=deferred_payload(tmp_path, Path(directory))))
             assert created.status == "accepted", created
-            assert host.store.get_run("c5-host")["agent_aci_version"] == "48"
+            assert host.store.get_run("c5-host")["agent_aci_version"] == str(CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 host.tick()
