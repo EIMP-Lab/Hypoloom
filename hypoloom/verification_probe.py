@@ -237,6 +237,7 @@ class _Run:
     def __init__(self, plan):
         validate_checks(plan["checks"])
         self.plan, self.errors, self.started = plan, [], set()
+        self.output_dir = Path.cwd()
         self.rows = {c["id"]: {"id": c["id"], "kind": c["kind"], "status": "NOT_RUN", "assertions": 0,
             "failures": 0, "details": [], "seconds": 0.0, "measurement": None} for c in plan["checks"]}
 
@@ -263,6 +264,23 @@ def check(key):
 
 class FixtureError(ValueError):
     """The verifier could not construct the inputs its check requires."""
+
+
+def _sample_present(path):
+    if any(p.is_symlink() for p in path.parents) or not path.exists():
+        return False
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and info.st_nlink == 1
+
+
+def sample_output(name):
+    """Return a declared file from this probe's successful Host sample."""
+    if _active is None or name not in _active.plan.get("entrypoint_smoke", {}).get("outputs", ()):
+        raise FixtureError(f"undeclared entrypoint sample output: {name}")
+    path = _active.output_dir / name
+    if _active.rows[ENTRYPOINT_CHECK]["status"] != "PASS" or not _sample_present(path):
+        raise FixtureError(f"no successful entrypoint sample output: {name}")
+    return path
 
 
 def paired_inputs(sample, perturb, *, control, target, clone=copy.deepcopy, equal=None):
@@ -353,11 +371,7 @@ def _run_entrypoint(smoke):
         completed = subprocess.run(argv, check=False)
         evidence.equal(completed.returncode, 0, "formal entrypoint exit code")
         for path in paths:
-            present = False
-            if not any(p.is_symlink() for p in path.parents) and path.exists():
-                info = path.lstat()
-                present = stat.S_ISREG(info.st_mode) and info.st_size > 0 and info.st_nlink == 1
-            evidence.true(present, f"formal entrypoint produced {path}")
+            evidence.true(_sample_present(path), f"formal entrypoint produced {path}")
 
 
 def main():

@@ -12,7 +12,8 @@ from typing import Mapping
 from . import codex_tools, host_tools_server, native_output, provider_bridge
 from .agent_aci import (AgentRequest, BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, RESOURCE_LEARNING_ACI_SCHEMA_VERSION, ENGINEERING_MEMORY_ACI_SCHEMA_VERSION,
                         ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, RESEARCH_PROGRESS_ACI_SCHEMA_VERSION, GOAL_PREFLIGHT_ACI_SCHEMA_VERSION,
-                        EFFICIENT_AGENT_ACI_SCHEMA_VERSION, STAGE_EVIDENCE_ACI_SCHEMA_VERSION, supports_grounding_web, grounding_acceptance_request)
+                        EFFICIENT_AGENT_ACI_SCHEMA_VERSION, STAGE_EVIDENCE_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION,
+                        supports_grounding_web, grounding_acceptance_request)
 from .agent_sessions import PreparedSessionWorkspace, declared_measurement_request
 from .verification_contract import compact_review, probe_repair_plan, review_edits_available, structured_submission, verdict_scoped_review
 
@@ -617,6 +618,10 @@ def _stage_instruction(request: AgentRequest) -> str:
                     "reference and confirm candidate-only changes are disabled. Test discriminating inputs on the "
                     "actual scoring path, including edge cases from the Profile. On repair, keep working code and "
                     "frozen scoring files, address each cited blocker and check its resolution before resubmitting. ")
+            if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION:
+                common += ("For costly training, make the real training, save/reload and scoring functions callable "
+                    "on one tiny permitted batch within the probe budget. Document the inputs and output paths. "
+                    "Use entrypoint_smoke where permitted. Keep formal defaults and scoring unchanged. ")
             if request.schema_version >= GOAL_PREFLIGHT_ACI_SCHEMA_VERSION:
                 common += ("When expert-config supplies goal_preflight, GOAL submissions use python /input/<its path> "
                     "as the formal entrypoint. Read that pinned script for its candidate input contract. Capture its "

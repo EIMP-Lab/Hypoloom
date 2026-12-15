@@ -115,7 +115,7 @@ def _metric_target_met(spec, value):
 
 def _provider_auth_events(run_id, facts, transitions, attempts):
     """Provider events use the Host's reducer and existing durable rows."""
-    from .provider_observation import PROVIDER_UNAVAILABLE, compact_retry_history, provider_retry_gate
+    from .provider_observation import PROVIDER_UNAVAILABLE, SCOPED_WAITS, compact_retry_history, provider_retry_gate
     from .agent_budget import agent_attempt_limits
     goal = next((row for row in facts if row["fact_type"] == "GoalDefined"), None)
     if goal is None: return []
@@ -143,32 +143,48 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
         if row["workflow_kind"] == "RUN" and type(clear.get("cleared_at")) in (int, float):
             points.append((clear["cleared_at"], 1, row["command_id"], row))
     points.sort(key=lambda p: (p[0], p[1], p[2]))
-    events, entries, cleared, signature = [], [], None, ("ready", None)
-    login_wait = False
+    events, entries, cleared, signatures = [], [], None, {}
+    by_adapter = {adapter: scope for scope, (adapter, _) in SCOPED_WAITS.items()}
+    by_code = {code: scope for scope, (_, codes) in SCOPED_WAITS.items() for code in codes}
     for at, kind, identity, row in points:
         if kind == 1:
             cleared = at
             events.append(_event("provider-control", identity, row["revision"], "provider_retry_requested", at, run_id,
                 connection_changed=bool(_payload(row)["provider_retry_clear"].get("settings_path"))))
-            signature = ("recovering", None)
+            signatures = {scope: ("recovering", None) for scope in signatures or [None]}
             continue
         entries.append(row)
         entries = compact_retry_history(entries, cleared_at=cleared)
-        status = provider_retry_gate(entries, cooldown_seconds=cooldown, cleared_at=cleared, now=at, attempt_limit=limit)
+        # Reconstruct the reporting route independently. Another route may
+        # still be waiting or may have a higher-priority operator alert.
+        scope = by_code.get(row.get("code"))
+        if row["provider_success"]:
+            adapter_scope = by_adapter.get(row["adapter_version"])
+            if adapter_scope in signatures:
+                scope = adapter_scope
+        if scope:
+            adapter, codes = SCOPED_WAITS[scope]
+            history = [r for r in entries if r.get("code") in codes
+                       or r["provider_success"] and r["adapter_version"] == adapter]
+        else:
+            history = [r for r in entries if r.get("code") not in by_code]
+        status = provider_retry_gate(history, cooldown_seconds=cooldown, cleared_at=cleared, now=at, attempt_limit=limit)
         current = (status["state"], status["reason"])
+        signature = signatures.get(scope, ("ready", None))
         if current == signature: continue
         if status["state"] == "ready" and signature[0] != "ready":
             events.append(_event("provider", identity, 1, "provider_recovered", at, run_id,
-                **({"scope": "antigravity_login"} if login_wait else {})))
-            login_wait = False
+                **({"scope": scope} if scope else {})))
         elif status["state"] in {"cooldown", "waiting_operator"}:
-            login_wait = status.get("scope") == "antigravity_login"
-            context = {"scope": "antigravity_login", "role": row["role"], "node": row["node"],
-                       "component_id": row["component_id"]} if login_wait else {}
+            context = {"scope": scope, "role": row["role"], "node": row["node"],
+                       "component_id": row["component_id"]} if scope else {}
             events.append(_event("provider", identity, 1, "provider_waiting", at, run_id,
                 reason=status["reason"], requires_operator=status["requires_operator"],
                 next_retry_at=status["next_retry_at"], http_status=row.get("http_status"), **context))
-        signature = current
+        if current[0] == "ready":
+            signatures.pop(scope, None)
+        else:
+            signatures[scope] = current
     return events
 
 
@@ -276,10 +292,11 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 result.append(_event("attempt-expert-evolved", row["attempt_id"], 2, "expert_evolved",
                     row["ended_at"], run_id, plugin_update=update, **values))
             final = row["attempt_id"] in final_attempts
-            login = (observation.get("diagnostics", {}).get("provider_failure") or {}).get("source") == "antigravity_login"
+            service_wait = (observation.get("diagnostics", {}).get("provider_failure") or {}).get("source") in {
+                "antigravity_login", "codex_subscription"}
             if final:
                 values.update(recovery_exhausted=True, component_id=request.get("component_id"))
-            if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not login and not observation.get("subscription_wait") and not deferred_attempt(observation)):
+            if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not service_wait and not observation.get("subscription_wait") and not deferred_attempt(observation)):
                 extra.append("error")
             if observation.get("failure_code") == "profile_budget_exhausted": extra.append("budget_warning")
             for kind in extra:

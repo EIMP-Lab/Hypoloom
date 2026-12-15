@@ -6,6 +6,7 @@ import json
 from .agent_aci import AgentACIError, AgentRequest
 from .expert_batch import batch_limits
 from .gpu_diagnostics import confirmed_gpu_fault
+from .verification_contract import coverage_feedback
 
 
 def device_fault_experiments(attempts):
@@ -55,9 +56,9 @@ def check_replacement_budget(host, request, owned, predecessor):
 
 
 def experiment_execution_feedback(host, spec, observation):
-    result = {}
     review = observation.get("implementation_verification") or {}
     report = review.get("report", {})
+    result = coverage_feedback(report)
     if report.get("verdict") == "changes_required":
         result.update(failure_category="implementation_changes_required",
             repair_instruction="Formal execution did not start. Fix the cited blockers in the retained workspace. "

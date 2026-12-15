@@ -861,8 +861,9 @@ class SummaryPanel(CockpitPanel):
                 state_label += tr(" · DISPATCH PAUSED (Host error)")
             provider_retry = status.get("provider_retry") or {}
             if provider_retry.get("pending") or provider_retry.get("state") == "recovering":
-                provider = "AGY" if provider_retry.get("scope") == "antigravity_login" else "API"
-                state_label += f" · {provider} " + str(provider_retry.get("state", "cooldown")).replace("_", " ").upper()
+                for route in provider_retry.get("routes", [provider_retry]):
+                    provider = {"antigravity_login": "AGY", "codex_subscription": "Codex"}.get(route.get("scope"), "API")
+                    state_label += f" · {provider} " + str(route.get("state", "cooldown")).replace("_", " ").upper()
         lines = [tr("[b #78dcff]RUN AT A GLANCE[/]  [dim]? legend · d details[/dim]"),
             f"[b]{_value(state_label)}[/]",
             tr("Goal: {0}", _goal_objective(snapshot)),

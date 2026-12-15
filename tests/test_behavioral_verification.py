@@ -67,6 +67,42 @@ def test_do_not_guess_about_conditional_or_unrelated_errors(source):
     submit(source)
 
 
+@pytest.mark.parametrize("source", [
+    "from hypoloom_probe import check\ncheck('formal_entrypoint')",
+    "import hypoloom_probe as p\np.check(key='formal_entrypoint')",
+    "from hypoloom_probe import check as run\nrun('formal_entrypoint')",
+])
+def test_only_host_smoke_owns_the_entrypoint_check(source):
+    req = default_request(AgentCommand.VERIFY_IMPLEMENTATION)
+    report = FakeAgent().invoke(req).typed_candidate
+    probe = report["probe"]
+    probe["files"][probe["argv"][1]] = source
+    probe["checks"].append(dict(probe["checks"][0], id="formal_entrypoint"))
+    validate_review(replace(req, schema_version=50), report)
+    ctx = {**context(req), "entrypoint_smoke": {"args": ["--tiny"], "outputs": ["sample.json"]}}
+    req = replace(req, schema_version=50, input_artifacts=(embedded(req.input_artifacts[0].ref, ctx),))
+    validate_review(replace(req, schema_version=49), report)
+    with pytest.raises(ValueError, match="Host already runs formal_entrypoint"):
+        validate_review(req, report)
+    probe["files"][probe["argv"][1]] = "# check('formal_entrypoint')\nother.check('formal_entrypoint')"
+    validate_review(req, report)
+    probe["checks"].pop()
+    with pytest.raises(ValueError, match="declare formal_entrypoint"):
+        validate_review(req, report)
+
+
+def test_dynamic_duplicate_is_a_verifier_error_without_hiding_sample_failure():
+    from hypoloom.verification_contract import probe_actions
+    row = {"id": "formal_entrypoint", "status": "PASS", "details": []}
+    options = dict(author_smoke=True, checks=[dict(row, required=True)],
+                   runner_errors=["duplicate, undeclared or wrong-kind check: formal_entrypoint"])
+    first = probe_actions([row], previous={}, **options)
+    assert first["fixture_only"] and not first["author_entrypoint"]
+    assert probe_actions([row], previous=first, **options)["repeated_fixtures"] == ["formal_entrypoint"]
+    failed = probe_actions([dict(row, status="FAIL")], previous={}, **options)
+    assert failed["author_entrypoint"] and not failed["fixture_only"]
+
+
 def test_measured_delta_requires_independent_control_assertion():
     assert not paired_measurement({"measurement": {"comparison": "VALUE"}})
     assert not paired_measurement({})

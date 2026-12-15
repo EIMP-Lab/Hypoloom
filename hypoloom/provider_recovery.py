@@ -11,6 +11,25 @@ from .host_settings import HostConfigurationError, provider_recovery_reused, rea
 from .lifecycle import Command, RunState
 
 
+def codex_subscription_failure(request, observation):
+    """Bind an interrupted Codex turn to the existing provider wait, before close."""
+    from .provider_observation import CODEX_SUBSCRIPTION, CODEX_TRANSPORT_FAILURES
+
+    diagnostics = observation.get("diagnostics") or {}
+    if (request.required_adapter_version != CODEX_SUBSCRIPTION or request.command.value == "FINAL_REPORT"
+            or observation.get("retry_class") != "INFRASTRUCTURE" or observation.get("subscription_wait")
+            or diagnostics.get("provider_failure") or diagnostics.get("runtime_adapter") != "codex"
+            or diagnostics.get("auth_mode") != "subscription"):
+        return None
+    failure = observation.get("failure_code")
+    code = CODEX_TRANSPORT_FAILURES.get(failure)
+    if failure == "nonzero_exit" and (diagnostics.get("codex_exit") or {}).get("phase") == "turn_failed":
+        code = "codex_turn_failed"
+    if code is None:
+        return None
+    return {"code": code, "source": "codex_subscription"}
+
+
 def codex_retry_at(attempts, *, cleared_at=None):
     """Space a task's existing infrastructure retries, including after a Host restart."""
     from .provider_observation import provider_retry_delay
@@ -24,6 +43,7 @@ def codex_retry_at(attempts, *, cleared_at=None):
         observation = json.loads(row["observation_json"] or "{}")
         diagnostic = observation.get("diagnostics", {})
         if (observation.get("retry_class") != "INFRASTRUCTURE"
+                or diagnostic.get("provider_failure") or observation.get("subscription_wait")
                 or diagnostic.get("runtime_adapter") != "codex"
                 or diagnostic.get("auth_mode") != "subscription"):
             break

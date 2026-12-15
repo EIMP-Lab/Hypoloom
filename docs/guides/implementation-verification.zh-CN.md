@@ -2,9 +2,15 @@
 
 [English](implementation-verification.md) · 简体中文
 
+## 复用 Host 的小样本输出
+
+新运行使用 ACI 50。作者提供 `entrypoint_smoke` 时，检验者需要把 `formal_entrypoint` 声明为必需断言，由 Host 在探针脚本执行前运行一次。脚本里再次调用 `check('formal_entrypoint')` 会导致重复注册。Host 会在分配进程前退回能静态识别的重复调用。运行时才发现的重复注册由检验者修复，入口本身执行失败仍会反馈给作者。
+
+在探针里使用 `from hypoloom_probe import sample_output`。小样本通过后，`sample_output(name)` 会返回本次执行中已声明文件的路径。用独立的检查 ID 验证内容，并调用实际的解析或评分逻辑。训练开销较大时，可以用允许的极小批次走同一套训练、保存和重载流程，在本次探针中复用输出。作者收到的精简反馈最多保留四条阻塞原因。证据不足仍会阻止通过。
+
 ## 检查正式命令和配对对照
 
-新运行使用 ACI 49。登记实验前，Host 会读取正式命令指定的 Python 脚本。如果脚本或 `main()` 明确会在末尾抛出异常，Host 会退回提交。检查也能识别部分仅在附加冒烟测试参数时才能成功的脚本。静态检查不执行候选代码，实际行为仍由独立检验者验证。
+从 ACI 49 起，登记实验前，Host 会读取正式命令指定的 Python 脚本。如果脚本或 `main()` 明确会在末尾抛出异常，Host 会退回提交。检查也能识别部分仅在附加冒烟测试参数时才能成功的脚本。静态检查不执行候选代码，实际行为仍由独立检验者验证。
 
 使用 `DELTA_FROM_BASELINE` 或 `RELATIVE_DELTA_FROM_BASELINE` 时，检验者必须声明名为 `paired_control` 的必测断言。用相同样本和随机种子运行基线与候选两条评分路径，独立计算基线期望值，并选择能区分干预效果的输入。课题特有的行为和边界条件写在 `goal.yaml` 的 `implementation_requirements` 中。
 

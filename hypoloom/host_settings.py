@@ -252,6 +252,7 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     _, error = host._provider_connection(run_id)
     if error:
         status.pop("scope", None)
+        status.pop("routes", None)
         status.update(pending=True, state="waiting_operator", requires_operator=True,
             reason="connection_configuration", connection_error=error, next_retry_at=None)
     from .provider_recovery import scheduled_retry
@@ -260,6 +261,7 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     traffic.schedule(None if schedule is None else schedule["retry_at"])
     if schedule is not None:
         status.pop("scope", None)
+        status.pop("routes", None)
         status.update(pending=True, state="cooldown", requires_operator=False, next_retry_at=schedule["retry_at"])
     return status
 

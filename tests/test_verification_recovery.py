@@ -438,6 +438,21 @@ def test_lost_process_retry_retains_plan_and_does_not_spend_probe_repairs(recove
     assert context(requests[-1])["probe_repairs_remaining"] == 2
 
 
+def test_author_and_execution_feedback_retain_only_bounded_blocking_gaps(recovery, monkeypatch):
+    from hypoloom.execution_budget import experiment_execution_feedback
+    _, verification, *_ = recovery
+    gaps = [{"blocking": i > 0, "condition": str(i), "reason": "x" * 500} for i in range(7)]
+    row = {"experiment_id": "experiment", "report_ref": "ref", "delivery_id": "delivery",
+           "report": {"verdict": "inconclusive", "summary": "gap", "findings": [], "coverage": {"uncovered": gaps}}}
+    monkeypatch.setattr(verification, "_prior", lambda *args: [row])
+    monkeypatch.setattr(verification, "memory", lambda *args: ())
+    payload = json.loads(verification.feedback("run-fake", "author", "code", "delivery")[0].content_bytes())
+    feedback = experiment_execution_feedback(None, None, {"implementation_verification": row})
+    assert payload["current_actions"][0]["blocking_gaps"] == feedback["blocking_gaps"]
+    assert feedback["blocking_gaps"] == [{"condition": str(i), "reason": "x" * 240} for i in range(1, 5)]
+    assert "repair_references" not in feedback
+
+
 def test_author_feedback_removes_probe_source_and_explains_missing_training_logs(recovery):
     _, verification, execute, _, _, _ = recovery
     _, probe = verification.gate("run-fake", "experiment")

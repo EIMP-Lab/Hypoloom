@@ -70,7 +70,11 @@ For both subscription and API routes, `inspect`, launch preview and Host startup
 
 Keep `codex-code-mode-host` and `codex-exec-server` beside the resolved Codex executable when supplied by your installation. Hypoloom mounts these files read-only in the CLI sandbox. A missing required helper or a confirmed tool startup failure produces `codex_tool_runtime_unavailable`. Restore the full installation, repeat `inspect` and start a new run. An existing run keeps its original runtime bundle. Restarting it cannot apply a sandbox fix.
 
-For a Codex subscription exit with no confirmed cause, the Host records the exit code, the last recognized CLI phase and whether stderr was present. These fields contain no raw client text. An unexplained exit alone establishes neither quota exhaustion nor a sign-in failure. Within the existing retry budget, consecutive infrastructure failures from such exits or transient network, service and rate-limit errors delay that task by 60, 120, 240, 480 and then 900 seconds. Other tasks follow their own scheduling rules and any provider-wide holds.
+The Host records the Codex subscription exit code, the last recognized CLI phase and whether stderr was present. These fields exclude raw client text. A failed turn alone does not establish quota exhaustion or a sign-in failure.
+
+For an interrupted subscription turn (`turn_failed`) or a confirmed transient network, service or proxy tunnel error, the Host pauses new Codex subscription calls across tasks in the run. Concurrent failures count as one wave. Recovery waits are 60, 120, 240, 480 and then 900 seconds. One pending task tests recovery. A successful call on this route reopens dispatch. These waits preserve node retries. Run budgets and confirmed subscription limits still apply. AGY sign-in and API calls have separate recovery rules.
+
+When unexplained turns reach the configured infrastructure attempt limit, check Codex access and the proxy. In the TUI press **p** and select **Try current API** to allow another trial. Other unclassified exits retain per-task backoff.
 
 ### Subscription windows
 
