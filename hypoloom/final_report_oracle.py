@@ -12,7 +12,7 @@ def _time(value):
     return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
 
 
-def audit_final_reports(state_root, run_id, attempts, observations, facts, payloads, transitions, *, workflow_version=None):
+def audit_final_reports(state_root, run_id, attempts, observations, facts, payloads, transitions, *, workflow_version=None, aci_version=None):
     issues, accepted = [], []
     actual = {str(row["fact_id"]): payloads[str(row["fact_id"])] for row in facts}
     fact_rows = {str(row["fact_id"]): dict(row) for row in facts}
@@ -106,11 +106,11 @@ def audit_final_reports(state_root, run_id, attempts, observations, facts, paylo
         issues.append(("final_report_stop_closure_invalid", str(exc), (run_id,)))
         success_stop = None
     issues.extend(_audit_stop_reports(run_id, attempts, observations, transitions, accepted,
-                                     success_stop=success_stop, workflow_version=workflow_version))
+                                     success_stop=success_stop, workflow_version=workflow_version, aci_version=aci_version))
     return issues
 
 
-def _audit_stop_reports(run_id, attempts, observations, transitions, accepted, *, success_stop=None, workflow_version=None):
+def _audit_stop_reports(run_id, attempts, observations, transitions, accepted, *, success_stop=None, workflow_version=None, aci_version=None):
     """Join ordinary stop commands to the first report request, not a live reducer."""
     issues = []
     rows = {str(row["attempt_id"]): dict(row) for row in attempts}
@@ -176,12 +176,27 @@ def _audit_stop_reports(run_id, attempts, observations, transitions, accepted, *
                 originals = [json.loads(row["payload_json"]) for row in run_rows if row.get("command_type") == "AGENT_ATTEMPT_FINAL_FAILURE"]
                 assert failure in originals
                 if "created_at" in transition and "ended_at" in source: assert _time(source["ended_at"]) <= _time(transition["created_at"])
-            assert len(accepted) == 1 if not failure_rows else len(accepted) == 0
+            from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+            cancel = next((r for r in controls if r["command_type"] == "CANCEL"), None)
+            local_cancel = (int(aci_version or 0) >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+                            and cancel is not None and success_stop is None
+                            and not any(r["command_type"] == "FAIL_INTEGRITY" for r in controls)
+                            and json.loads(cancel["payload_json"]).get("stop_disposition") == "CANCELLED")
+            if local_cancel:
+                assert not failure_rows and len(accepted) <= 1
+                assert all(_time(r["started_at"]) <= _time(cancel["created_at"]) for r in reports)
+                assert all(r["state"] == "CLOSED" for r in rows.values() if r.get("run_id", run_id) == run_id)
+            else:
+                assert len(accepted) == 1 if not failure_rows else len(accepted) == 0
             for transition in stops:
                 earlier = [row for row in controls if row["revision"] < transition["revision"]]
                 failed = any(row["command_type"] in {"FAIL_INTEGRITY", "FINAL_REPORT_FAILED"} or json.loads(row["payload_json"]).get("stop_disposition") == "FAILED" for row in earlier)
                 successful = success_stop is not None and success_stop[0]["revision"] < transition["revision"]
                 expected = "FAILED" if failed else "COMPLETED" if successful else "CANCELLED"
+                if local_cancel:
+                    assert cancel["revision"] < transition["revision"] and expected == "CANCELLED"
+                    assert all(_time(r["ended_at"]) <= _time(transition["created_at"])
+                               for r in rows.values() if r.get("run_id", run_id) == run_id)
                 assert transition["state"] == expected
                 assert json.loads(transition["payload_json"])["stop_disposition"] == transition["state"]
                 if "created_at" in transition:

@@ -231,6 +231,7 @@ def provider_retry_status(host, run_id: str) -> dict[str, Any]:
     def history():
         rows = host.store.inspect("SELECT attempt_id, started_at, ended_at, state, "
             "json_extract(observation_json,'$.request.required_adapter_version') AS adapter_version, "
+            "json_extract(observation_json,'$.request.schema_version') AS schema_version, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.code') AS code, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.retry_at') AS retry_at, "
             "json_extract(observation_json,'$.diagnostics.provider_failure.http_status') AS http_status, "

@@ -79,6 +79,21 @@ def evaluation_only_roots(values, execution, document, *, protected=()):
     return resolved
 
 
+def execution_target_environment(execution: Mapping[str, Any], schema_version: int) -> dict[str, str]:
+    """Pin import paths to the same submitted checkout as the process mount."""
+    from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+
+    if execution.get("target") is None:
+        return {}
+    target = execution["target"]["checkout"]
+    result = {"HYPOLOOM_TARGET_ROOT": target}
+    # A colon cannot be escaped in PYTHONPATH. Never split a legal checkout
+    # name into unrelated import roots or inherit the launching shell's path.
+    if schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION and ":" not in target:
+        result["PYTHONPATH"] = f"{target}/src:{target}"
+    return result
+
+
 def execution_read_root_projection(
     execution: Mapping[str, Any], plan: Mapping[str, Any], *, generic: bool, formal_goal: bool = False,
 ) -> tuple[tuple[tuple[Path, str], ...], dict[str, str]]:

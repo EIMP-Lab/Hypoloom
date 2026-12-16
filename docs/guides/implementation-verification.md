@@ -4,7 +4,7 @@ English · [简体中文](implementation-verification.zh-CN.md)
 
 ## Reusing the Host sample
 
-New runs use ACI 50. If the author supplies `entrypoint_smoke`, declare `formal_entrypoint` once as a required assertion. The Host runs it before the probe. Calling `check('formal_entrypoint')` again duplicates the check. The Host returns detectable duplicate calls for correction before allocating a Process. A duplicate discovered at runtime counts as a verifier error. An actual sample failure still goes to the author.
+Since ACI 50, if the author supplies `entrypoint_smoke`, declare `formal_entrypoint` once as a required assertion. The Host runs it before the probe. Calling `check('formal_entrypoint')` again duplicates the check. The Host returns detectable duplicate calls for correction before allocating a Process. A duplicate discovered at runtime counts as a verifier error. An actual sample failure still goes to the author.
 
 Use `from hypoloom_probe import sample_output` in the probe. After the sample passes, `sample_output(name)` returns the Path of a declared file from this execution. Under separate check IDs, inspect the contents and exercise the real parser or scoring path. For expensive training, expose a tiny permitted batch through the same training and checkpoint functions. Reuse its outputs within the probe. The author receives up to four blocking coverage gaps in compact feedback. Missing evidence still prevents approval.
 
@@ -41,6 +41,22 @@ Each replacement must match exactly once in the current probe. The Host applies 
 If `submit_review` returns an amendment number, the verifier can send `{"amend_rejection":1,"summary":"Corrected summary"}` with the returned number and changed top-level fields. This works only for the latest rejection in that invocation. Normal validation, the correction limit and the final Stop check still apply.
 
 The TUI and web monitor separate inspection and review. They show reported tokens, over-target calls, failures before model dispatch and reservations for both open and unmetered closed calls. A confirmed subscription login failure consumes zero model tokens. An ambiguous client exit retains its reservation. See [budget settings](../../config/README.md) for optional stage targets.
+
+## Repairing repeated blocks
+
+For new runs (ACI 51) with a bound target, the Host records a default
+`PYTHONPATH` with the submitted checkout's `src` directory and root in the
+execution contract. Verification, the formal command and inheriting child
+processes use these same paths. Preserve this environment when spawning a
+child. Checkouts with a colon in their path require explicit import handling.
+The entrypoint check flags a direct `print(json.dumps(value, flush=True))`.
+Pass `flush=True` to `print` instead.
+
+After three blocked submissions in the recent review history for the same
+expert and component, the author receives a compact repair hint with recent
+gaps. The verifier receives troubleshooting hints for missing modules, file
+paths and CPU/GPU device mismatches. All original checks and budgets apply.
+An inconclusive review alone cannot authorize replacing an experiment.
 
 ## Project-specific engineering requirements
 

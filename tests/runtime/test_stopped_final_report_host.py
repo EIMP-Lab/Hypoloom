@@ -186,3 +186,19 @@ def test_terminal_run_cannot_open_a_report_or_other_auxiliary(batch_host):
     for kind in (AuxiliaryRequestKind.FINAL_REPORT, AuxiliaryRequestKind.GROUNDING):
         host._expert_agent_step("batch-host", "batch-host", AuxiliaryTask(kind=kind, run_id="batch-host"), "grounding", "grounding")
     assert len(host.store.list_attempts()) == count
+
+
+@pytest.mark.parametrize("batch_host", ["five-cycles"], indirect=True)
+@pytest.mark.parametrize("started", [False, True])
+def test_operator_stop_closes_without_a_report_even_if_provider_unavailable(batch_host, started, monkeypatch):
+    host = batch_host
+    if started:
+        _drive(host, lambda: bool(host.running))
+    monkeypatch.setattr(host, "_ensure_final_report", lambda *_: pytest.fail("unexpected report"))
+    _cancel(host, "operator ended this run")
+    _drive(host, lambda: host.store.latest_transition("batch-host")["state"] == "CANCELLED")
+    assert not _reports(host) and not host.running and not host.running_agents
+    assert not host.store.list_attempts(state="OPEN")
+    assert not host.store.list_facts("batch-host", "GoalVerdictRecorded")
+    audit = Oracle(host.store.database_path, host.publisher.root).audit("batch-host")
+    assert audit.ok, audit.to_dict()

@@ -3096,6 +3096,11 @@ def _output_schema(
                 },
             }
         required.append("declared_effects")
+        # All admitted non-query commands require exactly this one effect.
+        # Reject [] and duplicates while the native correction loop is open.
+        from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+        if request.schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION:
+            properties["declared_effects"].update(minItems=1, maxItems=1)
         if request.command.value == "GROUNDING" and request.schema_version >= 16:
             properties["declared_effects"]["description"] = "Required top-level sibling of typed_candidate, never a field inside typed_candidate."
     if (
@@ -3836,6 +3841,10 @@ def _instruction(
         )
     if _is_literature_query_plan(request):
         query_template = _literature_query_template(request)
+        from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+        from .literature import query_coverage_guidance
+        coverage = (query_coverage_guidance(query_template)
+                    if request.schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION else "")
         output_schema = _expected_output_schema(request)
         grounding_plan = (
             isinstance(request.task_context, AuxiliaryTask)
@@ -3903,6 +3912,7 @@ def _instruction(
             "fuzzy-search suffixes, filesystem or URL paths, Markdown, implementation "
             "identifiers, or prose instructions in query. Do not force a recent dataset, "
             "benchmark, model, or product name into every historical stratum. "
+            + coverage +
             "If an input ending --literature-query-coverage-error or --grounding-query-coverage-error "
             "is present, revise that exact failed query using its missing strata and diagnostic. "
             "Preserve relevance; broaden methodological terminology without adding unrelated fields. "

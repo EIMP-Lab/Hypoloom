@@ -3214,6 +3214,15 @@ def _openalex_year_ranges(
     return tuple(ranges)  # type: ignore[return-value]
 
 
+def query_coverage_guidance(query: LiteratureQuery) -> str:
+    """Show the planner the retrieval windows it must actually cover."""
+    windows = ", ".join(f"{name.value} {start}–{end}" for name, (start, end)
+                        in zip(LITERATURE_STRATA, _openalex_year_ranges(query), strict=True))
+    return (f"One expression must find eligible papers in each window ({windows}). "
+            "Include an independent OR branch with period-appropriate terms for the same problem or method. "
+            "Keep modern qualifiers inside their own branch so an outer AND cannot exclude earlier work. ")
+
+
 def _openalex_type_filter(
     source_classes: tuple[ScholarlySourceClass, ...],
 ) -> str:

@@ -371,6 +371,24 @@ def check_delivery_response(response, sink, *, now):
         http_status=response.status, retry_after=retry_after)
 
 
+def telegram_alert(event):
+    """Select interruptions without acknowledging provisional attempt events.
+
+    A later Host transition can mark the same Attempt as exhausted. Its
+    existing delivery identity must still be available at that point.
+    """
+    from .observer_progress import VERIFICATION_ALERT_THRESHOLD
+    payload = event.get("payload", {})
+    if event["type"] == "error":
+        return bool(payload.get("recovery_exhausted") or not payload.get("retryable"))
+    if event["type"] == "experiment_failed":
+        if payload.get("operator_cancelled"):
+            return False
+        if payload.get("failure_stage") == "implementation_verification" and "verification_streak" in payload:
+            return payload["verification_streak"] == VERIFICATION_ALERT_THRESHOLD
+    return True
+
+
 class NotificationTailer:
     def __init__(self, state_root: str | Path, run_id: str, output_root: str | Path, *,
                  environ: Mapping[str, str] | None = None, transport: Callable[..., HTTPResponse] | None = None,
@@ -531,6 +549,8 @@ class NotificationTailer:
                     level = _LEVELS[self.sinks["log"].get("level", "info").lower()]
                     pending = [event for event in pending if (40 if event["type"] in {"experiment_failed", "error"}
                         else 30 if event["type"] == "budget_warning" else 20) >= level]
+                elif sink == "telegram":
+                    pending = [event for event in pending if telegram_alert(event)]
                 self._update_health(sink, pending=len(pending))
                 health = self.health()[sink]
                 if health.get("state") == "waiting_operator" or (health.get("next_retry_at") or 0) > self.clock():

@@ -97,16 +97,44 @@ def _terminal_error(body, args, *, default_argv=False):
     return body[-1].lineno
 
 
-def validate_entrypoint(argv, files):
+def _check_json_print(tree, path):
+    """Catch the misplaced print keyword only for an unshadowed json import."""
+    if not any(isinstance(stmt, ast.Import) and any(a.name == "json" and a.asname is None
+               for a in stmt.names) for stmt in tree.body):
+        return
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and node.id == "json" and isinstance(node.ctx, ast.Store)
+                or isinstance(node, ast.arg) and node.arg == "json"
+                or isinstance(node, ast.alias) and (node.asname == "json" or node.name == "json" and node.asname)
+                or isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "json"
+                or isinstance(node, ast.ImportFrom) and any(a.name in {"json", "*"} for a in node.names)):
+            return
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"):
+            continue
+        for arg in node.args:
+            if not (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "dumps" and isinstance(arg.func.value, ast.Name) and arg.func.value.id == "json"):
+                continue
+            keywords = {kw.arg for kw in arg.keywords}
+            if "flush" in keywords and not keywords.intersection({"cls", None}):
+                raise ValueError(f"{path}:{arg.lineno} passes flush to json.dumps. "
+                                 "Use print(json.dumps(value), flush=True).")
+
+
+def validate_entrypoint(argv, files, *, check_json_print=False):
     if len(argv) < 2 or PurePosixPath(argv[0]).name not in {"python", "python3"}:
         return
     path = str(PurePosixPath(argv[1].removeprefix("/input/")))
     if not path.endswith(".py") or path not in files:
         return
     try:
-        body = ast.parse(files[path], filename=path).body
+        tree = ast.parse(files[path], filename=path)
+        body = tree.body
     except (SyntaxError, ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid Python entrypoint {path}. Check syntax and nesting.") from exc
+    if check_json_print and not any(PurePosixPath(k).name == "json.py" or k.endswith("json/__init__.py") for k in files):
+        _check_json_print(tree, path)
     main = [s for s in body if isinstance(s, ast.FunctionDef) and s.name == "main"]
     guarded = body and isinstance(body[-1], ast.If) and _script_guard(body[-1].test)
     entry = body[-1].body if guarded else body

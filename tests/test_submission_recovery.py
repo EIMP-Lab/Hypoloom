@@ -209,7 +209,9 @@ def test_native_candidate_schema_introduces_list_constraints_at_aci_42(command, 
         **({"minItems": 1} if nonempty else {})}
 
 
-def test_minimum_sample_executes_captured_source_in_the_admitted_cpu_sandbox(tmp_path):
+@pytest.mark.parametrize("version", [42, 51])
+def test_minimum_sample_executes_captured_source_in_the_admitted_cpu_sandbox(tmp_path, version):
+    from hypoloom.execution_workspace import execution_target_environment
     request, args = submission()
     smoke = {"args": ["--tiny"], "outputs": ["sample.json"]}
     args["entrypoint_smoke"] = smoke
@@ -218,14 +220,25 @@ def test_minimum_sample_executes_captured_source_in_the_admitted_cpu_sandbox(tmp
         b"assert sys.argv[1:] == ['--config','original','--tiny'] and Path.cwd() == Path('/output')\n"
         b"assert Path(__file__) == Path('/input/experiment.py') and os.getenv('SAMPLE_MODE') == 'frozen'\n"
         b"Path('sample.json').write_text(Path('/fixtures/item.txt').read_text())\n")
+    if version == 51:
+        source += (b"import sample_package,subprocess\nassert sample_package.VALUE == 42\n"
+            b"subprocess.run([sys.executable,'-c','import sample_package, local_module'],check=True)\n")
     args["workspace_files"][0] = WorkspaceArtifact.from_bytes("experiment.py", source).to_dict()
     with pytest.raises(AgentACIError): validate_experiment_submission(request, args)
-    request = replace(request, schema_version=42)
+    request = replace(request, schema_version=version)
     _, _, receipt = validate_experiment_submission(request, args)
     assert validate_submission_snapshot(request, receipt).output_digest == receipt["output_digest"]
     fixture = tmp_path / "fixture"
     fixture.mkdir()
     (fixture / "item.txt").write_text("42")
+    (fixture / "src").mkdir()
+    (fixture / "src/sample_package.py").write_text("VALUE = 42")
+    (fixture / "local_module.py").write_text("")
+    env = execution_target_environment({"target": {"checkout": "/fixtures"}}, version)
+    if version == 51:
+        assert env["PYTHONPATH"] == "/fixtures/src:/fixtures"
+    else:
+        assert "PYTHONPATH" not in env
     state = tmp_path / "state"
     artifacts = state / "artifacts"
     artifacts.mkdir(parents=True)
@@ -241,8 +254,10 @@ def test_minimum_sample_executes_captured_source_in_the_admitted_cpu_sandbox(tmp
         b"    try: sample_output('undeclared.json')\n"
         b"    except FixtureError: pass\n"
         b"    else: raise AssertionError('undeclared sample accepted')\n")
+    if version == 51:
+        files["verification/check.py"] = b"import sample_package, local_module\n" + files["verification/check.py"]
     prepared = workspace.plan(agent_request=request.to_dict(), agent_response=receipt, attempt_id="probe1",
-        attempt_ordinal=1, execution_id="execution1", target_env={"SAMPLE_MODE": "frozen"}, timeout_seconds=10,
+        attempt_ordinal=1, execution_id="execution1", target_env={**env, "SAMPLE_MODE": "frozen"}, timeout_seconds=10,
         source_relative_path=RUNNER_PATH, execution_argv=["python", RUNNER_PATH], trusted_workspace_files=files,
         read_only_bindings=[(fixture, "/fixtures")])
     workspace.materialize(prepared, agent_request=request.to_dict(), agent_response=receipt)

@@ -465,7 +465,7 @@ class Oracle:
                 from .final_report_oracle import audit_final_reports
                 issues.extend(OracleIssue(code, message, identifiers) for code, message, identifiers in
                     audit_final_reports(self.artifact_root.parent, run_id, attempts, attempt_payloads, facts, parsed_payloads, transitions,
-                        workflow_version=version_tuple.get("workflow_definition_version")))
+                        workflow_version=version_tuple.get("workflow_definition_version"), aci_version=version_tuple.get("agent_aci_version")))
                 from .interaction_oracle import audit_interactions
                 issues.extend(OracleIssue(code, message, identifiers) for code, message, identifiers in
                     audit_interactions(self.artifact_root.parent, attempts, attempt_payloads, facts, parsed_payloads, transitions,

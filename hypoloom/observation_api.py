@@ -5,7 +5,6 @@ import json
 import os
 import stat
 from contextlib import nullcontext
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -134,6 +133,7 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
         if failure.get("code") not in PROVIDER_UNAVAILABLE and not success: continue
         request = observation.get("request") or {}
         entry = {**failure, "attempt_id": row["attempt_id"], "started_at": row.get("started_at", row["ended_at"]),
+            "schema_version": request.get("schema_version"),
             "adapter_version": request.get("required_adapter_version"), "role": request.get("role"),
             "node": request.get("command"), "component_id": request.get("component_id"),
             "ended_at": row["ended_at"], "state": "CLOSED", "provider_success": success}
@@ -151,7 +151,7 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
             cleared = at
             events.append(_event("provider-control", identity, row["revision"], "provider_retry_requested", at, run_id,
                 connection_changed=bool(_payload(row)["provider_retry_clear"].get("settings_path"))))
-            signatures = {scope: ("recovering", None) for scope in signatures or [None]}
+            signatures = {scope: ("recovering", None, False) for scope in signatures or [None]}
             continue
         entries.append(row)
         entries = compact_retry_history(entries, cleared_at=cleared)
@@ -169,8 +169,8 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
         else:
             history = [r for r in entries if r.get("code") not in by_code]
         status = provider_retry_gate(history, cooldown_seconds=cooldown, cleared_at=cleared, now=at, attempt_limit=limit)
-        current = (status["state"], status["reason"])
-        signature = signatures.get(scope, ("ready", None))
+        current = (status["state"], status["reason"], bool(status.get("slow_retry")))
+        signature = signatures.get(scope, ("ready", None, False))
         if current == signature: continue
         if status["state"] == "ready" and signature[0] != "ready":
             events.append(_event("provider", identity, 1, "provider_recovered", at, run_id,
@@ -180,6 +180,7 @@ def _provider_auth_events(run_id, facts, transitions, attempts):
                        "component_id": row["component_id"]} if scope else {}
             events.append(_event("provider", identity, 1, "provider_waiting", at, run_id,
                 reason=status["reason"], requires_operator=status["requires_operator"],
+                **({"slow_retry": True} if status.get("slow_retry") else {}),
                 next_retry_at=status["next_retry_at"], http_status=row.get("http_status"), **context))
         if current[0] == "ready":
             signatures.pop(scope, None)
@@ -194,6 +195,18 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
     result.extend(_provider_auth_events(run_id, facts, transitions, attempts))
     from .literature_recovery import events as literature_events, deferred_attempt
     result.extend(literature_events(run_id, attempts, transitions))
+    from .observer_progress import event_timestamp, experiment_diagnostics, result_producers
+    goal = next((_payload(r) for r in facts if r["fact_type"] == "GoalDefined"), {})
+    owners = {c["id"]: c["owner"] for c in goal.get("research_contract", {}).get("components", ())
+              if isinstance(c, dict) and c.get("id") and c.get("owner")}
+    producers = result_producers(run_id, attempts)
+    details, _ = experiment_diagnostics(facts, producers, owners)
+    capacity = {a["experiment_id"] for a in attempts if a.get("kind") == "PROCESS" and a.get("experiment_id")
+                and (a.get("observation") or json.loads(a.get("observation_json") or "{}")).get("resource_failure") == "capacity_requires_revision"}
+    cancel_at = min((event_timestamp(r["created_at"]) for r in transitions
+                     if r.get("workflow_kind") == "RUN" and r.get("command_type", r.get("command")) == "CANCEL"
+                     and r.get("created_at") is not None and _payload(r).get("stop_disposition") == "CANCELLED"),
+                    default=None)
     for row in facts:
         payload = _payload(row)
         kind = {"GoalDefined": "run_started", "HypothesisProposed": "hypothesis_added",
@@ -206,9 +219,14 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
         if kind:
             values = {key: payload[key] for key in ("hypothesis_id", "experiment_id", "outcome_id", "outcome", "assessment", "verdict", "proposer_role", "component_id") if key in payload}
             if kind == "experiment_failed":
-                resource_failure = next((a for a in attempts if a.get("experiment_id") == payload.get("experiment_id")
-                    and (a.get("observation") or json.loads(a.get("observation_json") or "{}")).get("resource_failure") == "capacity_requires_revision"), None)
-                if resource_failure is not None:
+                values.update(details.get(payload.get("experiment_id"), {}))
+                if cancel_at is not None and (values.get("failure_stage") == "cancelled" or payload.get("outcome") == "CANCELLED"):
+                    # Collection may follow a later run cancellation. Match the
+                    # actual closure time whenever the producing attempt is known.
+                    ended = producers.get(payload.get("artifact_id"), {}).get("ended_at")
+                    if event_timestamp(ended if ended is not None else row["created_at"]) >= cancel_at:
+                        values["operator_cancelled"] = True
+                if payload.get("experiment_id") in capacity:
                     values.update(error_code="capacity_requires_revision", reason="GPU request cannot fit; resource revision required")
             result.append(_event("fact", row["fact_id"], 1, kind, row["created_at"], run_id, fact_id=row["fact_id"], **values))
     final_attempts = set()
@@ -296,6 +314,9 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 "antigravity_login", "codex_subscription"}
             if final:
                 values.update(recovery_exhausted=True, component_id=request.get("component_id"))
+            elif (observation.get("retry_class") in {"MODEL", "INFRASTRUCTURE"}
+                  and (request.get("task_context") or {}).get("kind") in {"RESEARCH_NODE", "AUXILIARY"}):
+                values["retryable"] = True
             if final or (row["terminal_reason"] in {"FAILED", "LOST"} and not service_wait and not observation.get("subscription_wait") and not deferred_attempt(observation)):
                 extra.append("error")
             if observation.get("failure_code") == "profile_budget_exhausted": extra.append("budget_warning")
@@ -305,10 +326,7 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 result.append(_event("attempt-" + kind, row["attempt_id"], 2, kind, row["ended_at"], run_id,
                     terminal_reason=row["terminal_reason"], error_code=observation.get("failure_code"), **values))
     # Per-source progress, not timestamp ordering, is the delivery identity.
-    def timestamp(value):
-        if isinstance(value, (int, float)): return float(value)
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    return sorted(result, key=lambda item: (timestamp(item["created_at"]), item["source"], item["source_id"], item["revision"]))
+    return sorted(result, key=lambda item: (event_timestamp(item["created_at"]), item["source"], item["source_id"], item["revision"]))
 
 
 def product_graph(hypotheses, transitions) -> dict[str, Any]:

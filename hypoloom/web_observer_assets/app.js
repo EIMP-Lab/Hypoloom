@@ -500,6 +500,7 @@
     if (route.scope === "codex_subscription") {
       if (route.state === "recovering") return t("One Codex subscription task can check recovery. Other providers can continue.");
       if (route.requires_operator) return t("Codex subscription turns failed repeatedly without a confirmed cause. Check access and the proxy, then request a retry.");
+      if (route.slow_retry) return t("Codex recovery is running at longer intervals. Next single trial at {0}.", formatTimestamp(route.next_retry_at));
       return t("Codex subscription calls paused ({0}). Next check at {1}. Other providers can continue.", route.reason, formatTimestamp(route.next_retry_at));
     }
     if (route.state === "recovering") return t("One AGY subscription task can check recovery. Other providers can continue.");
@@ -2232,6 +2233,11 @@
           const progress = object(component.research_progress);
           const evidence = progress.last_evidence, failure = progress.last_failure, attention = progress.attention;
           if (progress.lineage_terminated) identity.append(element("p", "detail-note", t("Research lineage closed")));
+          const counts = progress.results;
+          if (counts) identity.append(element("p", "detail-note",
+            t("Measured {0} · Verification blocked {1} · Formal failures {2} · Cancelled {3}", counts.measured, counts.verification, counts.formal_failed, counts.cancelled)));
+          if (progress.verification_streak) identity.append(element("p", "detail-note",
+            t("Consecutive verification blocks for this expert · {0}", progress.verification_streak)));
           if (evidence) identity.append(element("p", "detail-note",
             t("Last comparable evidence · {0} · {1}", evidence.experiment_id, formatTimestamp(Date.parse(evidence.at) / 1000))));
           if (failure) identity.append(element("p", "detail-note",
