@@ -598,7 +598,16 @@ def _wait_until_ready(
         properties = _unit_properties(context, tools, environment)
         load_state = properties["LoadState"]
         active_state = properties["ActiveState"]
-        if load_state != "not-found":
+        # A transient scope can be listed as loaded/inactive while systemd
+        # queues its start job. Only tolerate this before the first activation,
+        # while the launcher is alive and the readiness deadline still applies.
+        scope_pending = (
+            scope_launcher is not None
+            and not unit_observed
+            and load_state == "loaded"
+            and active_state == "inactive"
+        )
+        if load_state != "not-found" and not scope_pending:
             unit_observed = True
         if unit_observed and (
             load_state != "loaded" or active_state not in _ACTIVE_STATES
