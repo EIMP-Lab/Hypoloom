@@ -65,6 +65,27 @@ def _author_report(row):
     return {**row, "report": {k: v for k, v in row["report"].items() if k != "probe"}}
 
 
+def _repeated_blocks(reports):
+    """Use only the latest decision per submitted experiment in the bounded history."""
+    blocked = []
+    for row in reversed(reports):
+        verdict = row["report"]["verdict"]
+        if verdict == "passed":
+            break
+        if verdict in {"changes_required", "inconclusive"}:
+            blocked.append(row)
+    if len(blocked) < 3:
+        return {}
+    return {"repeated_blocks": {
+        "blocked_in_recent_history": len(blocked),
+        "recent": [{"experiment_id": row["experiment_id"], "verdict": row["report"]["verdict"],
+                    **coverage_feedback(row["report"])} for row in blocked[:2]],
+        "action": "Isolate the smallest failing path before another submission. Reuse compatible verified "
+                  "engineering memory for the entrypoint, loading and parser. Run the exact child command "
+                  "and exercise one output and its parser. Change only demonstrated blockers. "
+                  "An inconclusive review alone does not establish a candidate defect or justify replacement."}}
+
+
 class ImplementationVerification:
     def __init__(self, host):
         self.host = host
@@ -271,7 +292,8 @@ class ImplementationVerification:
         # Source and probe files remain in the verifier's own immutable inputs.
         # Authors need the verdict and actions, not another copy of every probe.
         reports = [_author_report(row) for row in reports]
-        compact = int(self.host.store.get_run(run_id)["agent_aci_version"]) >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
+        version = int(self.host.store.get_run(run_id)["agent_aci_version"])
+        compact = version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
         if compact:
             # Keep the latest status for each experiment, including pending
             # verifier repairs. A completed review supersedes its probe plan.
@@ -283,14 +305,16 @@ class ImplementationVerification:
             "findings": row["report"]["findings"], **coverage_feedback(row["report"]),
             **({"probe_actions": row["probe_actions"]} if row.get("probe_actions") else {})}
             for row in current[-2:]]
+        from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+        recovery = _repeated_blocks(reports) if version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION else {}
         if compact:
             delivered = {a["report_ref"] for a in actions}
             reports = [r for r in reports if r["report_ref"] not in delivered
                        and (r["delivery_id"] == task_id or r["report"]["verdict"] == "changes_required")][-4:]
-            if not actions and not reports:
+            if not actions and not reports and not recovery:
                 return self.memory(run_id, role, component_id, task_id)
         return (EmbeddedInput.from_bytes(task_id + "--implementation-reviews", "application/json",
-            json.dumps({"current_actions": actions, "reports": reports,
+            json.dumps({"current_actions": actions, "reports": reports, **recovery,
                 "scope": "Engineering only. Read current_actions first. implementation_not_verified means formal training never started; "
                     "an empty training log is expected. Use these reports, not searches for inaccessible Host files. "
                     "Repair demonstrated candidate blockers and submit captured changes for independent re-review. "

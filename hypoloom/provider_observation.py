@@ -34,6 +34,7 @@ PROVIDER_UNAVAILABLE = PROVIDER_BACKOFF | PROVIDER_OPERATOR_REQUIRED | {"auth_fa
 # Local queue expiry retries its task without claiming a remote outage.
 PROVIDER_DEFERRED = PROVIDER_UNAVAILABLE | {"local_request_queue"}
 PROVIDER_RETRY_DELAYS = (60, 120, 240, 480, 900)
+CODEX_SLOW_DELAYS = (900, 1800, 3600)
 
 
 def is_generation(exchange):
@@ -181,6 +182,9 @@ def provider_status_text(status, *, language="en"):
             return tr("One Codex subscription task can check recovery. Other providers can continue.")
         if status.get("requires_operator"):
             return tr("Codex subscription turns failed repeatedly without a confirmed cause. Check access and the proxy, then request a retry.")
+        if status.get("slow_retry"):
+            return tr("Codex recovery is running at longer intervals. Next single trial at {0}.",
+                      format_local_time(status.get("next_retry_at")))
         return tr("Codex subscription calls paused ({0}). Next check at {1}. Other providers can continue.",
                   status.get("reason"), format_local_time(status.get("next_retry_at")))
     if status.get("scope") == "antigravity_login":
@@ -471,8 +475,12 @@ def provider_retry_history(entries, *, cooldown_seconds, cleared_at, attempt_lim
     scoped = []
     for scope, (adapter, codes) in SCOPED_WAITS.items():
         if _unconfirmed_route(entries, adapter, codes):
+            from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+            slow_retry = scope == "codex_subscription" and attempt_limit > 1 and any(
+                r.get("code") == "codex_turn_failed" and (r.get("schema_version") or 0) >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+                for r in entries)
             route = _retry_history([r for r in entries if r.get("code") in codes
-                                    or r.get("adapter_version") == adapter], **options)
+                                    or r.get("adapter_version") == adapter], slow_retry=slow_retry, **options)
             scoped.append({**route, "scope": scope})
     if len(scoped) > 1:
         return {**scoped[0], "routes": scoped}
@@ -487,7 +495,7 @@ def route_blocked(status, adapter):
                for row in status.get("routes", [status]))
 
 
-def _retry_history(entries, *, cooldown_seconds, cleared_at, attempt_limit):
+def _retry_history(entries, *, cooldown_seconds, cleared_at, attempt_limit, slow_retry=False):
     started = _retry_started
     # A clear applies to subsequent invocations, including after a connection
     # switch. Late responses from an older invocation cannot undo it.
@@ -531,13 +539,21 @@ def _retry_history(entries, *, cooldown_seconds, cleared_at, attempt_limit):
             item['until'] = max(item['until'], item['attempt_ended_at'] + provider_retry_delay(rounds))
         if item["class"] in {"subscription_login_unavailable", "codex_turn_failed"}:
             unknown_rounds.add(rounds)
-    operator = (len(unknown_rounds) >= attempt_limit
+    # Use the existing pending-task admission. No synthetic prompts, separate
+    # polling process or new allowance for a rejected credential or quota.
+    slow_index = (rounds - sorted(unknown_rounds)[attempt_limit - 1]
+                  if slow_retry and len(unknown_rounds) >= attempt_limit else -1)
+    slowed = 0 <= slow_index < len(CODEX_SLOW_DELAYS) and all(g["until"] is not None for g in gates)
+    if slowed:
+        last = gates[-1]
+        last["until"] = max(last["until"], last["attempt_ended_at"] + CODEX_SLOW_DELAYS[slow_index])
+    operator = (len(unknown_rounds) >= attempt_limit and not slowed
         or rounds >= attempt_limit and any(item['class'] not in PROVIDER_BACKOFF for item in gates)
         or any(item["until"] is None for item in gates))
     first_failure = min((item["attempt_ended_at"] for item in gates), default=float("-inf"))
     boundary = max(first_failure, cleared_at if cleared_at is not None else float("-inf"))
     return {"open_recovery": any(row.get("state") == "OPEN" and started(row) >= boundary for row in eligible),
-        "requires_operator": operator,
+        "requires_operator": operator, **({"slow_retry": True} if slowed else {}),
         "reason": gates[-1]["class"] if gates else None,
         "next_retry_at": None if operator else max((g["until"] for g in gates if g["until"] is not None), default=None),
         "recovery_attempts": rounds, "attempt_limit": attempt_limit, "recovered_at": recovered_at,

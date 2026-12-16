@@ -48,7 +48,7 @@ from .domain import CandidateFieldError
 from .runtime_diagnostics import record_host_exception
 from .domain import (AgentCommand, ArtifactId, AssessmentId, AttemptTerminalReason, CanonicalOutcomeAccepted, ComponentId, ComponentResultKind, EvidenceId, EvidenceLinked, ExecutionId, ExperimentId, ExperimentPreregistered, FactId, GoalDefined, GoalId, GoalVerdict, GoalVerdictRecorded, HypothesisAssessed, HypothesisAssessment, HypothesisId, HypothesisProposed, ExecutionContract, LogicalArtifact, MethodFamilyId, ProducerOutcomeBinding, ResearchContract, ResourceGrant, ResourceIntent, ResourceKind, ResourcePreference, OutcomeId, RunId, RunVersion, ScientificOutcome, VerdictId, REVISIONABLE_INTEGRITY_VALIDATION_CODES)
 from .fake_agent import FakeAgent, FakeAgentMode
-from .execution_workspace import (EXECUTION_WORKSPACE_VERSION, ExecutionWorkspace, ExecutionWorkspaceError, GitTargetBinding, PreparedAgentWorkspace, PreparedExecution, TargetPreparationError, bind_clean_git_target, execution_environment_contract, evaluation_only_roots, execution_read_root_projection, verify_downstream_implementation_contracts)
+from .execution_workspace import (EXECUTION_WORKSPACE_VERSION, ExecutionWorkspace, ExecutionWorkspaceError, GitTargetBinding, PreparedAgentWorkspace, PreparedExecution, TargetPreparationError, bind_clean_git_target, execution_environment_contract, evaluation_only_roots, execution_read_root_projection, execution_target_environment, verify_downstream_implementation_contracts)
 from .expert_loop import (AuxiliaryRequestKind, AuxiliaryTask, AuxiliaryTaskView, DerivedWorkState, ExpertLineage, ExpertLineageInput, HypothesisUpdateDisposition, ResearchNodeKey, ResearchNodeKind, ResearchNodeSubkind, ResearchNodeTask, ResearchNodeView, ScientificNodeRefs, _EXPERT_NODE_ORDER, reduce_expert_lineage)
 from .expert_batch import BatchHistory, batch_limits, research_round_available, supports_hypothesis_batches, proposal_siblings, sibling_proposal_failed
 from .git_authoring_workspace import (GIT_AUTHORING_WORKSPACE_VERSION, GitAuthoringPreparationError, GitAuthoringIntegrityError, GitAuthoringWorkspace, PreparedGitAuthoringWorkspace)
@@ -3444,7 +3444,7 @@ class WorkflowHost:
                     "HYPOLOOM_READ_ROOTS": json.dumps(execution["read_roots"], separators=(",", ":"))}
                 environment.update(execution_read_root_projection(execution, execution_plan,
                     formal_goal=getattr(candidate, "evaluation_scope", None) == "GOAL", generic=getattr(candidate, "measurement", None) is not None or getattr(candidate, "evaluation_scope", None) == "GOAL")[1])
-                if execution["target"] is not None: environment["HYPOLOOM_TARGET_ROOT"] = execution["target"]["checkout"]
+                environment.update(execution_target_environment(execution, request.schema_version))
                 environment.update(execution_plan["environment"])
                 fact = ExperimentPreregistered(fact_id=_fact_id(request.run_id, "experiment", component_index,
                     *(() if experiment_ordinal == 1 else (experiment_ordinal,))), run_id=RunId(request.run_id),
@@ -3981,9 +3981,10 @@ class WorkflowHost:
         _, resource, _, argv, _ = self._submission_execution_plan(request, candidate, source_snapshot["arguments"])
         from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
         if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
+            from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
             from .entrypoint_validation import validate_entrypoint
             try:
-                validate_entrypoint(argv, files)
+                validate_entrypoint(argv, files, check_json_print=request.schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION)
             except ValueError as exc:
                 raise AgentACIError("invalid_candidate", str(exc)) from exc
         if isinstance(resource, ResourceIntent) and resource.sharing is not None:
@@ -4138,7 +4139,7 @@ class WorkflowHost:
                 "HYPOLOOM_READ_ROOTS": json.dumps(execution["read_roots"], separators=(",", ":"))}
             environment.update(execution_read_root_projection(execution, plan, formal_goal=candidate.evaluation_scope == "GOAL",
                 generic=candidate.measurement is not None or candidate.evaluation_scope == "GOAL")[1])
-            if execution["target"] is not None: environment["HYPOLOOM_TARGET_ROOT"] = execution["target"]["checkout"]
+            environment.update(execution_target_environment(execution, request.schema_version))
             environment.update(plan["environment"])
             if reuse: environment[REUSE_ENV] = json.dumps(reuse, sort_keys=True, separators=(",", ":"))
             if candidate.measurement is not None or candidate.evaluation_scope == "GOAL": environment["PATH"] = "/runtime/bin:/usr/bin:/bin"
@@ -5151,9 +5152,15 @@ class WorkflowHost:
             transition = self._transition_record(tx, run_id, experiment_id, "EXPERIMENT", command, ExperimentState.EVALUATING, next_command=Command.ACCEPT_OUTCOME.value, payload={"attempt_id": attempt_id, "synthetic": True})
             tx.append_transition(transition)
     def _drive_stopping(self, run_id: str) -> None:
+        from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
         with self.store.transaction() as tx:
             self.grounding_dialogue.cancel_pending(tx, run_id)
-        if self._stop_disposition(run_id) is RunState.COMPLETED:
+        disposition = self._stop_disposition(run_id)
+        local_cancel = (disposition is RunState.CANCELLED
+                        and int(self.store.get_run(run_id)["agent_aci_version"]) >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+                        and any(row["command_type"] == "CANCEL" and row["payload"].get("stop_disposition") == "CANCELLED"
+                                for row in self._stop_controls(run_id)))
+        if disposition is RunState.COMPLETED:
             verdict = self.store.list_facts(run_id, "GoalVerdictRecorded")[0]
             self.interaction.stop_for_goal(run_id, str(verdict["subject_id"]))
         else:
@@ -5194,7 +5201,8 @@ class WorkflowHost:
                 if experiment["due_at"] is not None and float(experiment["due_at"]) > time.time(): return
                 self._evaluate_experiment(run_id, experiment["workflow_id"])
             return
-        report_command = AuxiliaryTask(kind=AuxiliaryRequestKind.FINAL_REPORT, run_id=run_id).command_id if self._batch_enabled(run_id) else None
+        report_command = (AuxiliaryTask(kind=AuxiliaryRequestKind.FINAL_REPORT, run_id=run_id).command_id
+                          if not local_cancel and self._batch_enabled(run_id) else None)
         open_attempts = [row for row in self.store.list_attempts(run_id=run_id, state="OPEN") if row["command_id"] != report_command]
         if self.agent_runtime is not None:
             for row in open_attempts:
@@ -5202,7 +5210,7 @@ class WorkflowHost:
         open_decisions = self.store.inspect("SELECT 1 FROM workflow_human_decisions WHERE run_id=? AND state='OPEN'", (run_id,))
         owned_live = any((row := self.store.get_attempt(attempt_id))["run_id"] == run_id and row["command_id"] != report_command for attempt_id in (*self.running, *self.running_agents))
         if open_attempts or open_decisions or owned_live: return
-        if not self._ensure_final_report(run_id): return
+        if not local_cancel and not self._ensure_final_report(run_id): return
         disposition = self._stop_disposition(run_id)
         with self.store.transaction() as tx:
             transition = self._transition_record(tx, run_id, run_id, "RUN", Command.FINISH_STOP, disposition, payload={"stop_disposition": disposition.value})

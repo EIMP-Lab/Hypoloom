@@ -107,7 +107,14 @@ def event_text(event, observation):
     login = payload.get("scope") == "antigravity_login"
     codex = payload.get("scope") == "codex_subscription"
     exhausted = kind == "error" and payload.get("recovery_exhausted") is True
-    if exhausted:
+    verification = kind == "experiment_failed" and payload.get("failure_stage") == "implementation_verification"
+    if verification:
+        icon, cn, en = "⚠️", "专家连续未通过实现验证", "Repeated implementation verification blocks"
+    elif kind == "experiment_failed" and payload.get("failure_stage") == "formal_execution":
+        icon, cn, en = "⚠️", "正式实验执行失败", "Formal experiment execution failed"
+    elif exhausted and payload.get("node") == "FINAL_REPORT":
+        icon, cn, en = "⛔", "最终报告生成失败", "Final report generation failed"
+    elif exhausted:
         icon, cn, en = "⛔", "专家节点已停止重试", "Agent task recovery ended"
     elif login and kind == "provider_waiting":
         icon, cn, en = "⚠️", "AGY 订阅登录检查受阻", "AGY subscription sign-in blocked"
@@ -131,9 +138,20 @@ def event_text(event, observation):
     for key, cn, en in (("role", "专家", "Expert"), ("node", "阶段", "Stage"),
                         ("experiment_id", "实验", "Experiment"), ("outcome", "结果", "Outcome"),
                         ("verdict", "判定", "Verdict"), ("state", "状态", "State"), ("error_code", "错误码", "Error code")):
+        if verification and key == "outcome":
+            continue
         if payload.get(key) is not None:
             value = _status(str(payload[key]), zh) if key in {"state", "verdict", "outcome"} else payload[key]
             items.append(f"{tr(cn, en)}: {value}")
+    if verification:
+        count = payload.get("verification_streak", 1)
+        role = payload.get("expert") or payload.get("component_id", "")
+        items.append(tr(f"{role} 连续 {count} 次未通过验证，正式实验尚未启动。",
+                        f"{role} had {count} consecutive blocked submissions before formal execution."))
+        if payload.get("verification_verdict") == "changes_required":
+            items.append(tr("最新审查要求修改实现。", "The latest review requested implementation changes."))
+        else:
+            items.append(tr("最新审查的验证证据不足。", "The latest review lacked sufficient evidence."))
     if kind == "new_best_result":
         unknown = tr("未知", "unknown")
         metric = payload.get("metric") or {}
@@ -205,7 +223,7 @@ def event_text(event, observation):
         if kind == "subscription_recovered":
             items.append(tr("请核对其他窗口和研究状态。", "Check the other windows and the research state."))
             items.append("/autoresearch resume " + event["run_id"])
-    if exhausted:
+    if exhausted and payload.get("node") != "FINAL_REPORT":
         items.append(tr("此节点已结束自动恢复。其他独立任务仍可继续，恢复服务后也不会自动重开这个节点。",
             "Automatic recovery ended for this task. Independent work can continue. Restoring access will not reopen the task."))
     if codex and kind == "provider_waiting":
@@ -269,6 +287,8 @@ def due_briefing(observation):
         payload={"run": run, "elapsed_seconds": elapsed,
             "hypotheses": {"nodes": len(graph.get("nodes", [])), "edges": len(graph.get("edges", [])), "states": states},
             "experiments": summary.get("totals", {}).get("experiments", {}),
+            "interruptions": dict(Counter(e["payload"].get("failure_stage", "other")
+                for e in observation.get("events", ()) if e["type"] == "experiment_failed")),
             "accounting": summary.get("accounting", {})})
 
 
@@ -308,4 +328,8 @@ def briefing_text(event, *, chart_available, chart_reason=None):
             "caption_too_long": ("简报正文超过图片说明长度限制。", "The briefing exceeds the photo caption length limit."),
         }
         items.append(tr(*reasons.get(chart_reason, reasons["plot_render_failed"])))
+    if counts := payload.get("interruptions"):
+        checks, failures = counts.get("implementation_verification", 0), counts.get("formal_execution", 0)
+        items.insert(4, tr(f"验证未通过 {checks} · 正式执行失败 {failures}",
+                           f"Verification blocked {checks} · Formal execution failed {failures}"))
     return "\n\n".join(items)

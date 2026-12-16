@@ -56,6 +56,22 @@ sending or opening a dashboard. Missing input blocks launch. Optional old
 paths only; model authentication remains separate. Preserve credential files
 still referenced by existing runs. See [initialization](initialization.md).
 
+## Telegram failure alerts
+
+Log and webhook subscriptions retain individual events. For the configured
+Telegram events, the notifier groups implementation checks by expert. The
+third consecutive blocked submission triggers one alert. Only a formal
+experiment start resets the sequence. Probe runs and synthetic closures do
+not reset it. The alert distinguishes a request for changes from insufficient
+verification evidence. Actual execution failures still alert individually.
+
+An Agent failure with a pending Host retry stays in the history. If the Host
+records a final failure, Telegram sends the alert for that attempt. Provider
+waits and recovery messages remain separate. An experiment closed by an
+explicit run cancellation does not trigger an additional failure alert.
+The 12-hour briefing includes cumulative verification and execution failures.
+TUI and Web also show measured results, cancellations and the current streak.
+
 ## Experiment metrics and GOAL verdicts
 
 `new_best_result` remains the subscription name, with two distinct titles:

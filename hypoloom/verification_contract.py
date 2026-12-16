@@ -468,6 +468,20 @@ def review_schema(request):
     return result
 
 
+def _probe_recovery_hints(evidence):
+    """Render fixed guidance only. Never splice untrusted probe output into instructions."""
+    observation = (evidence or {}).get("observation") or {}
+    text = json.dumps([observation.get(k) for k in ("check_results", "stderr", "check_results_error")]).lower()
+    hints = []
+    if "no module named" in text or "modulenotfounderror" in text:
+        hints.append("Inspect the submitted package layout and child sys.path against HYPOLOOM_TARGET_ROOT. Preserve the supplied PYTHONPATH.")
+    if "filenotfounderror" in text or "no such file or directory" in text:
+        hints.append("Resolve fixtures from admitted read roots and declared input bindings. Check the producer finished before reading its output.")
+    if "cuda" in text and "cpu" in text and ("device" in text or "tensor" in text):
+        hints.append("Check fixture, mask and model tensor devices at the failing call. Use the actual granted device.")
+    return ("Check the evidence before assigning fault. " + " ".join(hints) + "\n") if hints else ""
+
+
 def instructions(request):
     from .agent_aci import (BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION,
                             SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION)
@@ -484,6 +498,9 @@ def instructions(request):
             "Otherwise decide passed/changes_required/inconclusive.\n"
             if can_repair_probe(request, ctx) else
             "REVIEW: independently read the candidate, probe source and actual observations. Decide passed/changes_required/inconclusive; do not request another probe.\n"))
+    from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
+    if request.schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION and phase == "review":
+        result += _probe_recovery_hints(ctx.get("probe_evidence"))
     if review_edits_available(request):
         result += ("Start with verification-context.reading_view.start_here for the current checks and unresolved findings. "
                    "Use its source delta or check results to locate the relevant candidate paths and probe code. "

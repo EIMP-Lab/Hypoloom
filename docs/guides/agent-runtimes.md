@@ -74,7 +74,15 @@ The Host records the Codex subscription exit code, the last recognized CLI phase
 
 For an interrupted subscription turn (`turn_failed`) or a confirmed transient network, service or proxy tunnel error, the Host pauses new Codex subscription calls across tasks in the run. Concurrent failures count as one wave. Recovery waits are 60, 120, 240, 480 and then 900 seconds. One pending task tests recovery. A successful call on this route reopens dispatch. These waits preserve node retries. Run budgets and confirmed subscription limits still apply. AGY sign-in and API calls have separate recovery rules.
 
-When unexplained turns reach the configured infrastructure attempt limit, check Codex access and the proxy. In the TUI press **p** and select **Try current API** to allow another trial. Other unclassified exits retain per-task backoff.
+For new runs (ACI 51), when unexplained Codex turns reach the infrastructure
+attempt limit and retries are enabled, the Host allows up to three more
+single-task trials after waits of 15, 30 and 60 minutes. Each trial uses
+pending research work and may consume subscription allowance. No synthetic
+prompt is sent. After these trials, or immediately at the limit for earlier
+runs and runs with retries disabled, the Host waits for operator action.
+Check access and the proxy, then press **p** in the TUI and select **Try current API**
+to request a trial. Explicit quota, sign-in and permission failures keep their
+own handling. Other unclassified exits retain per-task backoff.
 
 ### Subscription windows
 

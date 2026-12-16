@@ -139,6 +139,26 @@ def _failure_report(snapshot: MonitorSnapshot) -> bytes | None:
     return ("\n".join(lines) + "\n").encode()
 
 
+def _cancellation_summary(snapshot: MonitorSnapshot) -> bytes:
+    """Local, reproducible stop record. Never synthesize a research verdict."""
+    status = snapshot.status
+    progress = status.get("research_progress") or {}
+    lines = ["# Research cancelled / 研究已取消", "", f"`{snapshot.run_id}` · `CANCELLED`",
+        "", "This summary uses recorded results only. 本地摘要仅汇总已记录的结果。",
+        f"Recorded goal verdict / 已记录的目标判定  `{status.get('goal_verdict') or '—'}`",
+        "", "| Component / 组件 | Measured / 有效测量 | Verification blocked / 验证受阻 | "
+        "Formal failures / 执行失败 | Cancelled / 取消 | Other / 其他 | Latest evidence / 最近证据 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+    for component, view in sorted(progress.items()):
+        counts = view.get("results", {})
+        evidence = (view.get("last_evidence") or {}).get("experiment_id", "—")
+        cells = [str(counts.get(k, 0)) for k in ("measured", "verification", "formal_failed", "cancelled", "other")]
+        lines.append(f"| `{component}` | " + " | ".join(cells) + f" | `{evidence}` |")
+    if not progress:
+        lines.extend(["", "No recorded outcomes. 暂无已记录的结果。"])
+    return ("\n".join(lines) + "\n").encode()
+
+
 def research_view_files(
     snapshot: MonitorSnapshot, attempts: Sequence[Mapping[str, Any]],
     transitions: Sequence[Mapping[str, Any]] = (),
@@ -152,6 +172,8 @@ def research_view_files(
     try:
         if report := accepted_report_view(snapshot.run_id, attempts):
             files["FINAL_REPORT.md"] = report["markdown"].encode("utf-8")
+        elif snapshot.status.get("run_state") == "CANCELLED":
+            files["CANCELLATION.md"] = _cancellation_summary(snapshot)
         elif failure := _failure_report(snapshot):
             files["FAILURE_REPORT.md"] = failure
     except (KeyError, TypeError, ValueError) as exc:

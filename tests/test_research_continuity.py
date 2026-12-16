@@ -92,6 +92,28 @@ def retry(rows, now, clear=None):
     return provider_retry_gate(rows, cooldown_seconds=18000, cleared_at=clear, now=now, attempt_limit=3)
 
 
+def test_bounded_codex_slow_trials_use_real_work_and_keep_manual_clear():
+    rows = [dict(event(n, n + 5, "codex_turn_failed"), schema_version=51) for n in (1, 2, 70, 200)]
+    legacy = [dict(r, schema_version=50) for r in rows]
+    assert retry(legacy, 205)["state"] == "waiting_operator"
+    assert retry(rows, 207, clear=206)["state"] == "recovering"
+    assert provider_retry_gate(rows, cooldown_seconds=0, cleared_at=None, now=208,
+                               attempt_limit=1)["state"] == "waiting_operator"
+    for delay in (900, 1800, 3600):
+        now = rows[-1]["ended_at"]
+        state = retry(rows, now)
+        assert state["state"] == "cooldown" and state["slow_retry"]
+        assert state["next_retry_at"] == now + delay
+        assert "低频" in provider_status_text(state, language="zh-CN")
+        trial = now + delay
+        assert retry(rows, trial)["state"] == "recovering"
+        assert retry(rows + [event(trial, None)], trial + 1)["pending"]
+        assert retry(rows + [event(trial, trial + 2)], trial + 3)["state"] == "ready"
+        rows.append(dict(event(trial, trial + 5, "codex_turn_failed"), schema_version=51))
+    assert retry(rows, trial + 3601)["state"] == "waiting_operator"
+    assert retry(rows, trial + 3601)["next_retry_at"] is None
+
+
 def test_parallel_failures_one_recovery_call_and_independent_routes():
     rows = [event(1, 10, "codex_turn_failed"), event(2, 12, "codex_turn_failed"),
             event(3, 14, "subscription_network_error", AGY_SUBSCRIPTION), event(16, 18, adapter="codex-api")]

@@ -1258,6 +1258,11 @@ class ComponentsPanel(CockpitPanel):
             progress = component.research_progress or {}
             if progress.get("lineage_terminated"):
                 lines.append(tr("Research lineage closed"))
+            if counts := progress.get("results"):
+                lines.append(tr("Measured {0} · Verification blocked {1} · Formal failures {2} · Cancelled {3}",
+                    counts["measured"], counts["verification"], counts["formal_failed"], counts["cancelled"]))
+            if progress.get("verification_streak"):
+                lines.append(tr("Consecutive verification blocks for this expert · {0}", progress["verification_streak"]))
             if evidence := progress.get("last_evidence"):
                 lines.append(tr("Last comparable evidence · {0} · {1}", _value(evidence["experiment_id"]), _value(evidence["at"])))
                 if coverage := evidence.get("coverage"):

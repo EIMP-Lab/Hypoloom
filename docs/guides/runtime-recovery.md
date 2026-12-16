@@ -144,6 +144,18 @@ the run bundle or changing its resource limits and scientific criteria.
 
 ## Completion and final-report evidence
 
+In new runs (ACI 51), an explicit operator cancellation closes pending work
+and ends in `CANCELLED` without starting a model call for a final report.
+When no report was already accepted, the local research view and monitor
+export include `CANCELLATION.md` with recorded counts and evidence references.
+This summary creates no scientific verdict. Earlier runs keep their original
+stop protocol. Successful completion and integrity failures retain their report
+requirements. Use pause if you plan to resume later.
+
+Query planning shows the actual publication-year windows so a single search
+can cover historical and recent terminology. All requested strata remain
+mandatory.
+
 Web shows recorded final node failures separately from durable run state. Expand
 the list for owner, stage, chain, time, reason and Attempt details. These nodes
 have exhausted automatic recovery; unrelated work may continue. Check Host

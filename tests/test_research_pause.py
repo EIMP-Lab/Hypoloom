@@ -84,7 +84,7 @@ def test_pause_survives_host_restart_and_respects_scoped_controls(running):
         host.close()
 
 
-def test_cancel_is_terminal_even_during_pause(running):
+def test_cancel_is_terminal_even_during_pause(running, monkeypatch):
     assert running.handle(control(running, "pause")).status == "accepted"
     resume = control(running, "resume")
     cancel = ControlRequest(1, "end", resume.expected_revision, "CANCEL", {"run_id": RUN, "cause": "operator"})
@@ -92,6 +92,14 @@ def test_cancel_is_terminal_even_during_pause(running):
     assert not read_pause(running.store, RUN).requested
     assert running.handle(resume).status == "conflict"
     assert running.handle(control(running, "resume")).status == "rejected"
+    from hypoloom.research_export import research_view_files
+    monkeypatch.setattr(running, "_ensure_final_report", lambda *_: pytest.fail("cancel commissioned a model"))
+    running._drive_stopping(RUN)
+    snapshot = build_monitor_snapshot(running.state_root, RUN)
+    assert snapshot.status["run_state"] == "CANCELLED"
+    assert not snapshot.status["open_attempts"] and not snapshot.status["goal_verdict"]
+    files = research_view_files(snapshot, ())
+    assert "CANCELLATION.md" in files and "FINAL_REPORT.md" not in files
 
 
 def test_wallclock_excludes_only_overlapping_pause_intervals(monkeypatch):
