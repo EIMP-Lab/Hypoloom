@@ -541,7 +541,7 @@ def _parser_command(declaration, interpreter, adapter_version=None):
                                    tuple(declaration["raw_artifacts"])) for value in command]
 
 
-def audit_parser_process_requests(request, payload, *, adapter_version=None):
+def audit_parser_process_requests(request, payload, *, adapter_version=None, runtime_checks=None):
     """Independently reconstruct the existing raw/local/common driver ABI."""
     outer = request["argv"]
     _need(
@@ -556,7 +556,7 @@ def audit_parser_process_requests(request, payload, *, adapter_version=None):
         == (
             {"raw_request", "parser_request", "goal_parser_request"} | ({"preflight_request"} if binding.get("preflight") else set())
             if goal
-            else {"raw_request", "parser_request"}
+            else {"raw_request", "parser_request"} | ({"runtime_checks"} if runtime_checks is not None else set())
         ),
         "shared process plan differs from preregistered evaluation scope",
     )

@@ -132,6 +132,7 @@ def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
     nodes = set()
     agent_states = Counter()
     unsuccessful = []
+    time_limits = []
     from .diagnostics import authoring_status, bounded_diagnostic_text, terminal_diagnostic_summary
     successful_commands = {row.get("command_id") for row in attempts
         if row.get("kind") == "AGENT" and row.get("terminal_reason") == "SUCCEEDED"}
@@ -140,6 +141,17 @@ def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
             continue
         observation = row["observation"] if "observation" in row else json.loads(row["observation_json"])
         request = observation.get("request", {})
+        if limit := observation.get("submission_time_limit"):
+            # These countdowns describe a refused submission. No Process ran.
+            time_limits.append({
+                "attempt_id": row["attempt_id"], "role": request.get("role"),
+                "component_id": request.get("component_id"), "observed_at": limit.get("observed_at"),
+                "estimated_runtime_seconds": limit.get("estimated_runtime_seconds"),
+                "remaining_submission_budget_seconds": limit.get("submit_seconds"),
+                "remaining_process_budget_seconds": limit.get("process_seconds"),
+                "prelaunch_allowance_seconds": limit.get("prelaunch_seconds"),
+                "remaining_training_budget_seconds": limit.get("training_seconds"),
+            })
         agent_states[row.get("terminal_reason") or row.get("state") or "UNKNOWN"] += 1
         if row.get("state") == "CLOSED" and row.get("terminal_reason") != "SUCCEEDED":
             diagnostics = observation.get("diagnostics") or {}
@@ -226,6 +238,17 @@ def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
                 if isinstance(raw_resource, dict) else bounded_resources)
         if isinstance(observation.get("gpu_diagnostic"), dict):
             detail["gpu_diagnostic"] = observation["gpu_diagnostic"]
+        if observation.get("implementation_probe") is True:
+            detail["implementation_probe"] = True
+        if detail["synthetic_before_spawn"] and observation.get("failure_class") in (
+                "insufficient_wall_time", "implementation_not_verified"):
+            detail["failure_class"] = observation["failure_class"]
+            if detail["failure_class"] == "insufficient_wall_time":
+                detail.update(estimated_runtime_seconds=observation.get("estimated_runtime_seconds"),
+                              remaining_process_budget_seconds=observation.get("process_seconds"))
+            else:
+                review = observation.get("implementation_verification") or {}
+                detail["verification_verdict"] = (review.get("report") or {}).get("verdict")
         if isinstance(outcome, dict):
             detail["canonical_outcome"] = {name: outcome.get(name) for name in (
                 "outcome_id", "outcome", "validation_code", "metric_value")}
@@ -241,6 +264,7 @@ def run_outcome_context(facts, attempts, final_failures, *, artifacts=()):
         "processes_cancelled_before_spawn": sum(item["synthetic_before_spawn"] for item in process_details),
         "agent_accounting": agent_accounting,
         "agent_attempts_by_status": dict(agent_states),
+        **({"submission_time_limits": time_limits} if time_limits else {}),
         "unsuccessful_agent_attempts": unsuccessful,
         "final_failures_scope": "nodes_with_exhausted_or_nonretryable_failure",
         "final_failures": failures}
@@ -340,6 +364,10 @@ def validate_final_report(files, request, *, summary=None):
     try: report = contents.decode("utf-8")
     except UnicodeError as exc: raise ValueError("final report must be UTF-8 text") from exc
     verdict, outcomes, _ = report_sources(request)
+    from .report_measurements import check_narrative
+    context = next(json.loads(item.content_bytes()) for item in request.input_artifacts
+                   if item.ref.endswith("--final-report-context"))
+    report = check_narrative(report, context.get("local_measurements"), summary)
     missing = [identity for identity in (verdict[0], *(item[0] for item in outcomes)) if identity not in report]
     if missing:
         raise ValueError("final report omits an accepted verdict/outcome reference; "
@@ -349,7 +377,7 @@ def validate_final_report(files, request, *, summary=None):
     outcome = {}
     for item in request.input_artifacts:
         if item.ref.endswith("--final-report-context"):
-            outcome = json.loads(item.content_bytes()).get("run_outcome", {})
+            outcome = context.get("run_outcome", {})
             for failure in (*outcome.get("final_failures", []), *outcome.get("unsuccessful_agent_attempts", [])):
                 references = [failure[key] for key in ("attempt_id", "failure_code") if failure.get(key)]
                 if any(ref not in report for ref in references):

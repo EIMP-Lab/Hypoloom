@@ -859,6 +859,8 @@ class SummaryPanel(CockpitPanel):
                 state_label += tr(" · HOST ABSENT (orphaned)")
             if status.get("dispatch_error"):
                 state_label += tr(" · DISPATCH PAUSED (Host error)")
+            elif status.get("request_errors"):
+                state_label += tr(" · Blocked expert tasks {0}", len(status["request_errors"]))
             provider_retry = status.get("provider_retry") or {}
             if provider_retry.get("pending") or provider_retry.get("state") == "recovering":
                 for route in provider_retry.get("routes", [provider_retry]):
@@ -902,7 +904,21 @@ class SummaryPanel(CockpitPanel):
             first_start = totals.get("experiments", {}).get("time_to_first_start_seconds")
             if first_start is not None:
                 activity.append(tr("First formal experiment after {0}", _duration(first_start)))
-            if budget.get("max_experiments") is not None:
+            if flow := status.get("workflow_budget"):
+                budget_lines.append(_limit_line(tr("Formal experiments"), flow["formal"], flow["max_experiments"]))
+                budget_lines.append(_limit_line(tr("Submissions"), flow["submissions"], flow["max_submissions"]))
+                budget_lines.append(tr("Reserved {0} · verification blocks {1}", flow["reserved"], flow["blocked"]))
+                if flow.get("blocked") and "unverified" in flow:
+                    budget_lines.append(tr("Changes required {0} · insufficient evidence {1}",
+                        flow["changes_required"], flow["unverified"]))
+                if flow.get("time_limited"):
+                    budget_lines.append(tr("Skipped before launch for lack of time {0}", flow["time_limited"]))
+                remaining = overview.get("remaining_seconds")
+                if (status.get("run_state") == "ACTIVE" and remaining is not None
+                        and 0 < remaining <= flow.get("closeout_seconds", 0)):
+                    budget_lines.append(tr("Final report time reserved") if remaining <= flow["report_seconds"]
+                        else tr("Finishing admitted work"))
+            elif budget.get("max_experiments") is not None:
                 budget_lines.append(_limit_line(tr("🧪 Exp"), experiments, budget['max_experiments']))
             reliability.extend(_reliability_lines(overview.get("reliability")))
             retry = overview.get("reliability", {}).get("costs", {})
@@ -938,6 +954,9 @@ class SummaryPanel(CockpitPanel):
                 error = row.get("field_error") or {}
                 health.append(escape(tr("Rejected {0} · {1}", row["experiment_id"], error.get("field") or row["reason"])))
         fault = status.get("dispatch_error") or {}
+        for error in (status.get("request_errors") or [])[:3]:
+            health.append(escape(tr("Request blocked · {0} · {1} · {2}",
+                error["role"], error["node_kind"], error["error_code"])))
         if fault.get("phase"):
             health.append(escape(tr("Dispatch paused at {0} · {1}",
                 fault.get("command") or fault["phase"], fault.get("experiment_id") or fault.get("run_id", ""))))
@@ -1261,6 +1280,12 @@ class ComponentsPanel(CockpitPanel):
             if counts := progress.get("results"):
                 lines.append(tr("Measured {0} · Verification blocked {1} · Formal failures {2} · Cancelled {3}",
                     counts["measured"], counts["verification"], counts["formal_failed"], counts["cancelled"]))
+                if counts.get("time_limited"):
+                    lines.append(tr("Skipped before launch for lack of time {0}", counts["time_limited"]))
+            if skip := progress.get("last_skip"):
+                lines.append(tr("Last experiment skipped for lack of time · {0} · estimated {1}s · available {2}s",
+                    _value(skip["experiment_id"]), _value(skip.get("estimated_runtime_seconds")),
+                    _value(skip.get("process_seconds"))))
             if progress.get("verification_streak"):
                 lines.append(tr("Consecutive verification blocks for this expert · {0}", progress["verification_streak"]))
             if evidence := progress.get("last_evidence"):
@@ -1273,8 +1298,11 @@ class ComponentsPanel(CockpitPanel):
                     else:
                         lines.append(tr("Replicate coverage unspecified"))
             if failure := progress.get("last_failure"):
-                lines.append(tr("Last execution failure · {0} · {1} · {2}", _value(failure["experiment_id"]),
-                    tr(failure["stage"]), _value(failure["owner"])))
+                if failure["stage"] == "implementation_verification":
+                    lines.append(tr("Last verification block · {0}", _value(failure["experiment_id"])))
+                else:
+                    lines.append(tr("Last execution failure · {0} · {1} · {2}", _value(failure["experiment_id"]),
+                        tr(failure["stage"]), _value(failure["owner"])))
             if attention := progress.get("attention"):
                 lines.append(tr("Needs attention · {0} · {1}", tr(attention["stage"]), _value(attention["owner"])))
             warning = _revision_warning_badge(component)
@@ -1915,6 +1943,14 @@ class HypoloomVNextMonitor(App):
     #research-button { color: #70e1c1; }
     #research-button:hover, #research-button:focus { background: #1a6077; color: #ffffff; }
     Screen.narrow #observer-bar Button { margin: 0; }
+    Screen.compact-controls #observer-bar {
+        layout: grid;
+        height: 7;
+        grid-size: 3 2;
+        grid-columns: 16 1fr 12;
+        grid-rows: 3 3;
+    }
+    Screen.compact-controls #observer-bar Button { width: 1fr; padding: 0; }
     #end-run-button { color: #ffb86b; }
     #monitor-exit-help { height: 1; padding: 0 1; color: #9ab0bf; }
 
@@ -2108,6 +2144,7 @@ class HypoloomVNextMonitor(App):
 
     def _set_responsive_layout(self, width: int) -> None:
         self.screen.set_class(width < self.NARROW_WIDTH, "narrow")
+        self.screen.set_class(width < 72, "compact-controls")
 
     def _render(self, snapshot: MonitorSnapshot) -> None:
         self._last_snapshot = snapshot

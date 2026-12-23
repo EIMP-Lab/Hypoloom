@@ -47,7 +47,7 @@ def inspect_target(root: Path, run: str, revision: int, *, timeout: float = 5) -
         raise ValueError("legacy_closure_inspection_unavailable") from exc
 
 
-def _compatible(root: Path, run: str) -> dict:
+def _compatible(root: Path, run: str, revision: int) -> dict:
     """Use the bundled types/schema; no initialization, migration or runtime substitution."""
     import hypoloom
     from hypoloom.state_store import StateStore, SCHEMA_VERSION
@@ -65,9 +65,9 @@ def _compatible(root: Path, run: str) -> dict:
                 "artifact_result_schema_version": "2", "sqlite_runtime_version": sqlite3.sqlite_version}
     if row is None or any(row.get(k) != v for k, v in expected.items()):
         raise ValueError("legacy_closure_bundle_incompatible")
-    # The supported administrative interfaces are present in the affected ACI 29
-    # bundles. Ordinary execution's environment/configuration pins are untouched.
-    if row["agent_aci_version"] != "29" or row["workflow_definition_version"] != "hypoloom-lifecycle-v11":
+    version = (row["agent_aci_version"], row["workflow_definition_version"])
+    local_cancel = version == ("51", "hypoloom-lifecycle-v13")
+    if not local_cancel and version != ("29", "hypoloom-lifecycle-v11"):
         raise ValueError("legacy_closure_bundle_unsupported")
     required = ("_cancel_run", "_recover_abandoned_attempts", "_reconcile_terminal_attempt_residue",
                 "_drive_stopping", "_agent_failure", "_finish_fake_agent")
@@ -79,8 +79,20 @@ def _compatible(root: Path, run: str) -> dict:
     config = json.loads(store.inspect("SELECT payload_json FROM workflow_transitions WHERE workflow_id=? AND revision=1", (run,))[0]["payload_json"])
     if row["research_contract_version"] != ("hypoloom-research-v12" if config.get("gpu_pool") else "hypoloom-research-v10"):
         raise ValueError("legacy_closure_contract_incompatible")
+    if local_cancel:
+        from hypoloom.pool_run_recovery import read_target
+        from hypoloom.research_pause import read_pause
+        target = read_target(root, run, revision, retire=True)
+        # ACI 51 skips report dispatch only for a local CANCEL. Do not
+        # take over an operator pause, a previous stop or unfinished execution.
+        if (not target["launch"] or target["state"] != ("STOPPING" if target["cancel_accepted"] else "ACTIVE")
+                or read_pause(store, run).requested
+                or store.inspect("SELECT 1 FROM workflow_human_decisions WHERE state='OPEN' LIMIT 1")
+                or store.list_attempts(kind="PROCESS", state="OPEN")
+                or any(t["state"] != "TERMINAL" for t in store.list_workflow_heads(run, "EXPERIMENT"))):
+            raise ValueError("legacy_closure_requires_stopped_subscription")
     return {"status": "ready", "run_id": run, "closure": "offline", "provider_calls": False,
-            "missing_final_report_state": "FAILED"}
+            "missing_final_report_state": "CANCELLED" if local_cancel else "FAILED"}
 
 
 def _archive_interrupted(host, request, binding):
@@ -132,7 +144,7 @@ def _archive_interrupted(host, request, binding):
         workspace.discard_papers()
 
 
-def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
+def _close_with_frozen_host(root: Path, run: str, revision: int, *, local_cancel: bool) -> dict:
     from hypoloom.workflow_host import WorkflowHost
     from hypoloom.agent_aci import AgentRequest
     from hypoloom.artifacts import ArtifactPublisher
@@ -148,19 +160,20 @@ def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
         permission_profile = "no-provider-or-process-execution"
 
         def invoke(self, request):
-            if request.command is not AgentCommand.FINAL_REPORT:
+            if local_cancel or request.command is not AgentCommand.FINAL_REPORT:
                 raise ValueError("legacy_closure_scientific_dispatch_forbidden")
             return None
 
     class ClosureHost(WorkflowHost):
         def _finish_fake_agent(self, request, raw):
-            if request.command is not AgentCommand.FINAL_REPORT:
+            if local_cancel or request.command is not AgentCommand.FINAL_REPORT:
                 raise ValueError("legacy_closure_scientific_dispatch_forbidden")
             self._agent_failure(request, AttemptTerminalReason.FAILED,
                 "original_provider_unavailable_during_reviewed_retirement", retryable=False)
 
         def _agent_failure(self, request, reason, code, *, retryable, details=None, owner_transition=True):
-            if reason is AttemptTerminalReason.LOST and (details or {}).get("session_recovery_error"):
+            if (reason is AttemptTerminalReason.LOST and (details or {}).get("session_recovery_error")
+                    and request.attempt_id not in self.agent_session_metadata):
                 observation = json.loads(self.store.get_attempt(request.attempt_id)["observation_json"])
                 binding = observation.get("session_binding")
                 if binding is not None:
@@ -171,14 +184,13 @@ def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
     store = StateStore(root)
     created = json.loads(store.inspect("SELECT payload_json FROM workflow_transitions WHERE workflow_id=? AND revision=1", (run,))[0]["payload_json"])
     devices = set()
-    for row in store.list_attempts(run_id=run):
-        if row["kind"] != "AGENT":
-            continue
+    # Only the older report-failure path needs to reconstruct capabilities.
+    for row in (() if local_cancel else store.list_attempts(run_id=run, kind="AGENT")):
         request = AgentRequest.from_dict(json.loads(row["observation_json"])["request"])
         for item in request.input_artifacts:
             if item.ref.endswith("--compute-capabilities"):
                 devices.update(g.uuid for g in ComputeCapabilities.from_bytes(item.content_bytes()).gpus)
-    pool = created.get("gpu_pool") or {}
+    pool = {} if local_cancel else created.get("gpu_pool") or {}
     host = ClosureHost(root, local_agent=UnavailableProvider(),
         compute_resources=LocalComputeResources(allowed_gpu_uuids=tuple(sorted(devices)),
             gpu_runtime_prefix=created["execution"]["runtime_prefix"] if devices else None),
@@ -189,6 +201,8 @@ def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
         host.publisher = ArtifactPublisher(root / "artifacts")
         head = host.store.latest_transition(run)
         if head["state"] not in {"COMPLETED", "FAILED", "CANCELLED"}:
+            if local_cancel and host._stop_disposition(run).value != "CANCELLED":
+                raise ValueError("legacy_closure_disposition_changed")
             response = host._cancel_run(retirement_request(run, revision))
             if response.status != "accepted":
                 raise ValueError("legacy_closure_cancellation_rejected")
@@ -203,6 +217,8 @@ def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
         audit = Oracle(host.store.database_path, root / "artifacts").audit(run)
         attempts = host.store.list_attempts(run_id=run)
         if (not audit.ok or audit.open_attempt_count or audit.pending_effect_count
+                or (local_cancel and (host.store.latest_transition(run)["state"] != "CANCELLED"
+                                      or audit.nonterminal_experiment_count or audit.owned_process_residue))
                 or any(a["process_group_id"] and process_group_exists(a["process_group_id"]) for a in attempts)):
             raise ValueError("legacy_closure_verification_failed")
         return {"status": "terminal", "run_id": run, "state": host.store.latest_transition(run)["state"],
@@ -215,21 +231,15 @@ def _close_with_frozen_host(root: Path, run: str, revision: int) -> dict:
 
 def _execute_locked(args) -> dict:
     from hypoloom.gpu_pool_lifecycle import _hold_controller
-    from hypoloom.pool_run_recovery import read_target, recovery_launch
+    from hypoloom.pool_run_recovery import read_target, offline_review
     root = Path(args.state_root)
     with ExitStack() as locks:
         descriptor = _hold_controller(root, locks)
         target = read_target(root, args.run_id, args.expected_revision, retire=True)
         if target["state"] in {"COMPLETED", "FAILED", "CANCELLED"}:
             return {"status": "terminal", "run_id": args.run_id, "state": target["state"]}
-        try:
-            recovery_launch(target)
-        except ValueError as exc:
-            if str(exc) != "original_recovery_launch_unavailable":
-                raise
-        else:
+        if offline_review(target, args.expected_revision) is None:
             raise ValueError("legacy_closure_not_required")
-        inspect_target(root, args.run_id, args.expected_revision)
         result = subprocess.run(frozen_argv(root, args.run_id, args.expected_revision, controller_fd=descriptor),
                                 pass_fds=(descriptor,), capture_output=True, text=True, timeout=300)
         value = json.loads(result.stdout)
@@ -249,7 +259,7 @@ def main(argv=None) -> int:
     root = Path(args.state_root)
     try:
         if args.action.startswith("_frozen_"):
-            result = _compatible(root, args.run_id)
+            result = _compatible(root, args.run_id, args.expected_revision)
             if args.action == "_frozen_execute":
                 if args.controller_fd is None or args.controller_fd < 3:
                     raise ValueError("legacy_closure_controller_required")
@@ -257,7 +267,8 @@ def main(argv=None) -> int:
                 if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
                     raise ValueError("legacy_closure_controller_mismatch")
                 fcntl.flock(args.controller_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                result = _close_with_frozen_host(root, args.run_id, args.expected_revision)
+                result = _close_with_frozen_host(root, args.run_id, args.expected_revision,
+                    local_cancel=result["missing_final_report_state"] == "CANCELLED")
         elif args.action == "execute":
             sandbox = shutil.which("bwrap")
             if not sandbox:

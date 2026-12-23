@@ -21,10 +21,10 @@ def idle_driver():
     components = [SimpleNamespace(component_id=role, owner_role=role, tier=SimpleNamespace(value="must"),
                                   dependencies=(), batch_pending=False, proposal_terminal=True)
                   for role in ("ml", "engineer", "math", "language")]
-    contract = SimpleNamespace(components=components)
+    contract = SimpleNamespace(components=components, document={})
     seen, snapshots, proposed = [], [], []
     driver = SimpleNamespace(
-        _batch_cursors={}, _tick_deadline=0, store=SimpleNamespace(total_changes=0, latest_transition=lambda _: {}),
+        _batch_cursors={}, request_errors={}, _tick_deadline=0, store=SimpleNamespace(total_changes=0, latest_transition=lambda _: {}),
         interaction=SimpleNamespace(priority_roles=lambda _: (), leader_round=lambda *_: None,
                                     debate=SimpleNamespace(designated_round=lambda *_: None)),
         _research_contract=lambda _: contract,

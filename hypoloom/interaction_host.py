@@ -202,18 +202,24 @@ class InteractionHost:
     def _debate_deferred(self, run_id, facts, *, observed_at):
         settings = self._settings(run_id).get("debate", {})
         interval, minimum = settings.get("min_interval_seconds", 0), settings.get("min_new_outcomes", 0)
+        from .dynamic_workflow import settings as workflow_settings
+        dynamic = workflow_settings(self.host._research_contract(run_id).document) is not None
+        if dynamic:
+            minimum = max(1, minimum)
         if not interval and not minimum:
             return None
         finished = [(row, event) for row, event in self._events(run_id)
             if event["action"] in {"debate_restarts_finished", "debate_failed", "debate_aborted"}]
-        if not finished:
+        if not finished and not dynamic:
             return None
-        row, event = finished[-1]
-        ended = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
-        if interval and observed_at < ended + interval:
+        row, event = finished[-1] if finished else (None, {"debate_id": None})
+        ended = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp() if row else None
+        if ended is not None and interval and observed_at < ended + interval:
             return {"reason": "cooldown", "debate_id": event["debate_id"], "available_after": ended + interval}
         added = {item["fact_id"] for item in facts if item["fact_type"] == "CanonicalOutcomeAccepted"
-            and ended < datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")).timestamp() <= observed_at} if minimum else set()
+            and (not dynamic or item["payload"]["outcome"] in {"SUCCESS", "CLEAN_REFUTATION"})
+            and (stamp := datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")).timestamp()) <= observed_at
+            and (ended is None or stamp > ended)} if minimum else set()
         if len(added) < minimum:
             return {"reason": "insufficient_new_outcomes", "debate_id": event["debate_id"],
                 "new_outcomes": len(added), "required": minimum}

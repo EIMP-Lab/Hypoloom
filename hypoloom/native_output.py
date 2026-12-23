@@ -160,13 +160,13 @@ def decode_output(text: str, schema: Mapping[str, Any]) -> dict[str, Any]:
     return _decode_output(text, _validator(schema))
 
 
-def _prepare_review_probe(report: dict[str, Any], repair_plan=None) -> None:
+def _prepare_review_probe(report: dict[str, Any], repair_plan=None, *, inherit_plan=False) -> None:
     """Restore the canonical probe field at the native tool boundary only."""
     verdict = report.get("verdict")
     probe = report.get("probe")
     if verdict in ("passed", "changes_required", "inconclusive"):
         if probe is not None and probe != "null":
-            raise ValueError("/probe: omit this field for " + verdict + "; only probe_required takes a probe")
+            raise ValueError("/probe: omit this field in a full " + verdict + " report. Only probe_required takes a probe.")
         report["probe"] = None
     elif verdict == "probe_required":
         # Some compatible tool transports stringify a nested argument. Unwrap
@@ -177,12 +177,19 @@ def _prepare_review_probe(report: dict[str, Any], repair_plan=None) -> None:
             except ValueError:
                 probe = None
         if not isinstance(probe, dict):
+            if inherit_plan and repair_plan:
+                raise ValueError("/probe: for probe_required include your repair now. Send nonempty probe.edits "
+                                 "or complete Python in probe.source. The Host retains checks, argv and timeout. "
+                                 "Wait for submit_review success before returning review_submitted.")
             raise ValueError('/probe: probe_required needs a JSON object at the top level of submit_review. '
                              'Inside probe supply source (complete Python text), argv=["python","verification/probe.py"], '
                              'numeric timeout_seconds and checks. Supply coverage alongside probe.')
         if "edits" in probe:
             from .verification_contract import apply_probe_edits
             probe = apply_probe_edits(repair_plan, probe)
+        if inherit_plan and repair_plan and ("source" in probe or "files" in probe):
+            # Only fill omissions. Explicit conflicts still reach the normal validator.
+            probe = {**{k: repair_plan[k] for k in ("checks", "argv", "timeout_seconds")}, **probe}
         # Some tool clients cannot represent arbitrary path keys. Only the
         # compact tool accepts this spelling. The stored report and the Stop
         # validator always see the original, fully checked file map.
@@ -192,11 +199,51 @@ def _prepare_review_probe(report: dict[str, Any], repair_plan=None) -> None:
             source = probe.pop("source")
             if not isinstance(source, str) or not source.strip():
                 raise ValueError("/probe/source: provide a nonempty Python source string")
-            probe["files"] = {"verification/probe.py": source}
+            files = dict(repair_plan["files"]) if inherit_plan and repair_plan else {}
+            if files and "verification/probe.py" not in files:
+                raise ValueError("/probe/source: use edits or files for a different probe entrypoint")
+            probe["files"] = {**files, "verification/probe.py": source}
         report["probe"] = probe
     if "coverage" in report and report["coverage"] is None:
         raise ValueError("/coverage: supply an object with covered and uncovered arrays. "
                          "During inspection use covered=[] and describe any gaps in uncovered.")
+
+
+def _review_amendment_hint(report, schema, error, *, repairing):
+    """Describe the shallow merge using only fixed messages and the current tool schema."""
+    verdict_schema = schema["properties"]["verdict"]
+    missing = sorted(set(schema.get("required", ())) - {"task_kind", "probe"} - report.keys())
+    hint = " Missing report fields: " + ", ".join(missing) + "." if missing else ""
+    available = "probe_required" in verdict_schema.get("enum", ["probe_required"])
+    if not available:
+        hint += " probe_required is unavailable in this review."
+    if report.get("probe") is not None:
+        if available and report.get("verdict") == "probe_required":
+            hint += " Omit probe in an amendment only to keep an already valid script. Never send empty source."
+        else:
+            hint += " Set probe=null in an amendment to clear the earlier probe."
+    findings = report.get("findings")
+    if isinstance(findings, list) and findings:
+        from .verification_contract import PROBE_REPAIR_BLOCKER
+        required = set(schema["properties"]["findings"]["items"]["required"])
+        absent = set()
+        blocker = False
+        for row in findings:
+            if isinstance(row, dict):
+                absent.update(required - row.keys())
+                blocker |= row.get("severity") == "blocker"
+        if absent:
+            hint += " Missing finding fields: " + ", ".join(sorted(absent)) + "."
+            if "followup_of" in absent:
+                hint += " Use followup_of=null for a new issue."
+        if repairing and blocker and report.get("verdict") == "probe_required" and PROBE_REPAIR_BLOCKER not in error:
+            hint += " " + PROBE_REPAIR_BLOCKER + "."
+    coverage = report.get("coverage")
+    rows = coverage.get("covered") if isinstance(coverage, dict) else None
+    if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get("check_ids"), list)
+                                      and len(row["check_ids"]) > 1 for row in rows):
+        hint += " For Profile checks use one ID per row in coverage.covered and cite each observation separately."
+    return hint
 
 
 def _encode(document: Any) -> bytes:
@@ -238,6 +285,7 @@ class NativeOutputValidator:
                  deadline_at: float, diagnostics: RuntimeDiagnostics | None = None,
                  acceptance_smoke: bool = False, measurement_smoke: bool = False,
                  semantic_examples: bool = False, seed_files: Mapping[str, bytes] | None = None,
+                 require_threshold_examples: bool = False,
                  measurement_examples_required: bool = False,
                  design_implementation: bool = False, design_checkpoints: bool = False,
                  parser_source_root: Path | None = None, parser_smoke_max_bytes: int | None = None,
@@ -247,11 +295,13 @@ class NativeOutputValidator:
                  context_notice: Callable[[], str | None] | None = None,
                  structured_submission: bool = False, compact_review: bool = False,
                  verdict_scoped_review: bool = False, authoring_progress: bool = False,
-                 probe_repair_plan=None, review_edits: bool = False,
-                 draft_check: bool = False, soft_wall_seconds: float | None = None,
+                 probe_repair_plan=None, review_edits: bool = False, dynamic_review: bool = False,
+                 draft_check: bool = False, proposal_submission: bool = False, soft_wall_seconds: float | None = None,
                  invocation_wall_seconds: float | None = None) -> None:
         if compact_review and not structured_submission:
             raise ValueError("compact review requires structured submission")
+        if proposal_submission and (structured_submission or draft_check):
+            raise ValueError("proposal preparation belongs to a dedicated synthesis invocation")
         if acceptance_smoke and measurement_smoke:
             raise ValueError("a node authors either the common or the local parser")
         if (acceptance_smoke or measurement_smoke) and parser_source_root is None:
@@ -299,6 +349,7 @@ class NativeOutputValidator:
         self.design_implementation = design_implementation
         self.diagnostics = diagnostics
         self.semantic_examples = semantic_examples
+        self.require_threshold_examples = require_threshold_examples
         self.measurement_examples_required = measurement_examples_required
         self.seed_files = seed_files
         self.acceptance_smoke = acceptance_smoke
@@ -308,10 +359,12 @@ class NativeOutputValidator:
         self.final_report_check = final_report_check
         self.context_notice = context_notice
         self.structured_submission = structured_submission
+        self.proposal_submission = proposal_submission
         self.compact_review = compact_review
         self.verdict_scoped_review = verdict_scoped_review
         self._probe_repair_plan = probe_repair_plan
         self._review_edits = review_edits
+        self._dynamic_review = dynamic_review
         self._rejected_review = None
         self._prepared = False
         self.parser_source_root = parser_source_root
@@ -387,6 +440,12 @@ class NativeOutputValidator:
             self.diagnostics.event("native_output_validation_error", message=message)
 
     def _dispatch(self, document: Any) -> dict[str, Any]:
+        if isinstance(document, dict) and document.get("operation") == "prepare_proposal":
+            if (not self.proposal_submission or set(document) != {"session_id", "operation", "text"}
+                    or document.get("session_id") != self.session_id or not isinstance(document.get("text"), str)):
+                return {"prepared": False, "error": "proposal preparation is unavailable for this session"}
+            return self._validate({"session_id": self.session_id, "last_assistant_message": document["text"]},
+                                  prepare=True)
         if isinstance(document, dict) and document.get("operation") == "check_draft":
             if (not self.draft_check or set(document) != {"session_id", "operation", "text"}
                     or document.get("session_id") != self.session_id or not isinstance(document.get("text"), str)):
@@ -509,6 +568,18 @@ class NativeOutputValidator:
                 if prepare and self.compact_review:
                     validation_stage = "output_schema"
                     report = _decode(text)
+                    fields = self._validator.schema["properties"]
+                    task_kind = fields["typed_candidate"]["properties"]["task_kind"]["const"]
+                    effect = fields["declared_effects"]["items"]["properties"]["effect"]["const"]
+                    if self._dynamic_review and isinstance(report, dict):
+                        # A client may echo the Stop schema instead of the compact tool schema.
+                        # Unwrap only the exact Host-owned constants. Never discard another effect.
+                        if (set(report) == {"typed_candidate", "declared_effects"}
+                                and report["declared_effects"] == [{"effect": effect}]
+                                and isinstance(report["typed_candidate"], dict)):
+                            report = report["typed_candidate"]
+                        if report.get("task_kind") == task_kind:
+                            report.pop("task_kind")
                     if not isinstance(report, dict) or {"task_kind", "typed_candidate", "declared_effects"} & report.keys():
                         raise ValueError("submit_review takes report fields directly; omit task_kind, typed_candidate and declared_effects")
                     if self._review_edits:
@@ -525,19 +596,19 @@ class NativeOutputValidator:
                             raise ValueError("Expanded report exceeds the submission limit")
                         draft = raw
                     if self.verdict_scoped_review:
-                        _prepare_review_probe(report, self._probe_repair_plan)
-                    fields = self._validator.schema["properties"]
-                    task_kind = fields["typed_candidate"]["properties"]["task_kind"]["const"]
-                    effect = fields["declared_effects"]["items"]["properties"]["effect"]["const"]
+                        _prepare_review_probe(report, self._probe_repair_plan, inherit_plan=self._dynamic_review)
                     text = _encode({"typed_candidate": {"task_kind": task_kind, **report},
                                     "declared_effects": [{"effect": effect}]}).decode().rstrip("\n")
                     if len(text.encode()) > self.max_request_bytes:
                         raise ValueError("Expanded review exceeds the submission limit")
-                selector = _decode(text) if not prepare and self.structured_submission else None
-                if isinstance(selector, dict) and set(selector) == {"review_submitted"} and selector["review_submitted"] is True:
+                selector = _decode(text) if not prepare and (self.structured_submission or self.proposal_submission) else None
+                selection = "proposal_submitted" if self.proposal_submission else "review_submitted"
+                if isinstance(selector, dict) and set(selector) == {selection} and selector[selection] is True:
                     # A file alone is not a completed invocation. Only this
                     # session's latest successful preparation can be selected.
                     if not prepared:
+                        if self.proposal_submission:
+                            raise ValueError("no prepared proposal in this invocation")
                         raise ValueError("no prepared review; call submit_review with the complete output")
                     text = self._read_output()
                     selected_prepared = True
@@ -575,7 +646,8 @@ class NativeOutputValidator:
                     if not (not submitted and resources.get("resource_blocked")):
                         validate_execution_completion(latest.get("state"),
                             waiting_for=output.get("typed_candidate", {}).get("waiting_for_experiment_id"),
-                            latest_experiment_id=latest.get("exp_id"), can_handoff=latest.get("can_handoff", False))
+                            latest_experiment_id=latest.get("exp_id"), can_handoff=latest.get("can_handoff", False),
+                            time_limited=not submitted and bool(resources.get("submission_time_limit")))
                 if self.acceptance_smoke or self.measurement_smoke:
                     key = "acceptance" if self.acceptance_smoke else "measurement"
                     label = "common" if self.acceptance_smoke else "local C5"
@@ -585,6 +657,7 @@ class NativeOutputValidator:
                         smoke = parser_smoke(text,
                             source_root=self.parser_source_root, test_root=self.socket_path.parent,
                             semantic_examples=self.semantic_examples, seed_files=self.seed_files,
+                            require_threshold_examples=self.require_threshold_examples,
                             measurement_examples_required=self.measurement_examples_required,
                             **({"record_check_failure": True} if self.design_checkpoints else {}),
                             declaration_key=key, timeout_seconds=_remaining(self.deadline_at),
@@ -607,6 +680,14 @@ class NativeOutputValidator:
             except ValueError as exc:
                 error = str(exc)
                 hint = getattr(exc, "correction_hint", "")
+                if (draft and isinstance(exc, _SchemaMismatch) and exc.field == "/typed_candidate"
+                        and exc.constraint == "additionalProperties"):
+                    # A top-level merge cannot delete the rejected key. Never
+                    # silently drop it or invite an amendment that must fail.
+                    draft = None
+                    allowed = fields["typed_candidate"]["properties"].keys() - {"task_kind"}
+                    hint = (" Resubmit a complete report without amend_rejection. Use only these top-level "
+                            f"submit_review fields {json.dumps(sorted(allowed))}.")
                 if validation_stage == "json_decode" and isinstance(exc, _SchemaMismatch):
                     validation_stage = "output_schema"
                 if self.design_checkpoints:
@@ -664,14 +745,26 @@ class NativeOutputValidator:
                     "ordinal": ordinal, "error": recorded_error, **failure_source})
             _remaining(self.deadline_at)
             if prepare:
+                if self.proposal_submission:
+                    if error is None:
+                        return {"prepared": True, "next": 'Finish with {"proposal_submitted":true}.'}
+                    return {"prepared": False, "error": error + hint,
+                            "remaining_corrections": self.max_failed_validations - self._rejected}
                 if error is not None and draft and self._rejected < self.max_failed_validations:
                     self._rejected_review = draft
                     hint += (f" In submit_review use amend_rejection={ordinal} with only the changed top-level "
                              "fields, or resubmit a complete report.")
+                    if self._dynamic_review:
+                        hint += _review_amendment_hint(report, fields["typed_candidate"], error,
+                                                      repairing=bool(self._probe_repair_plan))
                 return {"prepared": error is None, **({"error": error + hint,
                     "remaining_corrections": self.max_failed_validations - self._rejected} if error is not None else {
                     "next": 'Finish with {"review_submitted":true}; Stop will revalidate the prepared review. This is not scientific acceptance.'})}
             if error is not None and self._rejected < self.max_failed_validations:
+                if self.proposal_submission:
+                    return {"decision": "block", "reason": error + hint +
+                        ". Serialize the complete response with json.dump. Run python3 /runtime/native_output.py "
+                        '--prepare-proposal /tmp/proposal.json and on success finish with {"proposal_submitted":true}.'}
                 return {"decision": "block", "reason": error + hint + (
                     ". Correct the complete output using submit_review, then finish with {\"review_submitted\":true}."
                     if self.structured_submission else
@@ -753,8 +846,10 @@ class NativeOutputValidator:
 
 def parser_smoke(text: str, *, source_root: Path, test_root: Path, timeout_seconds: float,
                  max_bytes: int, declaration_key: str = "acceptance", semantic_examples: bool = True,
+                 require_threshold_examples: bool = False,
                  seed_files: Mapping[str, bytes] | None = None,
                  measurement_examples_required: bool = False, captured_files: Mapping[str, bytes] | None = None,
+                 required_negative_case: str | None = None, local_negative_unit: str | None = None,
                  cancel_event: threading.Event | None = None,
                  case_verified: Callable[[int], None] | None = None, record_check_failure: bool = False) -> dict[str, Any] | None:
     """Snapshot declared fixtures and use the production parser environment.
@@ -797,8 +892,25 @@ def parser_smoke(text: str, *, source_root: Path, test_root: Path, timeout_secon
                     content = captured_files[name]
                 remaining -= len(content)
                 if remaining < 0:
-                    raise ValueError("parser source and smoke fixtures exceed the output byte budget")
+                    available = remaining + len(content)
+                    raise ValueError(f"{name}: parser source and smoke fixtures exceed the output byte budget. "
+                                     f"Only {available} of {max_bytes} bytes remain for this and subsequent files. "
+                                     "Keep every required case. Use small representative inputs in smoke/ and "
+                                     "work/cases/<case>/ for the same parser.")
                 return content
+
+            def compare_shared(case, raw_result, expected):
+                actual = normalize_shared_observation(raw_result, contract)
+                if actual == expected:
+                    return
+                for section in ("measurements", "checks", "diagnostics"):
+                    left, right = actual.get(section, {}), expected.get(section, {})
+                    for field in sorted(left.keys() | right.keys()):
+                        if left.get(field) != right.get(field):
+                            raise ValueError(f"case {case}: actual parser observation differs at {section}.{field}. "
+                                             f"Expected {right.get(field, 'missing')}, observed {left.get(field, 'missing')}. "
+                                             "Recheck the raw input and parser against the declared rule.")
+                raise ValueError(f"case {case}: actual parser observation differs from the expected observation")
 
             files = {name: read(name) for name in contract.parser_files}
             def run_case(case, raw, expected, ordinal):
@@ -816,7 +928,8 @@ def parser_smoke(text: str, *, source_root: Path, test_root: Path, timeout_secon
                     with (Path(prepared.process_request.cwd) / "stderr.log").open("rb") as log:
                         log.seek(0, os.SEEK_END); log.seek(max(0, log.tell() - 1536))
                         detail = log.read().decode(errors="replace")
-                    raise ValueError(result.error + (": " + detail if detail else ""))
+                    label = f"case {case}: " if expected and declaration_key == "measurement" else ""
+                    raise ValueError(label + result.error + (": " + detail if detail else ""))
                 if expected:
                     if declaration_key == "measurement":
                         try:
@@ -835,15 +948,19 @@ def parser_smoke(text: str, *, source_root: Path, test_root: Path, timeout_secon
                             mismatched = [unit for unit in readings if readings[unit] != expected[0][unit]]
                             raise ValueError(f"case {case}: expected metric_value {expected[1]}, observed {score}; "
                                              f"check absolute value/baseline in {', '.join(mismatched)}")
-                    elif normalize_shared_observation(result.raw_result, contract) != expected[0]:
-                        raise ValueError(f"case {case}: actual parser observation differs from the expected observation")
+                    else:
+                        compare_shared(case, result.raw_result, expected[0])
                 return result.raw_result
 
             cases = {}
             if declaration_key == "measurement" and measurement_examples_required:
-                cases = measurement_examples(read(MEASUREMENT_CASES), contract)
-            if declaration_key == "acceptance" and semantic_examples and (source_root / CASES).exists():
+                cases = measurement_examples(read(MEASUREMENT_CASES), contract, required_negative_case=required_negative_case,
+                                             local_negative_unit=local_negative_unit)
+            if declaration_key == "acceptance" and (require_threshold_examples or semantic_examples and (source_root / CASES).exists()):
                 cases = examples(read(CASES), contract)
+                if require_threshold_examples:
+                    from .shared_acceptance import check_threshold_examples
+                    check_threshold_examples(contract, cases)
             # Keep exact bytes for comparison so unchanged seed cases run only once.
             completed = {}
             baseline = None
@@ -859,8 +976,7 @@ def parser_smoke(text: str, *, source_root: Path, test_root: Path, timeout_secon
                 for i, (case, expected) in enumerate(examples(seed_files[CASES], contract).items(), len(completed)):
                     raw = {name: seed_files[fixture_path(case, name)] for name in contract.raw_artifacts}
                     if case in completed and completed[case][0] == raw:
-                        if normalize_shared_observation(completed[case][1], contract) != expected[0]:
-                            raise ValueError(f"seed case {case}: actual parser observation differs")
+                        compare_shared(f"seed/{case}", completed[case][1], expected[0])
                     else:
                         run_case("seed/" + case, raw, expected, i)
                     if case_verified is not None:
@@ -915,7 +1031,18 @@ def _call_endpoint(socket_path: str, document: dict[str, Any], *,
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(_remaining(deadline))
         connection.connect(socket_path)
-        connection.sendall(payload)
+        try:
+            connection.sendall(payload)
+        except BrokenPipeError as exc:
+            # An expired validator may have sent its rejection and closed
+            # before this write. An unsent request can never be accepted.
+            try:
+                early = _decode(_read_line(connection, max_request_bytes, deadline))
+            except (ValueError, OSError):
+                raise exc
+            if isinstance(early, dict) and early.get("ok") is False and isinstance(early.get("error"), str):
+                raise ValueError(early["error"]) from exc
+            raise
         response = _decode(_read_line(connection, max_request_bytes, deadline))
     if not isinstance(response, dict) or response.get("ok") is not True:
         raise ValueError(response.get("error", "native output validator rejected the request")
@@ -942,7 +1069,7 @@ def _read_stdin(maximum: int, deadline: float) -> bytes:
 def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
                       max_request_bytes: int, timeout_seconds: float, compact_review: bool = False,
                       verdict_scoped_review: bool = False, probe_repair: bool = False,
-                      review_edits: bool = False) -> int:
+                      review_edits: bool = False, dynamic_review: bool = False) -> int:
     # Both modules are mounted read-only for the standalone stdlib bridge.
     if __package__:
         from .host_tools_server import serve_mcp
@@ -970,7 +1097,10 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
                         "description": "For multiple files map each verification/ path to its complete source string."}},
                 "required": [key for key in probe["required"] if key != "files"]}
             schema["required"].remove("probe")
-            if probe_repair:
+            if dynamic_review and "probe_required" not in schema["properties"]["verdict"]["enum"]:
+                schema["properties"]["probe"] = {
+                    "type": "null", "description": "Omit this field. Use null to clear a rejected draft's probe."}
+            elif probe_repair:
                 spec = schema["properties"]["probe"]
                 spec["description"] += " For a local repair of the current probe, supply only edits. Host retains all checks, argv and timeout."
                 spec["properties"]["edits"] = {"type": "array", "minItems": 1, "maxItems": 64,
@@ -979,6 +1109,14 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
                             "path": {"type": "string"}, "old": {"type": "string", "minLength": 1},
                             "new": {"type": "string"}}}}
                 spec["anyOf"] = [{"required": spec.pop("required")}, {"required": ["edits"]}]
+                if dynamic_review:
+                    schema["properties"]["verdict"]["description"] = (
+                        "For probe_required include your repair in this submission as probe.edits or probe.source. "
+                        "Other verdicts omit probe.")
+                    spec["description"] = ("Use edits or replacement source to repair the current probe. "
+                        "Omit checks, argv and timeout_seconds to retain the admitted plan. "
+                        "Omit probe entirely unless verdict is probe_required.")
+                    spec["anyOf"] = [{"required": [key]} for key in ("source", "files", "edits")]
             if review_edits:
                 schema["properties"]["amend_rejection"] = {"type": "integer", "minimum": 1,
                     "description": "After rejection only, use the returned ordinal with the changed top-level fields."}
@@ -1006,10 +1144,11 @@ def serve_review_tool(socket_path: str, *, schema_path: str, session_id: str,
 
 
 def main() -> int:
-    if sys.argv[1:2] == ["--check-draft"]:
+    if sys.argv[1:2] in (["--check-draft"], ["--prepare-proposal"]):
+        proposal = sys.argv[1] == "--prepare-proposal"
         parser = argparse.ArgumentParser(description="Check a draft through this attempt's Host validator")
-        parser.add_argument("--check-draft", required=True, type=Path)
-        path = parser.parse_args().check_draft
+        parser.add_argument(sys.argv[1], required=True, type=Path, dest="path")
+        path = parser.parse_args().path
         try:
             limit = int(os.environ["HYPOLOOM_DRAFT_MAX_BYTES"])
             if not path.is_file() or not 0 < path.stat().st_size <= limit:
@@ -1019,13 +1158,14 @@ def main() -> int:
             if len(raw) > limit:
                 raise ValueError("draft exceeds the output budget")
             result = _call_endpoint("/output-validation.sock",
-                {"operation": "check_draft", "session_id": os.environ["HYPOLOOM_DRAFT_SESSION"],
+                {"operation": "prepare_proposal" if proposal else "check_draft",
+                 "session_id": os.environ["HYPOLOOM_DRAFT_SESSION"],
                  "text": raw.decode("utf-8")}, max_request_bytes=max(4 * 1024 * 1024, limit * 2),
                 timeout_seconds=30)
         except (KeyError, OSError, ValueError) as exc:
-            result = {"valid": False, "error": str(exc)}
+            result = {"prepared" if proposal else "valid": False, "error": str(exc)}
         sys.stdout.buffer.write(_encode(result))
-        return 0 if result.get("valid") is True else 1
+        return 0 if result.get("prepared" if proposal else "valid") is True else 1
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", required=True)
     parser.add_argument("--max-bytes", type=int, required=True)
@@ -1036,6 +1176,7 @@ def main() -> int:
     parser.add_argument("--verdict-scoped-review", action="store_true")
     parser.add_argument("--probe-repair", action="store_true")
     parser.add_argument("--review-edits", action="store_true")
+    parser.add_argument("--dynamic-review", action="store_true")
     parser.add_argument("--output-schema")
     parser.add_argument("--session-id")
     arguments = parser.parse_args()
@@ -1049,7 +1190,8 @@ def main() -> int:
                 session_id=arguments.session_id, max_request_bytes=arguments.max_bytes,
                 timeout_seconds=arguments.timeout_seconds, compact_review=arguments.compact_review,
                 verdict_scoped_review=arguments.verdict_scoped_review,
-                probe_repair=arguments.probe_repair, review_edits=arguments.review_edits)
+                probe_repair=arguments.probe_repair, review_edits=arguments.review_edits,
+                dynamic_review=arguments.dynamic_review)
         deadline = time.monotonic() + arguments.timeout_seconds
         hook = _decode(_read_stdin(arguments.max_bytes, deadline))
         if not isinstance(hook, dict):

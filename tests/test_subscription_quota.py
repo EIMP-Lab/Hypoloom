@@ -20,9 +20,8 @@ from hypoloom.research_pause import read_pause
 from hypoloom.subscription_quota import agy_windows, claude_windows, codex_windows, probe, validated, window
 from hypoloom.tui import _quota_lines
 from test_provider_modes import registry
-from test_research_pause import RUN, control, status
-
-pytest_plugins = ("test_research_pause",)
+from test_expert_roster import bindings as bindings
+from test_research_pause import RUN, control, running as running, status
 
 
 def agy(remaining=0):

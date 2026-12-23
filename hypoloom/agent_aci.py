@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
@@ -1317,9 +1318,7 @@ def validate_postflight(
         and _is_literature_main(request.task_context)
     )
     if request.command is AgentCommand.PROPOSE_HYPOTHESIS or synthesis:
-        hypotheses = tuple(item.candidate for item in candidate.hypotheses) if isinstance(candidate, HypothesisSetCandidate) else (candidate,)
-        for hypothesis in hypotheses:
-            _validate_hypothesis_owner(request, hypothesis, synthesis=synthesis)
+        _validate_proposals(request, candidate, synthesis=synthesis)
     elif request.command in {
         AgentCommand.DRAFT_EXPERIMENT_SPEC,
         AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT,
@@ -1418,6 +1417,10 @@ def validate_postflight(
         if iteration != (candidate.iteration_disposition is not None):
             raise AgentACIError("task_candidate_mismatch", "only ACI14 result analysis requires iteration_disposition")
         if candidate.iteration_disposition is IterationDisposition.ITERATE:
+            from .stage_progress import request_flow
+            if request_flow(request).get("stage_transition"):
+                raise AgentACIError("invalid_iteration_input", "The positive local stage is complete. Return "
+                    "COMPLETE and propose the next stage through a child hypothesis after adjudication.")
             _validate_iteration_input(request, candidate)
         if (
             update
@@ -1516,11 +1519,14 @@ def execution_handoff(observation: Mapping[str, Any]) -> str | None:
 
 
 def validate_execution_completion(latest_state: str | None, *, waiting_for: str | None = None,
-                                  latest_experiment_id: str | None = None, can_handoff: bool = False) -> None:
+                                  latest_experiment_id: str | None = None, can_handoff: bool = False,
+                                  time_limited: bool = False) -> None:
     """Share terminal completion and one-time handoff validation with native Stop."""
     if waiting_for is not None:
         if waiting_for != latest_experiment_id or not can_handoff:
             raise AgentACIError("invalid_candidate", "handoff requires the latest owned experiment without a prior accepted handoff")
+        return
+    if latest_experiment_id is None and latest_state is None and time_limited:
         return
     if latest_state != "TERMINAL":
         guidance = ("Submit an experiment first." if latest_state is None else
@@ -1555,6 +1561,18 @@ def _parse_experiment_submission(
         optional.add("reuse_experiments")
     if request.schema_version >= SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION:
         optional.add("entrypoint_smoke")
+    if "estimated_runtime_seconds" in arguments:
+        from .stage_progress import request_flow
+        if "time_budget" in request_flow(request):
+            optional.add("estimated_runtime_seconds")
+            optional.add("runtime_estimate_basis")
+            if "runtime_estimate_basis" in arguments:
+                basis = arguments["runtime_estimate_basis"]
+                if not isinstance(basis, str) or not basis.strip() or len(basis) > 1024 or "\0" in basis:
+                    raise AgentACIError("invalid_budget", "runtime_estimate_basis requires 1..1024 characters of timing evidence")
+            estimate = arguments["estimated_runtime_seconds"]
+            if type(estimate) not in (float, int) or not 0 < estimate < float("inf"):
+                raise AgentACIError("invalid_budget", "estimated_runtime_seconds must be finite and positive")
     _strict_keys(arguments, required | optional, "experiment submission", optional=optional)
     if "entrypoint_smoke" in arguments:
         from .verification_probe import validate_entrypoint_smoke
@@ -1651,14 +1669,22 @@ def request_digest(request: AgentRequest) -> str:
     return hashlib.sha256(request.to_json()).hexdigest()
 
 
+def _acceptance_config(request: AgentRequest) -> dict:
+    if request.schema_version < SHARED_ACCEPTANCE_ACI_SCHEMA_VERSION: return {}
+    configs = [item for item in request.input_artifacts if item.ref.endswith(("--grounding-config", "--expert-config"))]
+    if not configs: return {}
+    if len(configs) != 1: raise AgentACIError("invalid_schema", "acceptance requires one node configuration")
+    return _json_object(configs[0].content_bytes(), "node configuration")
+
+
 def grounding_acceptance_request(request: AgentRequest) -> bool:
     """Read the explicit commission mode from existing frozen request inputs."""
-    if request.schema_version < SHARED_ACCEPTANCE_ACI_SCHEMA_VERSION: return False
-    configs = [item for item in request.input_artifacts if item.ref.endswith(("--grounding-config", "--expert-config"))]
-    if not configs: return False
-    if len(configs) != 1: raise AgentACIError("invalid_schema", "acceptance requires one node configuration")
-    value = _json_object(configs[0].content_bytes(), "node configuration")
-    return value.get("goal", {}).get("evaluation") == {"mode": "grounding"}
+    return _acceptance_config(request).get("goal", {}).get("evaluation") == {"mode": "grounding"}
+
+
+def threshold_examples_required(request: AgentRequest) -> bool:
+    return (request.command.value == "GROUNDING" and request.schema_version >= 43
+            and _acceptance_config(request).get("require_threshold_examples") is True)
 
 
 def validate_goal_preflight(request, scope, argv, files):
@@ -1677,6 +1703,9 @@ def validate_goal_preflight(request, scope, argv, files):
 
 def _validate_evaluation_scope(request: AgentRequest, candidate: ExperimentSpecCandidate) -> None:
     if grounding_acceptance_request(request):
+        from .stage_progress import validate_stage_scope
+        validate_stage_scope(request, candidate.evaluation_scope, candidate.execution_argv,
+                             candidate.measurement.parser_argv if candidate.measurement else None)
         if candidate.evaluation_scope not in {"LOCAL", "GOAL"}:
             raise AgentACIError("invalid_candidate", "commissioned experiments must select LOCAL or GOAL evaluation")
     elif candidate.evaluation_scope is not None:
@@ -1724,6 +1753,14 @@ def _validate_measurement_version(request: AgentRequest, measurement: Scientific
     if measurement is None: return
     if request.schema_version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION:
         from .measurement_contract import validate_parser_entrypoint
+        from .stage_progress import request_flow
+        if units := request_flow(request).get("local_all_of"):
+            evidence = measurement.evidence
+            if evidence is None or evidence.reduction != "WORST" or not set(units).issubset(evidence.units):
+                raise AgentACIError("invalid_candidate",
+                    f"Each LOCAL measurement requires evidence.units including {json.dumps(units, ensure_ascii=False)} "
+                    "and reduction WORST. Put repeated observations inside evidence.replicates. "
+                    "Keep every mandatory condition in the score, including valid adverse outcomes.")
         try:
             validate_parser_entrypoint(measurement.parser_argv, measurement.parser_files)
         except ValueError as exc:
@@ -1741,6 +1778,68 @@ def _validate_measurement_version(request: AgentRequest, measurement: Scientific
         raise AgentACIError("wrong_schema_version", "explicit measurement success_operator requires ACI33")
 
 
+def check_staged_metric_name(request, name):
+    """Exclude explicit GOAL test metrics from new staged LOCAL work."""
+    from .stage_progress import request_flow
+
+    def tokens(value):
+        return re.findall(r"[^\W_]+", value.casefold())
+
+    local = tokens(name)
+    ref = request.run_id + "--shared-acceptance"
+    if ("test" not in local or ref not in request.immutable_context_refs
+            or not request_flow(request).get("require_staged_goal")):
+        return
+    for item in request.input_artifacts:
+        if item.ref != ref:
+            continue
+        for criterion in json.loads(item.content_bytes())["acceptance"]["criteria"]:
+            parts = tokens(criterion["name"])
+            if "test" not in parts[:-1]:
+                continue
+            suffix = parts[parts.index("test"):]
+            if any(local[i:i + len(suffix)] == suffix for i, part in enumerate(local) if part == "test"):
+                raise AgentACIError("invalid_candidate",
+                    f"LOCAL metric {name!r} repeats the test score from GOAL criterion {criterion['name']!r}. "
+                    "Use validation data for the claim, metric and parse rule. If already frozen, "
+                    "stop this branch and propose a new hypothesis. "
+                    "Reserve held-out scoring for GOAL. Renaming a test measurement does not change its split.")
+
+
+def validate_staged_proposal_draft(request, raw):
+    """Use the same staged checks while a synthesis draft is still editable."""
+    from .stage_progress import request_flow
+    if _is_hypothesis_synthesis(request):
+        flow = request_flow(request)
+        if flow.get("local_all_of") or flow.get("require_staged_goal"):
+            hypotheses = _validate_proposals(request, _candidate(request, raw), synthesis=True)
+            if flow.get("require_staged_goal"):
+                from .evaluator_examples import MEASUREMENT_CASES
+                for proposal in hypotheses:
+                    if measurement := proposal.measurement:
+                        check_staged_metric_name(request, measurement.metric.name)
+                        for group in ("raw_artifacts", "parser_files"):
+                            for path in getattr(measurement, group):
+                                if path == MEASUREMENT_CASES or path.startswith(("smoke/", "work/cases/")):
+                                    raise AgentACIError("invalid_candidate",
+                                        f"Reserve {MEASUREMENT_CASES}, smoke/ and work/cases/ for predeclared known answers. "
+                                        f"Remove {path!r} from {group}. Declare the experiment's actual outputs as "
+                                        "raw_artifacts. The Host adds the fixture directory to each output path.")
+            return True
+    return False
+
+
+def _validate_proposals(request, candidate, *, synthesis):
+    hypotheses = tuple(item.candidate for item in candidate.hypotheses) if isinstance(candidate, HypothesisSetCandidate) else (candidate,)
+    for hypothesis in hypotheses:
+        _validate_hypothesis_owner(request, hypothesis, synthesis=synthesis)
+    if synthesis:
+        from .stage_progress import request_flow, validate_successor
+        if progress := request_flow(request).get("stage_transition"):
+            validate_successor(progress, hypotheses)
+    return hypotheses
+
+
 def _validate_hypothesis_owner(request: AgentRequest, candidate: HypothesisCandidate, *, synthesis: bool) -> None:
     if candidate.component_id != request.component_id:
         raise AgentACIError("component_id_mismatch", f"{candidate.component_id!r} != {request.component_id!r}")
@@ -1751,6 +1850,16 @@ def _validate_hypothesis_owner(request: AgentRequest, candidate: HypothesisCandi
         parents = _synthesis_parent_hypothesis_ids(request)
         if candidate.parent_hypothesis_id not in parents or (candidate.relation is None) != (parents == (None,)):
             raise AgentACIError("hypothesis_lineage_mismatch", "synthesis must match its exact bound hypothesis lineage")
+        from .stage_progress import request_flow
+        flow = request_flow(request)
+        if flow.get("require_staged_goal"):
+            progress = flow.get("stage_transition")
+            evidence = candidate.measurement.evidence if candidate.measurement else None
+            selected = progress and candidate.parent_hypothesis_id == progress["hypothesis_id"]
+            if not evidence and not (selected and progress["next_stage"] == "GOAL" and not candidate.measurement):
+                raise AgentACIError("invalid_candidate", "Use SCREENING evidence before confirmation and GOAL.")
+            if evidence and evidence.stage != "SCREENING" and not selected:
+                raise AgentACIError("invalid_candidate", "New hypotheses must start with SCREENING.")
 
 
 def _validate_iteration_input(request: AgentRequest, candidate: ExpertLoopCandidate) -> None:
@@ -2259,13 +2368,45 @@ def hypothesis_update_current_assessment(
         return None
 
 
+def _check_batch_context(value: Mapping[str, Any], label: str) -> None:
+    """The same Host context travels from adjudication through an unselected revision."""
+    optional = {"submission_time_limits", "design_repairs"}
+    _strict_keys(value, {"batch_command_id", "cycle", "chains", "terminal_tips", "selected_tip"} | optional,
+                 label, optional=optional)
+    chains = _mapping(value["chains"], "batch chains")
+    if "submission_time_limits" in value:
+        limits = _mapping(value["submission_time_limits"], "submission time limits")
+        if not limits or not limits.keys() <= chains.keys():
+            raise AgentACIError("invalid_batch_context", "time limits must belong to this batch")
+        windows = {"submit_seconds", "training_seconds", "process_seconds", "prelaunch_seconds"}
+        numbers = {"estimated_runtime_seconds", "observed_at"}
+        for limit in limits.values():
+            _strict_keys(_mapping(limit, "submission time limit"), windows | numbers, "submission time limit")
+            if (any(type(limit[k]) is not int or limit[k] < 0 for k in windows)
+                    or any(type(limit[k]) not in (int, float) or not 0 < limit[k] < math.inf for k in numbers)
+                    or limit["training_seconds"] != max(0, limit["process_seconds"] - limit["prelaunch_seconds"])
+                    or limit["submit_seconds"] > limit["process_seconds"]
+                    or limit["estimated_runtime_seconds"] <= limit["training_seconds"]):
+                raise AgentACIError("invalid_batch_context", "inconsistent submission time limit")
+    if "design_repairs" in value:
+        repairs = value["design_repairs"]
+        if not isinstance(repairs, list) or not repairs:
+            raise AgentACIError("invalid_batch_context", "expected nonempty design repairs")
+        for item in repairs:
+            _strict_keys(_mapping(item, "design repair"), {"chain", "attempt_id", "check"}, "design repair")
+            _text(item["chain"], "repair chain")
+            _text(item["attempt_id"], "repair attempt")
+            if item["chain"] not in chains or not _mapping(item["check"], "failed design check"):
+                raise AgentACIError("invalid_batch_context", "design repair must identify its own failed check")
+
+
 def _batch_selected_hypothesis(request: AgentRequest) -> str | None:
     ref = request.command_id + "--batch-context"
     items = [item for item in request.input_artifacts if item.ref == ref and item.media_type == "application/json"]
     if len(items) != 1 or ref not in request.immutable_context_refs:
         raise AgentACIError("invalid_batch_context", "ACI14 update requires its exact batch selection input")
     value = _json_object(items[0].content_bytes(), "batch context")
-    _strict_keys(value, {"batch_command_id", "cycle", "chains", "terminal_tips", "selected_tip"}, "batch context")
+    _check_batch_context(value, "batch context")
     _text(value["batch_command_id"], "batch command")
     if type(value["cycle"]) is not int or value["cycle"] != request.task_context.key.cycle:
         raise AgentACIError("invalid_batch_context", "batch cycle differs from its node")
@@ -2357,7 +2498,7 @@ def _synthesis_parent_hypothesis_ids(request: AgentRequest) -> tuple[str | None,
             or inputs[0].media_type != "application/json"):
         raise AgentACIError("invalid_lineage_context", "unselected successor requires its exact immutable prior batch context")
     value = _json_object(inputs[0].content_bytes(), "prior batch context")
-    _strict_keys(value, {"batch_command_id", "cycle", "chains", "terminal_tips", "selected_tip"}, "prior batch context")
+    _check_batch_context(value, "prior batch context")
     previous = ResearchNodeTask(key=replace(request.task_context.key, cycle=cycle - 1, chain=None))
     if (type(value["cycle"]) is not int or value["cycle"] != cycle - 1
             or value["batch_command_id"] != previous.command_id or value["selected_tip"] is not None):

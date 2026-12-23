@@ -27,8 +27,10 @@ from .execution_workspace import GitTargetBinding
 from .expert_batch import BatchHistory
 from .expert_loop import ResearchNodeSubkind, ResearchNodeTask, chain_session_scope
 from .git_authoring_workspace import (
+    AuthoringByteLimitError,
     GitAuthoringDirtyWorktreeError,
     GitAuthoringIntegrityError,
+    GitAuthoringPreparationError,
     MissingCaptureInput,
     GitAuthoringWorkspaceError,
     GitAuthoringWorkspace,
@@ -105,17 +107,15 @@ def _regular(path: Path, limit: int) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as stream:
         metadata = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_nlink != 1
-            or metadata.st_size > limit
-        ):
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
             raise GitAuthoringIntegrityError(
                 "session/candidate file has invalid shape or size"
             )
+        if metadata.st_size > limit:
+            raise AuthoringByteLimitError(f"session/candidate file size exceeds its byte budget of {limit} bytes")
         content = stream.read(limit + 1)
     if len(content) > limit:
-        raise GitAuthoringIntegrityError(
+        raise AuthoringByteLimitError(
             "session/candidate file exceeds its byte budget"
         )
     return content
@@ -228,6 +228,24 @@ class SessionFinishError(GitAuthoringIntegrityError):
         self.metadata = metadata
 
 
+def finish_session_evidence(request, workspace, *, successful=False) -> dict[str, Any]:
+    """Preserve a bound node's actual evidence even if provider release failed."""
+    if request.schema_version < 11 or not hasattr(workspace, "finish_node"):
+        return {}
+    evidence = {}
+    try:
+        session = workspace.finish_node()
+        evidence["session"] = session
+        if successful and (not isinstance(session.get("transcript"), Mapping)
+                           or session.get("transcript_complete") is not True):
+            raise ValueError("successful Agent requires a complete archived transcript")
+    except (OSError, ValueError, GitAuthoringPreparationError, GitAuthoringIntegrityError) as exc:
+        if isinstance(exc, SessionFinishError):
+            evidence["session"] = exc.metadata
+        evidence["session_error"] = str(exc)[:1024]
+    return evidence
+
+
 @dataclass(slots=True, kw_only=True)
 class PreparedSessionWorkspace:
     request: AgentRequest
@@ -304,7 +322,8 @@ class PreparedSessionWorkspace:
         if self.request.command is AgentCommand.FINAL_REPORT:
             if self.final_report_root is None or {path.name for path in self.final_report_root.iterdir()} != {"FINAL_REPORT.md"}:
                 raise GitAuthoringIntegrityError("final report requires exactly its requested report file")
-            content = _regular(self.final_report_root / "FINAL_REPORT.md", budget)
+            from .report_measurements import assemble_report
+            content = assemble_report(self.request, _regular(self.final_report_root / "FINAL_REPORT.md", budget))
             from .final_report import validate_final_report
             validate_final_report({"FINAL_REPORT.md": content}, self.request)
             return [WorkspaceArtifact.from_bytes("FINAL_REPORT.md", content).to_dict()]
@@ -333,7 +352,10 @@ class PreparedSessionWorkspace:
                 manifest = self.worktree_root / MEASUREMENT_CASES
                 if manifest.resolve() != self.worktree_root.resolve() / MEASUREMENT_CASES or not (manifest.is_file() or MEASUREMENT_CASES in frozen):
                     raise MissingCaptureInput(f"missing regular local measurement examples: {MEASUREMENT_CASES}", MEASUREMENT_CASES)
-                cases = measurement_examples(_regular(manifest, budget) if manifest.exists() else frozen[MEASUREMENT_CASES], declaration)
+                from .stage_progress import request_flow
+                flow = request_flow(self.request)
+                cases = measurement_examples(_regular(manifest, budget) if manifest.exists() else frozen[MEASUREMENT_CASES],
+                    declaration, required_negative_case=flow.get("required_negative_case"), local_negative_unit=flow.get("local_negative_unit"))
                 paths.add(MEASUREMENT_CASES)
                 paths.update(fixture_path(case, name) for case in cases for name in declaration.raw_artifacts)
             for arg in argv:
@@ -365,14 +387,17 @@ class PreparedSessionWorkspace:
                     if relative in frozen and relative in declaration.parser_files and content != frozen[relative]:
                         raise GitAuthoringIntegrityError(f"frozen measurement parser differs: /input/{relative}; restore its accepted bytes or remove the local copy to inherit it")
                 except FileNotFoundError:
-                    raise MissingCaptureInput(f"measurement source is missing: /input/{relative}", relative) from None
+                    raise MissingCaptureInput(
+                        f"measurement source is missing: /input/{relative}. Create the regular file at "
+                        f"/workspace/{relative} or correct the declared path. /input is the runtime mount.",
+                        relative) from None
                 except OSError as exc:
                     raise GitAuthoringIntegrityError(
                         f"measurement source cannot be read: /input/{relative} ({type(exc).__name__})") from None
                 if not content:
                     raise GitAuthoringIntegrityError("measurement source must not be empty")
                 if len(content) > budget:
-                    raise GitAuthoringIntegrityError("measurement sources exceed the output byte budget")
+                    raise AuthoringByteLimitError("measurement sources exceed the output byte budget")
                 budget -= len(content)
                 captured.append(WorkspaceArtifact.from_bytes(relative, content).to_dict())
             patch = self.capture_patch(max_bytes=budget, max_files=4096, allow_empty=True)
@@ -464,7 +489,9 @@ class PreparedSessionWorkspace:
                 _write_new(archived, data)
                 published_paths.append("evaluator/" + relative)
             if self.final_report_root is not None and (self.final_report_root / "FINAL_REPORT.md").exists():
-                _write_new(staging / "FINAL_REPORT.md", _regular(self.final_report_root / "FINAL_REPORT.md", self.request.budget.max_output_bytes))
+                from .report_measurements import assemble_report
+                narrative = _regular(self.final_report_root / "FINAL_REPORT.md", self.request.budget.max_output_bytes)
+                _write_new(staging / "FINAL_REPORT.md", assemble_report(self.request, narrative))
                 published_paths.append("FINAL_REPORT.md")
             if self.request.command is AgentCommand.CYCLE_REPORT and self.memory_root is not None:
                 from .expert_memory import report_path, request_report_component
@@ -905,11 +932,26 @@ class AgentSessions:
         # Exact node inputs remain independently named even though CC now also
         # carries chain history. Retry inputs never follow a mutable whole run.
         inputs = _directory(root / "inputs" / _component(request.attempt_id))
+        from .agent_aci import grounding_acceptance_request
         from .input_views import input_views
         reading_files, _ = input_views(request)
         expected_inputs = {
             f"{index:04d}.txt" for index in range(len(request.input_artifacts))
         } | set(reading_files)
+        acceptance = grounding_acceptance_request(request) and request.command not in {
+            AgentCommand.PAPER_READ, AgentCommand.VERIFY_IMPLEMENTATION}
+        # Attempt recovery sees the same directory this Host materialized on
+        # first admission. Only include it when the frozen request supplies it.
+        shared = None
+        if acceptance and request.command is not AgentCommand.GROUNDING:
+            supplied = [item for item in request.input_artifacts if item.ref.endswith("--shared-acceptance")]
+            optional = (request.command is AgentCommand.FINAL_REPORT
+                        or getattr(getattr(request.task_context, "kind", None), "value", None) == "GROUNDING_QUERY_PLAN")
+            if len(supplied) == 1:
+                shared = supplied[0]
+                expected_inputs.add("shared-acceptance")
+            elif supplied or not optional:
+                raise GitAuthoringIntegrityError("expert request requires its one accepted evaluator")
         if {item.name for item in inputs.iterdir()} - expected_inputs:
             raise GitAuthoringIntegrityError(
                 "Attempt input inventory differs from its frozen request"
@@ -1001,8 +1043,7 @@ class AgentSessions:
         )
         if request.command is AgentCommand.FINAL_REPORT:
             workspace.final_report_root = _directory(root / "report" / _component(request.attempt_id))
-        from .agent_aci import grounding_acceptance_request
-        if grounding_acceptance_request(request) and request.command not in {AgentCommand.PAPER_READ, AgentCommand.VERIFY_IMPLEMENTATION}:
+        if acceptance:
             if request.command is AgentCommand.GROUNDING:
                 draft = root / "acceptance-authoring"
                 if request.schema_version >= 43:
@@ -1014,18 +1055,18 @@ class AgentSessions:
                         workspace.evaluator_seed_files = load_seed(seed, binding.checkout, binding.commit, request.budget.max_output_bytes)
                         prepare_seed(draft, workspace.evaluator_seed_files)
                 workspace.acceptance_root = _directory(draft)
-            else:
-                supplied = [item for item in request.input_artifacts if item.ref.endswith("--shared-acceptance")]
-                if not supplied and (request.command is AgentCommand.FINAL_REPORT
-                        or getattr(getattr(request.task_context, "kind", None), "value", None) == "GROUNDING_QUERY_PLAN"):
-                    supplied = []
-                elif len(supplied) != 1: raise GitAuthoringIntegrityError("expert request requires its one accepted evaluator")
-            if request.command is not AgentCommand.GROUNDING and supplied:
-                value = json.loads(supplied[0].content_bytes())
+            elif shared is not None:
+                value = json.loads(shared.content_bytes())
                 from .shared_acceptance import SharedAcceptance, acceptance_source_files
                 files = {item.path: item.content_bytes() for raw in value["files"] if (item := WorkspaceArtifact.from_dict(raw))}
                 selected = acceptance_source_files(SharedAcceptance.from_dict(value["acceptance"]), files)
                 workspace.acceptance_root = _directory(inputs / "shared-acceptance")
+                parents = {p for name in selected for p in Path(name).parents}
+                for path in workspace.acceptance_root.rglob("*"):
+                    name = path.relative_to(workspace.acceptance_root)
+                    if path.is_symlink() or not (path.is_dir() and name in parents
+                                                or path.is_file() and name.as_posix() in selected):
+                        raise GitAuthoringIntegrityError("frozen shared evaluator inventory changed")
                 for relative, data in selected.items():
                     destination = workspace.acceptance_root / relative
                     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

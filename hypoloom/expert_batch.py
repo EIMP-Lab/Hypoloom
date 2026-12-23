@@ -367,8 +367,11 @@ def drive_expert_proposal(
                 raise OperationalHalt("directed successor differs from its accepted parent")
         elif history.selected_tip is not None:
             if history.selected_tip["node_id"] != parent_hypothesis_id: raise OperationalHalt("expert successor cycle has the wrong selected parent")
-        elif parent_hypothesis_id is not None or not host._unselected_batch_revision_ready(run_id, component_id, role):
+        elif parent_hypothesis_id is not None or not host._unselected_batch_revision_recorded(run_id, component_id, role):
             raise OperationalHalt("unselected batch successor lacks closed explicit revision")
+        elif host._batch_control_closed(run_id, component_id, role):
+            # The planning deadline can pass between policy selection and this visit.
+            return
     else:
         lineage = ExpertLineage(run_id=run_id, component_id=component_id, expert_slot=role,
             cycle=cycle, parent_hypothesis_id=parent_hypothesis_id)
@@ -394,6 +397,11 @@ def drive_expert_proposal(
         if grounding is None or grounding.state is not DerivedWorkState.CLOSED or not grounding.artifact_ids:
             task = host._grounding_task(run_id)
         else:
+            if cycle > 1:
+                from .stage_progress import stage_progress
+                progress = stage_progress(host, ResearchNodeTask(key=keys[2]))
+                if progress and progress.get("literature_attempt_id"):
+                    keys = keys[2:]
             task = next_proposal_task(host, keys)
             if task is None:
                 if host._expert_success(ResearchNodeTask(key=keys[-1])) is not None:
@@ -431,6 +439,7 @@ def drive_expert_proposal(
 def dispatch_batch_agents(host, requests):
     """Order this pass's existing Policy work; admission remains Host-owned."""
     from collections import defaultdict, deque
+    from .agent_aci import AgentACIError
     # Several components can request the same run-wide Grounding task. A local
     # Agent can finish synchronously, so OPEN checks alone cannot deduplicate it.
     unique = {}
@@ -447,4 +456,9 @@ def dispatch_batch_agents(host, requests):
         while any(roles.values()):
             for work in roles.values():
                 if work:
-                    host._expert_agent_step(*work.popleft())
+                    args = work.popleft()
+                    try:
+                        host._expert_agent_step(*args)
+                    except AgentACIError as exc:
+                        if not host._isolate_batch_request(args, exc):
+                            raise

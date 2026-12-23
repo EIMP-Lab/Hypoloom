@@ -100,7 +100,19 @@ def read_target(root: Path, run: str, revision: int | None = None, *, allow_pend
             "launch": config.get("host_launch"), "gpu_pool": binding}
 
 
-def recovery_launch(target: dict, *, paused: bool = False) -> tuple[list[str], str, str]:
+def verify_bundle(root: Path, launch):
+    """Check the original interpreter and frozen files before loading any of them."""
+    from .host_settings import runtime_environment_id
+    bundle = root / "bundle"
+    package = bundle / "hypoloom"
+    if (not isinstance(launch, dict) or not (package / "paused_host.py").is_file()
+            or not isinstance(launch.get("python"), str) or Path(launch["python"]).resolve() != Path(sys.executable).resolve()
+            or bundle.is_symlink() or any(path.is_symlink() for path in bundle.rglob("*"))
+            or launch.get("bundle_id") != runtime_environment_id(package, ())):
+        raise ValueError("original_bundle_unavailable")
+
+
+def _recorded_arguments(target: dict):
     root = Path(target["state_root"])
     launch = target["launch"]
     if not isinstance(launch, dict) or not (root / "bundle/hypoloom/pool_run_recovery.py").is_file():
@@ -116,8 +128,17 @@ def recovery_launch(target: dict, *, paused: bool = False) -> tuple[list[str], s
     except SystemExit:
         raise ValueError("original_recovery_launch_invalid") from None
     if (Path(args.state_root).resolve() != root.resolve() or args.cancel_run_id is not None or args.wake_run_id is not None
+            or args.cancel_expected_revision is not None or args.wake_expected_revision is not None
             or not args.exit_when_terminal or args.fault_point is not None):
         raise ValueError("original_recovery_launch_invalid")
+    return args
+
+
+def recovery_launch(target: dict, *, paused: bool = False) -> tuple[list[str], str, str]:
+    args = _recorded_arguments(target)
+    root = Path(target["state_root"])
+    launch = target["launch"]
+    values = launch["arguments"]
     if not paused and args.agent_adapter != "fake" and not args.claude_settings:
         raise ValueError("original_environment_auth_unavailable")
     python = Path(launch["python"])
@@ -133,6 +154,29 @@ def recovery_launch(target: dict, *, paused: bool = False) -> tuple[list[str], s
         values[index + 1] = str(root / PRIVATE_SETTINGS_NAME)
     transport = "settings" if args.claude_settings else "none" if args.agent_adapter == "fake" else "environment"
     return [str(python), "-m", "hypoloom.cli", *values], str(directory), transport
+
+
+def offline_review(target: dict, revision: int, *, timeout: float = 5) -> dict | None:
+    """Return None when ordinary cancellation is available. Never replay environment auth."""
+    from .legacy_run_closure import inspect_target
+    root = Path(target["state_root"])
+    try:
+        recovery_launch(target)
+    except ValueError as exc:
+        subscription = str(exc) == "original_environment_auth_unavailable"
+        if subscription:
+            args = _recorded_arguments(target)
+            if (not args.agent_config or args.auth_mode != "subscription" or args.provider_auth
+                    or root.stat().st_mode & 0o077):
+                raise
+            verify_bundle(root, target["launch"])
+        elif str(exc) != "original_recovery_launch_unavailable":
+            raise
+        review = inspect_target(root, target["run_id"], revision, timeout=timeout)
+        if subscription != (review.get("missing_final_report_state") == "CANCELLED"):
+            raise ValueError("legacy_closure_bundle_unsupported")
+        return review
+    return None
 
 
 def review(dependencies: dict, values=(), *, retire_values=(), timeout: float = 8) -> dict:
@@ -173,15 +217,10 @@ def review(dependencies: dict, values=(), *, retire_values=(), timeout: float = 
                     if target["state"] in TERMINAL:
                         item.update(available=True, status="terminal")
                     else:
-                        try:
-                            recovery_launch(target)
-                        except ValueError as exc:
-                            if str(exc) != "original_recovery_launch_unavailable":
-                                raise
-                            from .legacy_run_closure import inspect_target
-                            inspect_target(Path(target["state_root"]), run, target["revision"],
-                                           timeout=max(.1, deadline - time.monotonic()))
+                        offline = offline_review(target, item["revision"], timeout=max(.1, deadline - time.monotonic()))
+                        if offline is not None:
                             item["closure"] = "offline"
+                            item["missing_final_report_state"] = offline.get("missing_final_report_state", "FAILED")
                             if run in selected and run not in retirements:
                                 raise ValueError("explicit_legacy_closure_required")
                         else:

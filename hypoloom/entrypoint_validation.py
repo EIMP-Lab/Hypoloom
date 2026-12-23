@@ -2,7 +2,210 @@
 from __future__ import annotations
 
 import ast
+import keyword
 from pathlib import PurePosixPath
+
+
+def probe_rule_issue(rule, requirements):
+    """Validate the Profile's explicit public call and optional independence boundary."""
+    def public(path):
+        return (isinstance(path, str) and 3 <= len(path) <= 256 and "." in path and path.isascii()
+                and all(p.isidentifier() and not keyword.iskeyword(p) for p in path.split("."))
+                and not path.rsplit(".", 1)[1].startswith("_"))
+
+    if (set(rule) - {"probe_example", "exclude_probe_symbols"} != {"description", "public_call"}
+            or not public(rule.get("public_call"))):
+        return "a structured check needs description and public_call (a public module.function path)"
+    if "exclude_probe_symbols" in rule:
+        paths = rule["exclude_probe_symbols"]
+        required = [v.get("public_call") for v in requirements.values() if isinstance(v, dict)]
+        if (not isinstance(paths, list) or not 1 <= len(paths) <= 4 or not all(map(public, paths))
+                or len(set(paths)) != len(paths) or any(p in required for p in paths)):
+            return "exclude_probe_symbols needs 1..4 distinct public module.function paths outside all required public calls"
+
+
+def check_probe_symbols(tree, rules, reject):
+    """Catch direct references in the verifier's Python files. The candidate may use its own helpers."""
+    excluded = {symbol: key for key, rule in (rules or {}).items() if isinstance(rule, dict)
+                for symbol in rule.get("exclude_probe_symbols", ())}
+    if not excluded:
+        return
+
+    def check(node, path):
+        if path in excluded:
+            reject(node, f"{excluded[path]}: omit {path} from the probe. Derive an independent reference "
+                         "from inputs and the declared rule, then compare it to the observed model output.")
+
+    leaves = {path.rsplit(".", 1)[1] for path in excluded}
+    modules = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                check(item, item.name)
+                root = item.name.split(".", 1)[0]
+                modules[item.asname or root] = item.name if item.asname else root
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for item in node.names:
+                if item.name == "*":
+                    for path in excluded:
+                        if path.rsplit(".", 1)[0] == node.module:
+                            check(item, path)
+                else:
+                    path = node.module + "." + item.name
+                    check(item, path)
+                    modules[item.asname or item.name] = path
+
+    def qualified(node):
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if isinstance(node, ast.Name) and node.id in modules:
+            return ".".join([modules[node.id], *reversed(parts)])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in leaves:
+            check(node, qualified(node))
+        elif isinstance(node, ast.Call) and len(node.args) >= 2:
+            target, name = node.args[:2]
+            if not isinstance(name, ast.Constant) or name.value not in leaves:
+                continue
+            fn = node.func
+            if ((isinstance(fn, ast.Name) and fn.id == "getattr")
+                    or (isinstance(fn, ast.Attribute) and fn.attr == "call_public")
+                    or qualified(fn) == "hypoloom_probe.call_public"):
+                if module := qualified(target):
+                    check(node, module + "." + name.value)
+
+
+def constant_probe_assertion(alias, body):
+    match body:
+        case [ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="true"),
+                                     args=[ast.Constant(value=value), *_]))]:
+            return isinstance(alias, ast.Name) and name == alias.id and type(value) is bool
+    return False
+
+
+def probe_assertions_only(alias, body):
+    # Passing the check object to a helper may perform the call there.
+    if not isinstance(alias, ast.Name):
+        return False
+    nodes = [node for stmt in body for node in ast.walk(stmt)]
+    uses = {n for n in nodes if isinstance(n, ast.Name) and n.id == alias.id}
+    return bool(uses) and uses <= {n.value for n in nodes if isinstance(n, ast.Attribute)
+                                   and n.attr in {"true", "equal", "close", "finite_losses", "same_config"}}
+
+
+def _identity_tautology(expr):
+    """Only recognize complementary identity tests on the same pair of local names."""
+    if not (isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or) and len(expr.values) == 2):
+        return False
+    a, b = expr.values
+    return (all(isinstance(test, ast.Compare) and len(test.ops) == 1
+                and isinstance(test.left, ast.Name) and isinstance(test.comparators[0], ast.Name) for test in (a, b))
+            and {type(a.ops[0]), type(b.ops[0])} == {ast.Is, ast.IsNot}
+            and a.left.id == b.left.id and a.comparators[0].id == b.comparators[0].id)
+
+
+def _indexed_value(expr):
+    """Recognize direct indexing and boolean tensor masks, excluding computed calls."""
+    if not isinstance(expr, ast.Subscript):
+        return False
+    for part in ast.walk(expr):
+        if isinstance(part, (ast.Name, ast.Load, ast.Constant, ast.Subscript, ast.Slice, ast.Tuple,
+                             ast.UnaryOp, ast.USub, ast.UAdd)):
+            continue
+        if isinstance(part, ast.Call) and not (part.args or part.keywords) and isinstance(part.func, ast.Attribute):
+            if part.func.attr == "bool":
+                continue
+        if isinstance(part, ast.Attribute) and part.attr == "bool":
+            continue
+        return False
+    return True
+
+
+def public_input_issue(key, rule, alias, body):
+    """Flag vacuous assertions and direct calls with no independent input in a draft."""
+    if not isinstance(alias, ast.Name) or not isinstance(rule, dict):
+        return None
+    method = rule.get("public_call", "").rsplit(".", 1)[-1]
+
+    def literal(expr):
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "tensor"
+                and isinstance(expr.func.value, ast.Name) and expr.func.value.id == "torch"
+                and len(expr.args) == 1 and not expr.keywords):
+            expr = expr.args[0]
+        return all(isinstance(part, (ast.Constant, ast.Tuple, ast.List, ast.Load, ast.UnaryOp, ast.UAdd, ast.USub))
+                   for part in ast.walk(expr))
+
+    def operand(expr):
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+                and expr.func.attr == "clone" and not expr.args and not expr.keywords):
+            return expr.func.value
+        return expr
+
+    calls, constants = [], {}
+    empty_unpacks = 0
+    uses, receivers, public_refs = set(), set(), set()
+    for statement in body:
+        for call in ast.walk(statement):
+            if isinstance(call, ast.Name) and call.id == alias.id:
+                uses.add(call)
+            if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name):
+                receivers.add(call.value)
+                if call.value.id == alias.id and call.attr == "call_public":
+                    public_refs.add(call)
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id == alias.id):
+                continue
+            if call.func.attr == "true" and call.args and _identity_tautology(call.args[0]):
+                return "identity comparison is always true. Check the required relationship and compare observed outputs"
+            if not (call.func.attr == "call_public" and len(call.args) == 2
+                    and isinstance(call.args[1], ast.Constant) and call.args[1].value == method):
+                continue
+            args = {kw.arg: kw.value for kw in call.keywords}
+            if len(call.keywords) == 1 and isinstance(unpack := args.get(None), ast.Dict) and not unpack.keys:
+                empty_unpacks += 1
+            if method == "assert_close" and getattr(statement, "value", None) is call:
+                for name in ("actual", "expected"):
+                    if isinstance(ref := operand(args.get(name)), ast.Name) and ref.id in constants:
+                        args[name] = constants[ref.id]
+            calls.append(args)
+        # Only consecutive literal assignments. Any intervening code could mutate a tensor.
+        if (method == "assert_close" and isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name) and literal(statement.value)):
+            constants[statement.targets[0].id] = statement.value
+        else:
+            constants.clear()
+    # A helper receiving the check object can supply the real comparison.
+    if not calls or not uses <= receivers:
+        return None
+    if empty_unpacks == len(calls) == len(public_refs):
+        return (f"**{{}} passes no inputs to {method}. Use the observed call.arguments at the actual lookup "
+                "site and check the result. For a zero-argument API omit the empty unpacking")
+    # The runner needs an assertion after the first returned public call.
+    # Leave branches, aliases, multiple calls and nested assertions to the runner.
+    last = body[-1]
+    if (isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
+            and public_refs == {last.value.func}):
+        return "add an independent assertion in this check after c.call_public returns, even for assert_close"
+    if (key, method) == ("finite_losses", "evaluate_batches"):
+        batches = [args.get("batches") for args in calls]
+        if all(isinstance(b, (ast.List, ast.Tuple)) and not b.elts for b in batches):
+            return "evaluate a nonempty labeled batch with the reloaded model and check the actual loss"
+        return None
+
+    if method != "assert_close":
+        return None
+    for args in calls:
+        actual, expected = operand(args.get("actual")), operand(args.get("expected"))
+        if not all(expr and (isinstance(expr, ast.Name) or literal(expr) or _indexed_value(expr))
+                   for expr in (actual, expected)):
+            return None
+        if ast.dump(actual) != ast.dump(expected):
+            return None
+    return ("self-comparison. Reconstruct an independent reference for this same path. "
+            "Keep intentionally different arms separate when checking equality")
 
 
 def _script_guard(test):
@@ -79,6 +282,23 @@ def _may_exit(stmt):
         if isinstance(node, ast.Attribute) and node.attr in {"exit", "_exit", "execv", "execve"}:
             return True
     return False
+
+
+def direct_probe_statements(body):
+    """Include an adjacent, directly invoked main in single-file draft diagnostics."""
+    pending = list(body)
+    if len(body) < 2:
+        return pending
+    main, last = body[-2:]
+    if isinstance(last, ast.If) and _script_guard(last.test) and not last.orelse and len(last.body) == 1:
+        last = last.body[0]
+    if (isinstance(main, ast.FunctionDef) and main.name == "main" and not main.decorator_list
+            and not (main.args.args or main.args.posonlyargs or main.args.kwonlyargs or main.args.vararg or main.args.kwarg)
+            and isinstance(last, ast.Expr) and isinstance(call := last.value, ast.Call)
+            and isinstance(call.func, ast.Name) and call.func.id == main.name and not call.args and not call.keywords
+            and not any(_may_exit(stmt) for stmt in main.body)):
+        pending.extend(main.body)
+    return pending
 
 
 def _terminal_error(body, args, *, default_argv=False):

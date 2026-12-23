@@ -382,7 +382,9 @@ def telegram_alert(event):
     if event["type"] == "error":
         return bool(payload.get("recovery_exhausted") or not payload.get("retryable"))
     if event["type"] == "experiment_failed":
-        if payload.get("operator_cancelled"):
+        # A deliberate skip preserves the submission record and releases the
+        # slot before any formal process starts. Keep it in the activity log.
+        if payload.get("operator_cancelled") or payload.get("failure_stage") == "insufficient_wall_time":
             return False
         if payload.get("failure_stage") == "implementation_verification" and "verification_streak" in payload:
             return payload["verification_streak"] == VERIFICATION_ALERT_THRESHOLD

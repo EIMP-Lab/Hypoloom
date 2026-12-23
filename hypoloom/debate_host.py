@@ -260,12 +260,29 @@ class DebateHost:
         return None
 
     def literature_source(self, run_id, role, component, cycle, *, before_revision=None):
-        """Read the real LR, following only already accepted HP-restart ancestry."""
+        """Resolve the direct review or the actual input of a confirmation or Debate restart."""
         from .expert_loop import ResearchNodeKey, ResearchNodeTask
         direct = self.host._expert_success(ResearchNodeTask(key=ResearchNodeKey(run_id=run_id, component_id=component,
             expert_slot=role, cycle=cycle, node_kind=ResearchNodeKind.LITERATURE_REVIEW)))
         if direct is not None:
             return direct
+        # A measured screening successor may have consumed the preceding review
+        # directly. Follow the exact response carried by its successful forward node.
+        if cycle > 1:
+            from .stage_progress import request_flow
+            from .agent_aci import AgentRequest
+            forward = self.host._expert_success(ResearchNodeTask(key=ResearchNodeKey(run_id=run_id,
+                component_id=component, expert_slot=role, cycle=cycle,
+                node_kind=ResearchNodeKind.HYPOTHESIS_PROPOSAL, subkind=ResearchNodeSubkind.FORWARD)))
+            if forward:
+                request = AgentRequest.from_dict(json.loads(forward["observation_json"])["request"])
+                prior = request_flow(request).get("stage_transition", {}).get("literature_attempt_id")
+                if prior:
+                    source = self.host._expert_success(ResearchNodeTask(key=ResearchNodeKey(run_id=run_id,
+                        component_id=component, expert_slot=role, cycle=cycle - 1, node_kind=ResearchNodeKind.LITERATURE_REVIEW)))
+                    if not source or source["attempt_id"] != prior or prior + "--response" not in request.immutable_context_refs:
+                        raise ValueError("Confirmation lacks its selected literature source")
+                    return source
         ancestors = [(row, plan) for row, event in self._events(run_id)
             if event["action"] == "debate_restarts_designated" and (before_revision is None or row["revision"] < before_revision)
             for plan in event["plans"] if (plan["role"], plan["component_id"], plan["cycle"]) == (role, component, cycle)]

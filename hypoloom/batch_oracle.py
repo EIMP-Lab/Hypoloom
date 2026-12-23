@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
+from statistics import median
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
@@ -119,6 +121,13 @@ def _input(request: Mapping[str, Any], suffix: str) -> Mapping[str, Any]:
     return value
 
 
+def _confirmation_source(request):
+    if not any(i["ref"].endswith("--expert-config") for i in request.get("input_artifacts", ())):
+        return None
+    flow = _input(request, "--expert-config").get("dynamic_workflow", {})
+    return flow.get("stage_transition", {}).get("literature_attempt_id")
+
+
 def _debate_literature_source(plan, effect, transitions, attempts, observations, run_id):
     """Independently follow accepted HP-only ancestry to the original LR row."""
     role, component = plan["role"], plan["component_id"]
@@ -141,6 +150,17 @@ def _debate_literature_source(plan, effect, transitions, attempts, observations,
             and payload.get("expert_interaction", {}).get("action") == "debate_restarts_designated"
             for item in payload["expert_interaction"]["plans"]
             if (item["role"], item["component_id"], item["cycle"]) == (role, component, cycle)]
+        if not prior and cycle == key["cycle"] + 1:
+            # An ordinary screening confirmation reuses exactly one preceding direct review.
+            forwards = [o["request"] for aid, o in observations.items()
+                        if (o.get("request", {}).get("task_context") or {}).get("key") ==
+                        {**key, "cycle": cycle, "node_kind": "HYPOTHESIS_PROPOSAL", "subkind": "FORWARD"}
+                        and attempts[aid]["terminal_reason"] == "SUCCEEDED"
+                        and attempts[aid]["ended_at"] <= _time(effect["created_at"])]
+            _need(len(forwards) == 1 and _confirmation_source(forwards[0]) == source["attempt_id"]
+                  and _input(forwards[0], source["attempt_id"] + "--response") == observations[source["attempt_id"]]["response"],
+                  "old Debate literature lacks its unique accepted HP-restart ancestor")
+            break
         _need(len(prior) == 1, "old Debate literature lacks its unique accepted HP-restart ancestor")
         effect, inherited = prior[0]
         _need(inherited["source_cycle"] == cycle - 1 and inherited["restart_from_hypothesis"] is True
@@ -203,8 +223,9 @@ def selected_fact_tips(facts: Sequence[Mapping[str, Any]], payloads: Mapping[str
 
 
 class _Audit:
-    def __init__(self, run_id, attempts, attempt_payloads, facts, fact_payloads, transitions, commands):
+    def __init__(self, run_id, attempts, attempt_payloads, facts, fact_payloads, transitions, commands, run_created_at=None):
         self.run_id = run_id
+        self.run_created_at = run_created_at
         self.attempts = {str(row["attempt_id"]): dict(row) for row in attempts}
         self.observations = attempt_payloads
         self.facts = fact_payloads
@@ -218,9 +239,82 @@ class _Audit:
         self.contract = goals[0]["research_contract"]
         self.components = {item["id"]: item for item in self.contract["components"]}
         self.batches, self.selections = {}, {}
+        self.time_limits = {}
+        for attempt_id, observed in self.observations.items():
+            if "submission_time_limit" in observed:
+                self.check_time_limit(self.attempts[attempt_id], observed)
+
+    def check_time_limit(self, attempt, observed):
+        """A stop before first submission can close only its own unmeasured iteration."""
+        from .dynamic_workflow import closeout_windows
+        from .research_pause import fold_pause
+        request = observed["request"]
+        key = request["task_context"]["key"]
+        limit = observed["submission_time_limit"]
+        at = limit["observed_at"]
+        drain, report = closeout_windows(self.contract)
+        _need(report and attempt["state"] == "CLOSED" and attempt["terminal_reason"] == "SUCCEEDED"
+              and request["command"] == key["node_kind"] == "EXPERIMENT_EXECUTION"
+              and attempt["started_at"] <= at <= attempt["ended_at"] and key["chain"]
+              and self.run_created_at is not None, "invalid execution time limit owner or clock")
+        pause = fold_pause(sorted((r for r, _ in self.transitions if r["workflow_kind"] == "RUN"
+            and r["command_type"] in ("PAUSE_PARTICIPANT", "RESUME_PARTICIPANT")
+            and _time(r["created_at"]) <= at), key=self.rank))
+        starts = {r["workflow_id"]: _time(r["created_at"]) for r, p in self.transitions
+                  if r["command_type"] == "CREATE_EXPERIMENT"}
+        samples = []
+        for aid, row in self.attempts.items():
+            exp = row["experiment_id"]
+            if (row["kind"] != "PROCESS" or exp not in starts or row["attempt_ordinal"] != 1
+                    or row["execution_id"] == exp + "--implementation-probe" or row["started_at"] > at):
+                continue
+            record = self.observations[aid]
+            if row["process_group_id"] is None and not (record.get("synthetic_before_spawn") and
+                    record.get("failure_class") in {"implementation_not_verified", "insufficient_wall_time"}):
+                continue
+            end = row["started_at"]
+            samples.append((end, max(0, end - starts[exp] - pause.seconds(end, starts[exp]))))
+        delay = math.ceil(median(d for _, d in sorted(samples, reverse=True)[:5])) if samples else 0
+        window = self.contract["budget"]["wallclock_hours"] * 3600 - (at - _time(self.run_created_at) - pause.seconds(at)) - report
+        process = limit["process_seconds"]
+        estimate = limit["estimated_runtime_seconds"]
+        _need(type(estimate) in (int, float) and limit["training_seconds"] < estimate < float("inf")
+              and limit["training_seconds"] == max(0, process - delay) and limit["prelaunch_seconds"] == delay
+              and abs(process - max(0, int(window))) <= 1 and abs(limit["submit_seconds"] - max(0, int(window-drain))) <= 1,
+              "submission time limit contradicts the historical window")
+        identity = (key["component_id"], key["expert_slot"], key["cycle"], key["chain"])
+        _need(identity not in self.time_limits and not any(p.get("execution_node_command_id") == request["command_id"]
+              for r, p in self.transitions if r["command_type"] == "CREATE_EXPERIMENT"),
+              "duplicate time limit or a submission already exists")
+        self.time_limits[identity] = (attempt["ended_at"], key["experiment_ordinal"], limit)
 
     def rank(self, row):
         return self.order[_identity(row)]
+
+    def closing_at(self, before, *, optional_cycle=None):
+        """Check the committed decision time, never the audit machine's clock."""
+        from .dynamic_workflow import closeout_windows
+        from .research_pause import fold_pause
+        reserve = sum(closeout_windows(self.contract))
+        if not reserve or self.run_created_at is None:
+            return False
+        at = next((_time(r["created_at"]) for r, _ in self.transitions if self.rank(r) == before), None)
+        if at is None:
+            return False
+        controls = sorted((r for r, _ in self.transitions
+            if r["workflow_kind"] == "RUN" and self.rank(r) < before
+            and r["command_type"] in ("PAUSE_PARTICIPANT", "RESUME_PARTICIPANT")), key=self.rank)
+        pause = fold_pause(controls)
+        elapsed = at - _time(self.run_created_at) - pause.seconds(at)
+        remaining = self.contract["budget"]["wallclock_hours"] * 3600 - reserve - elapsed
+        if remaining <= 0:
+            return True
+        if optional_cycle is not None:
+            from .dynamic_workflow import prior_cycle_seconds
+            prior = prior_cycle_seconds(((r, p) for r, p in self.transitions if self.rank(r) < before),
+                                        *optional_cycle, pause)
+            return prior is not None and remaining < prior
+        return False
 
     def limits(self, role):
         product = self.contract.get("methodology", {}).get("controls", {}).get("product", {})
@@ -263,12 +357,47 @@ class _Audit:
         budget = self.contract.get("budget", {})
         role_budget = next(item for item in self.contract["roles"] if item["id"] == role).get("budget", {})
         role_cap = role_budget.get("max_experiments", budget.get("max_experiments"))
+        from .dynamic_workflow import DEFAULT_BLOCK_LIMIT, settings
+        dynamic = settings(self.contract)
+        if dynamic is not None:
+            if len(creations) >= dynamic["max_submissions"]:
+                return True
+            # Count only releases already committed at the decision boundary.
+            # The Oracle never trusts the live Host's budget projection.
+            owners = {r["workflow_id"]: p["role"] for r, p in creations}
+            used = dict(owners)
+            streak = 0
+            for r, p in sorted(self.transitions, key=lambda item: self.rank(item[0])):
+                key = r["workflow_id"]
+                if key not in owners or r["state"] != "TERMINAL" or self.rank(r) >= before:
+                    continue
+                observation = self.observations.get(p.get("attempt_id")) or {}
+                if r["previous_state"] == "DRAFTED" and p.get("discarded_before_preregistration"):
+                    used.pop(key, None)
+                elif (observation.get("synthetic_before_spawn") is True and observation.get("attempt_ordinal") == 1
+                      and observation.get("terminal_reason") == "CANCELLED"
+                      and observation.get("failure_class") == "insufficient_wall_time"):
+                    used.pop(key, None)
+                elif (observation.get("synthetic_before_spawn") is True
+                      and observation.get("failure_class") == "implementation_not_verified"):
+                    used.pop(key, None)
+                    report = (observation.get("implementation_verification") or {}).get("report") or {}
+                    if owners[key] == role and report.get("verdict") == "changes_required":
+                        streak += 1
+                elif owners[key] == role:
+                    streak = 0
+            return (len(used) >= budget["max_experiments"]
+                    or role_cap is not None and sum(v == role for v in used.values()) >= role_cap
+                    or streak >= dynamic.get("max_consecutive_blocks", DEFAULT_BLOCK_LIMIT))
         return (len(creations) >= budget.get("max_experiments", float("inf"))
                 or role_cap is not None and sum(p.get("role") == role for _, p in creations) >= role_cap)
 
     def creation(self, row, payload):
         source, request, _, key = self.source(payload["source_agent_attempt_id"], "EXPERIMENT_EXECUTION", closed=False)
         self.owner(payload, request)
+        from .dynamic_workflow import settings
+        if settings(self.contract) is not None:
+            _need(not self.exhausted(request["role"], self.rank(row)), "creation exceeds the dynamic workflow allowance")
         identity = (request["component_id"], request["role"], key["cycle"])
         batch_row, batch = self.batches[identity]
         iteration, chain = payload["chain_iteration"], payload["chain"]
@@ -419,7 +548,9 @@ class _Audit:
                   or update is not None and update.get("update_disposition") == "TERMINATE_LINEAGE"
                   or not self.round_allowed(identity[2] + 1, previous[1]["schema_version"])
                   or selected["selected_tip"] is None and self.source(accepted["agent_attempt_id"], "ADJUDICATE")[1]["schema_version"] < 17
-                  or self.exhausted(identity[1], before), "completed lineage still requests a budgeted next cycle")
+                  or self.exhausted(identity[1], before) or self.closing_at(before,
+                      optional_cycle=identity if selected["selected_tip"] is None else None),
+                  "completed lineage still requests a budgeted next cycle")
         return ended
 
     def unselected_successor(self, attempt_id):
@@ -468,9 +599,13 @@ class _Audit:
         if proposal:
             _, batch = self.batches[prior_identity]
             judge = self.source(_payload(selected_row)["agent_attempt_id"], "ADJUDICATE")[1]
+            judged = _input(judge, "--batch-context")
             expected = {"batch_command_id": batch["node_command_id"], "cycle": identity[2] - 1,
                 "chains": batch["hypothesis_batch"]["chains"],
-                "terminal_tips": _input(judge, "--batch-context")["terminal_tips"], "selected_tip": None}
+                "terminal_tips": judged["terminal_tips"], "selected_tip": None}
+            for field in ("submission_time_limits", "design_repairs"):
+                if field in judged:
+                    expected[field] = judged[field]
             _need(_input(request, request["command_id"] + "--batch-context") == expected,
                   "unselected proposal does not carry its exact immediately preceding batch")
             hypotheses = []
@@ -687,6 +822,21 @@ class _Audit:
         prior = self.selections.get((identity[0], identity[1], cycle - 1))
         parent = None if cycle == 1 else None if prior is None else prior[1]["selected_tip"]
         directed = self.directed_parent(request, self.rank(row))
+        if reading := _confirmation_source(request):
+            _need(parent and parent["outcome"] == "SUCCESS" and directed is None and len(members) == 1,
+                  "literature reuse requires a selected screening parent and a single ordinary child")
+            spec = self.fact("ExperimentPreregistered", "experiment_id", parent["experiment_id"])
+            evidence = (next(iter(members.values())).get("measurement") or {}).get("evidence") or {}
+            _need(spec["goal_evaluation"]["scope"] == "LOCAL" and spec["measurement"]["evidence"]["stage"] == "SCREENING"
+                  and evidence.get("stage") == "CONFIRMATION", "literature reuse changed evidence stages")
+            source, _, review, origin = self.source(reading, "LITERATURE_REVIEW")
+            wings = self.nodes(identity, "HYPOTHESIS_PROPOSAL")
+            forward, = [item for item in wings if item[3]["subkind"] == "FORWARD"]
+            _need(origin == {**key, "cycle": cycle-1, "node_kind": "LITERATURE_REVIEW", "subkind": "MAIN"}
+                  and all(_confirmation_source(item[1]) == reading for item in wings)
+                  and source["ended_at"] <= forward[0]["started_at"]
+                  and _input(forward[1], reading + "--response") == review,
+                  "confirmation lost the previous expert's accepted literature")
         unselected = directed is None and cycle > 1 and request["schema_version"] >= 17 and prior is not None and parent is None
         if cycle > 1:
             _need((parent is not None or unselected or directed is not None) and self.rank(prior[0]) < min(self.rank(record) for record, _ in accepts), "new batch lacks its preceding accepted selection")
@@ -801,14 +951,40 @@ class _Audit:
         tips = context["terminal_tips"]
         _need(context["chains"] == chains and context["cycle"] == key["cycle"] and context["batch_command_id"] == batch["node_command_id"]
               and set(tips) == set(chains), "adjudication input does not contain the exact accepted batch")
+        limits = {chain: self.time_limits[(*identity, chain)][2] for chain in chains if (*identity, chain) in self.time_limits}
+        _need(context.get("submission_time_limits") == (limits or None)
+              and ("submission_time_limits" in context) == bool(limits), "judge time limits differ from execution records")
+        repairs = []
+        for failure, data in self.transitions:
+            if (failure["command_type"] != "AGENT_ATTEMPT_FINAL_FAILURE"
+                    or data.get("failure_code") != "repeated_design_check"
+                    or (data.get("component_id"), data.get("role"), data.get("cycle")) != identity
+                    or self.rank(failure) >= self.rank(row)):
+                continue
+            source = self.observations[data["attempt_id"]]
+            checkpoint = source["design_checkpoint"]
+            failed = source["request"]["task_context"]["key"]
+            _need(checkpoint["would_pause"] and data["failed_check"] == checkpoint["failure"]
+                  and (failed["component_id"], failed["expert_slot"], failed["cycle"]) == identity
+                  and failed["chain"] == data["chain"] and data["chain"] in chains,
+                  "design repair differs from the failed check")
+            repairs.append({"chain": data["chain"], "attempt_id": data["attempt_id"], "check": checkpoint["failure"]})
+        _need(context.get("design_repairs") == (repairs or None) and ("design_repairs" in context) == bool(repairs),
+              "judge design repairs differ from recorded failures")
         verdicts = {item["chain_id"]: item for item in value["verdicts"]}
         _need(set(verdicts) == set(chains), "adjudication omits or adds a compared chain")
         refs = set(request.get("immutable_context_refs", ())) | set(chains.values())
         for chain, tip in tips.items():
+            stopped = self.time_limits.get((*identity, chain))
+            if stopped:
+                _need(stopped[0] <= self.attempts[payload["agent_attempt_id"]]["started_at"],
+                      "judge did not receive its prior submission time limit")
             if tip is None:
                 _need(self.final_failures(identity, chain=chain, before=self.rank(row))
+                      or (stopped and stopped[1] == 1 and not any(p.get("hypothesis_id") == chains[chain]
+                          for r, p in self.transitions if r["command_type"] == "CREATE_EXPERIMENT"))
                       or self.completed_withdrawal(chains[chain], self.rank(row), self.attempts[payload["agent_attempt_id"]]["started_at"]),
-                      "null tip lacks its own accepted final failure or completed draft withdrawal")
+                      "null tip lacks its own accepted final failure, time limit or completed draft withdrawal")
                 continue
             self.tip(tip, chain, chains[chain])
             refs.update((tip["experiment_id"], tip["outcome_id"], tip["outcome_fact_id"], tip["artifact_id"]))
@@ -837,7 +1013,9 @@ class _Audit:
                 and _input(item[2], "--iteration-context") == {
                     "iteration_of_experiment_id": tip["experiment_id"], "analysis_attempt_id": source["attempt_id"]}]
             _need(analysis_response is None or analysis_response["typed_candidate"].get("iteration_disposition") == "COMPLETE" or iteration >= self.limits(request["role"])[1]
-                  or self.exhausted(request["role"], self.rank(row)) or bool(successor_failures), "chain is not complete and still has scientific iterations")
+                  or self.exhausted(request["role"], self.rank(row)) or bool(successor_failures)
+                  or (stopped and stopped[1] == iteration + 1 and stopped[0] >= source["ended_at"])
+                  or self.closing_at(self.rank(row)), "chain is not complete and still has scientific iterations")
             _need(any(fact["fact_type"] == "HypothesisAssessed" and fact["hypothesis_id"] == chains[chain]
                       and self.fact_order.get(fact["fact_id"], float("inf")) < self.rank(row) for fact in self.facts.values()), "terminal chain lacks an accepted hypothesis assessment")
         for chain, verdict in verdicts.items():
@@ -860,11 +1038,12 @@ class _Audit:
 
 def audit_batches(run_id: str, attempts: Sequence[Mapping[str, Any]], attempt_payloads: Mapping[str, Mapping[str, Any]],
                   facts: Sequence[Mapping[str, Any]], fact_payloads: Mapping[str, Mapping[str, Any]],
-                  transitions: Sequence[Mapping[str, Any]], commands: Sequence[Mapping[str, Any]] = (), *, workflow_version=None) -> list[BatchIssue]:
+                  transitions: Sequence[Mapping[str, Any]], commands: Sequence[Mapping[str, Any]] = (), *,
+                  workflow_version=None, run_created_at=None) -> list[BatchIssue]:
     """Audit ACI14 batches; the main Oracle supplies existing raw SQL rows."""
     issues = []
     try:
-        audit = _Audit(run_id, attempts, attempt_payloads, facts, fact_payloads, transitions, commands)
+        audit = _Audit(run_id, attempts, attempt_payloads, facts, fact_payloads, transitions, commands, run_created_at)
         success_stop = shared_goal_stop(facts, fact_payloads, transitions, workflow_version)
     except (KeyError, TypeError, ValueError) as exc:
         return [("batch_source_invalid", str(exc), (run_id,))]

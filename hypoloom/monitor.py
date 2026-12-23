@@ -276,6 +276,7 @@ def build_status_projection(
     required_component_count = required_assessment_count = 0
     goals = tuple(row for row in selected_facts if row["fact_type"] == "GoalDefined")
     owners = {}
+    contract = None
     if len(goals) == 1:
         raw_contract = goals[0]["payload"].get("research_contract")
         if isinstance(raw_contract, Mapping):
@@ -319,6 +320,8 @@ def build_status_projection(
     from .resource_recovery import read_resource_blocks
     from .resource_controls import selection_status
     from .observer_progress import research_progress, result_producers
+    from .dynamic_workflow import budget_view
+    workflow_budget = budget_view(contract.document, store.inspect, run_id) if contract is not None else None
     producers = result_producers(run_id, selected_attempts)
     return {
         "run_id": run_id,
@@ -342,7 +345,8 @@ def build_status_projection(
         "gpu_pool": configuration.get("gpu_pool"),
         "resource_selection": selection_status(store, run_id, configuration),
         "grounding_dialogue": dialogue,
-        "research_progress": research_progress(selected_facts, producers, owners),
+        **({"workflow_budget": workflow_budget} if workflow_budget is not None else {}),
+        "research_progress": research_progress(selected_facts, producers, owners, workflow_budget=workflow_budget),
         "shared_acceptance": _shared_acceptance_projection(run_id, selected_attempts, selected_facts, producers),
     }
 
@@ -1688,6 +1692,7 @@ _HOST_STATUS_FIELDS = (
     "quiescent_for_backup",
     "agent_usage",
     "agent_scheduling",
+    "request_errors",
     "resource_waits",
     "resource_blocked",
     "resource_selection",

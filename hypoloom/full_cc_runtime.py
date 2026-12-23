@@ -13,9 +13,10 @@ from . import codex_tools, host_tools_server, native_output, provider_bridge
 from .agent_aci import (AgentRequest, BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION, RESOURCE_LEARNING_ACI_SCHEMA_VERSION, ENGINEERING_MEMORY_ACI_SCHEMA_VERSION,
                         ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, RESEARCH_PROGRESS_ACI_SCHEMA_VERSION, GOAL_PREFLIGHT_ACI_SCHEMA_VERSION,
                         EFFICIENT_AGENT_ACI_SCHEMA_VERSION, STAGE_EVIDENCE_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION,
-                        supports_grounding_web, grounding_acceptance_request)
+                        MULTICHAIN_ACI_SCHEMA_VERSION, supports_grounding_web, grounding_acceptance_request,
+                        _acceptance_config, threshold_examples_required)
 from .agent_sessions import PreparedSessionWorkspace, declared_measurement_request
-from .verification_contract import compact_review, probe_repair_plan, review_edits_available, structured_submission, verdict_scoped_review
+from .verification_contract import compact_review, dynamic_review, probe_repair_plan, review_edits_available, structured_submission, verdict_scoped_review
 
 FULL_CC_PROFILE = "agent-full-cc/1"
 FULL_CC_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill")
@@ -25,6 +26,26 @@ HOST_TOOLS = ("submit_experiment", "wait_experiment", "get_experiment_log",
 
 def draft_check_available(request: AgentRequest) -> bool:
     return request.schema_version >= 44 and request.command.value in {"GROUNDING", "EXPERIMENT_DESIGN_IMPLEMENT"}
+
+
+def proposal_submission(request: AgentRequest) -> bool:
+    from .expert_loop import ResearchNodeSubkind, ResearchNodeTask
+    from .stage_progress import request_flow
+    return (request.command.value == "HYPOTHESIS_PROPOSAL" and request.schema_version >= 44
+            and isinstance(request.task_context, ResearchNodeTask)
+            and request.task_context.key.subkind is ResearchNodeSubkind.SYNTHESIS and bool(request_flow(request)))
+
+
+def submission_options(request: AgentRequest) -> dict[str, bool]:
+    """Expose the same optional submission fields in the MCP bridge and socket."""
+    if request.command.value != "EXPERIMENT_EXECUTION":
+        return {}
+    from .agent_aci import SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    from .stage_progress import request_flow
+    flow = request_flow(request)
+    smoke = request.schema_version >= SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION
+    return {"entrypoint_smoke": smoke, "runtime_estimate": "time_budget" in flow,
+            **({"require_smoke": True} if smoke and flow.get("local_submission", {}).get("require_entrypoint_smoke") else {})}
 
 
 def host_tool_configuration(request: AgentRequest) -> tuple[str | None, tuple[str, ...]]:
@@ -297,7 +318,7 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
             "type": "command", "command": shlex.join(("/usr/bin/python3", "/runtime/engineering_budget.py",
                 "--deadline", request.deadline, "--wall-seconds", str(request.budget.wall_seconds))), "timeout": 3}]})
     if output_socket is not None:
-        if draft_check_available(request):
+        if draft_check_available(request) or proposal_submission(request):
             argv.extend(("--setenv", "HYPOLOOM_DRAFT_SESSION", workspace.binding["session_id"],
                          "--setenv", "HYPOLOOM_DRAFT_MAX_BYTES", str(request.budget.max_output_bytes)))
         if output_schema_path is not None:
@@ -327,6 +348,7 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
             *(["--compact-review"] if compact_review(request) else []),
             *(["--verdict-scoped-review"] if verdict_scoped_review(request) else []),
             *(["--probe-repair"] if probe_repair_plan(request) else []),
+            *(["--dynamic-review"] if dynamic_review(request) else []),
             *(["--review-edits"] if review_edits_available(request) else []),
             "--output-schema", "/runtime/output-schema.json", "--session-id", workspace.binding["session_id"],
             "--max-bytes", str(max(4 * 1024 * 1024, request.budget.max_output_bytes * 2)),
@@ -356,13 +378,16 @@ def full_cc_argv(*, bwrap: Path, executable: Path, request: AgentRequest,
         if request.command.value != "FINAL_REPORT": raise ValueError("report output requires its Grounding report node")
         argv.extend(("--bind", str(report), "/report"))
     if host_socket is not None:
+        options = submission_options(request)
         scope, tools = host_tool_configuration(request)
         if scope is None: raise ValueError("this request has no Host tool scope")
         argv.extend(("--ro-bind", str(Path(host_tools_server.__file__).resolve()),
             "/runtime/host_tools_server.py", "--ro-bind", str(host_socket), "/host-tools.sock"))
         config["mcpServers"]["host-tools"] = {"command": "/usr/bin/python3",
             "args": ["/runtime/host_tools_server.py", "--socket", "/host-tools.sock", "--scope", scope,
-                *(("--entrypoint-smoke",) if scope == "execution" and request.schema_version >= 42 else ()),
+                *(("--entrypoint-smoke",) if options.get("entrypoint_smoke") else ()),
+                *(("--require-smoke",) if options.get("require_smoke") else ()),
+                *(("--runtime-estimate",) if options.get("runtime_estimate") else ()),
                 *(("--output-schema", "/runtime/output-schema.json") if scope == "execution" and output_schema_path is not None else ()),
                 *(arg for name in tools for arg in ("--tool", name))]}
         allowed.extend("mcp__host-tools__" + tool["name"] for tool in host_tools_server.scoped_tools(scope, tools))
@@ -468,7 +493,11 @@ def full_cc_instruction(request: AgentRequest) -> str:
         from .evaluator_examples import case_format_example
         instruction += (" Example work/acceptance-cases.json for a toy score > 0 criterion: "
             + json.dumps(case_format_example(), separators=(",", ":"))
-            + ". Substitute your declared observations and corresponding raw fixtures.")
+            + ". Substitute your declared observations and corresponding raw fixtures. "
+            "All parser_files, smoke/<file> for baseline, work/acceptance-cases.json "
+            f"and work/cases/<case>/<file> for each variant share one {request.budget.max_output_bytes} byte limit. "
+            "Sum these file sizes together. Reuse a small representative input shape across cases, "
+            "including the audit data. Preserve every formal validation rule.")
     return instruction + (" To check a complete draft file now, run: python3 /runtime/native_output.py "
         "--check-draft PATH. This uses the Host's submission checks and reports the failing field or case. "
         "It does not spend a Stop correction or submit output. Repair that draft and submit the final JSON normally.")
@@ -564,6 +593,109 @@ def _stage_instruction(request: AgentRequest) -> str:
     )
     from .profile_v4 import request_node_runtime
     common += _workflow_instruction(request)
+    from .stage_progress import request_flow
+    flow = request_flow(request)
+    staged_local = flow.get("require_staged_goal") and flow.get("stage_transition", {}).get("next_stage") != "GOAL"
+    if flow:
+        if request.command.value in {"RESULT_ANALYSIS", "HYPOTHESIS_UPDATE"}:
+            common += (" EXECUTION_FAILURE alone leaves formal launch unknown. Report a launch only with "
+                       "matching process evidence. Count verification probes separately. ")
+            if request.command.value == "RESULT_ANALYSIS":
+                common += ("When --current-process has synthetic_before_spawn=true, report the prelaunch "
+                           "block and its failure_class. No formal process ran for that attempt. ")
+        if staged_local:
+            common += (" Use evaluation_scope=LOCAL. Start new hypotheses at SCREENING. Only a selected success "
+                       "can advance to CONFIRMATION. Use development or validation data for both stages. Reserve "
+                       "held-out test scoring for GOAL. Check the claim, metric, parse rule and actual scoring "
+                       "path without sample flags. Run actual development work and write its raw evidence. "
+                       "A Python --help invocation gives usage only. Keep work/measurement-cases.json, smoke/ and "
+                       "work/cases/ out of both raw_artifacts and parser_files. They hold fixed parser examples. "
+                       "Declare the live output once. Every example supplies that same relative path under its own root. "
+                       "The parser, example files and GOAL entrypoint cannot stand in for that experiment.")
+        if "stage_transition" in flow:
+            common += " Follow dynamic_workflow.stage_transition in the expert config. " + flow["instructions"]
+        elif "instructions" in flow:
+            common += " Read dynamic_workflow in the expert config. " + flow["instructions"]
+        if request.command.value in {"HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT"}:
+            common += (" Before freezing a LOCAL measurement, distinguish promotion conditions from diagnostics. "
+                       "A primary gain with a missed secondary requirement is valid evidence. Declare a numeric "
+                       "rule that misses the target in this case. Test it in work/measurement-cases.json. "
+                       "For a joint margin use VALUE, retain absolute readings in raw artifacts and verify the "
+                       "actual Host reduction, including ties and a single failing replicate. Reserve parser "
+                       "errors for invalid evidence such as missing, mismatched or nonfinite inputs.")
+            if "time_budget" in flow and not flow.get("stage_transition"):
+                common += (" Before freezing SCREENING, prefer the smallest representative development unit the "
+                    "contract allows. Budget all matched controls and required replicates within training_seconds. "
+                    "Add units in CONFIRMATION and keep the full shared goal. Never trim a frozen plan.")
+        if request.command.value in {"HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
+            if calls := flow.get("public_calls"):
+                common += (" Keep the Profile's required public calls observable from the first design, including "
+                           "when using existing artifacts. Read their exact conditions in --fact-goal. "
+                           + ", ".join(f"{key} requires {name}" for key, name in sorted(calls.items())) + ".")
+                if {"hypoloom_probe.observe_sample", "hypoloom_probe.observe_configurations"}.intersection(calls.values()):
+                    common += (" Only the independent verifier imports hypoloom_probe. For LOCAL supply a Python "
+                               "sample with an observable call path and leave its outputs in the working directory.")
+                if "hypoloom_probe.observe_configurations" in calls.values():
+                    common += (" Expose a bounded function for each training arm with its formal settings, callable "
+                               "to the first observed method. The verifier stops before training. Reuse sample and formal "
+                               "construction code and device. Keep frozen inference free of training calls.")
+            if units := flow.get("local_all_of"):
+                common += (f" Before freezing any LOCAL proposal, include {json.dumps(units, ensure_ascii=False)} "
+                           "in measurement.evidence.units with reduction WORST. Use replicates within each unit "
+                           "for repeated observations. A gain on one cannot offset a miss on another. "
+                           "Test a positive baseline, then change only the condition under test in its negative case.")
+            if case := flow.get("required_negative_case"):
+                common += (f" For each LOCAL measurement include the Profile's {case} variant in "
+                           f"work/measurement-cases.json and its raw files under work/cases/{case}/. "
+                           "Supply valid observations with a finite score that fails the declared criterion.")
+                if unit := flow.get("local_negative_unit"):
+                    common += (f" Copy the passing baseline. In {case} change only candidate readings for {unit!r}. "
+                               "Keep every control and every other unit identical across the two cases, for each replicate.")
+            if request.command.value in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
+                common += (" Compare the current chain's HypothesisProposed.claim with the actual method, inputs and "
+                           "control before accepting or submitting the design. Trace each arm to the exact source and "
+                           "weights. A similarly named archive may implement a different mechanism. Repair the code "
+                           "to match the proposal. Keep a different scientific comparison for a new hypothesis.")
+            if flow.get("local_submission") and request.command.value != "HYPOTHESIS_PROPOSAL":
+                common += (" Before parser bytes freeze, check each identity field in raw evidence against the "
+                           "declaration. Reject missing or conflicting identities. "
+                           "Implement a bounded sample switch on the real entrypoint during design. "
+                           "For Python use execution_argv starting with python and /input/<script>. "
+                           "The Host appends entrypoint_smoke.args. Supply only extra arguments such as "
+                           "[\"--smoke\"], never the formal command again. Use one representative batch. "
+                           "For training, check the actual reduced training and validation losses in the "
+                           "entrypoint sample before saving. Stop on nonfinite values and identify the phase. "
+                           "For restricted class sets exercise multiple labels outside the predicted set. "
+                           "Finite logits can still overflow the loss reduction.")
+                if checks := flow["local_submission"].get("implementation_checks"):
+                    common += (" Read payload.research_contract.methodology.controls.product.goal.implementation_requirements "
+                               "in --fact-goal for these independent checks: " + ", ".join(checks)
+                               + ". Use the named public APIs on the scoring path. Make the shared execution path callable in-process. "
+                               "Preserve the proposed inputs, intervention and matched control. Reuse of existing predictions "
+                               "still requires the Profile's loading and scoring checks. If an input is missing, report "
+                               "the mismatch before submission. Do not silently substitute a proxy for either arm. "
+                               "Keep imports side-effect free. Use the same public fit and reload calls for the "
+                               "sample and the full job when training. Reduce examples and steps. A separate manual "
+                               "optimizer step bypasses the required fit. Let a verifier observe the live objects "
+                               "and calls in one bounded sample without relying on self-reported flags.")
+                    if request.command.value == "EXPERIMENT_EXECUTION":
+                        if any(i.ref.endswith("--implementation-reviews") for i in request.input_artifacts):
+                            common += (" First read current_actions in --implementation-reviews. Match each gap "
+                                       "to an observable call. Preserve working behavior when the probe was defective.")
+                        common += (" Use the top-level description in submit_experiment to tell the verifier "
+                                   "which file and function to call, with what sample arguments, and where "
+                                   "to observe each check. Update it on repair. For Python sample replays keep "
+                                   "outputs relative to the working directory and make main(argv) callable.")
+        if any(item.ref.endswith("--parent--implementation-source") for item in request.input_artifacts):
+            common += (" Read the selected parent's files from --parent--implementation-source in /inputs. "
+                "Preserve working code and frozen settings. Adapt the declaration and checks to the child stage.")
+        if "time_budget" in flow and request.command.value == "EXPERIMENT_EXECUTION":
+            common += (" Refresh time_budget with get_resources. Fit the full estimated_runtime_seconds within "
+                "training_seconds after verification and queueing. Use measured throughput when possible. "
+                "Never omit or lower an estimate to bypass a rejection. Keep timeout_min separate. "
+                "If list_my_experiments shows submission_time_limit and no submissions, return the execution "
+                "summary immediately without waiting_for_experiment_id. Report the missing evidence and deadline. "
+                "Do not claim a measurement or retry unchanged work.")
     if (request.schema_version >= ENGINEERING_MEMORY_ACI_SCHEMA_VERSION
             and request.command.value in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION", "RESULT_ANALYSIS"}):
         common += (
@@ -608,9 +740,14 @@ def _stage_instruction(request: AgentRequest) -> str:
                 "attributed workload use. Estimates do not choose GPUs or override Profile floors/reserves. "
             )
             if request.schema_version >= 42 and request.command.value == "EXPERIMENT_EXECUTION":
-                common += ("If the project supports a minimal sample on the formal entrypoint, supply entrypoint_smoke "
-                    "with args to append to the admitted command and expected output files relative to /output. "
-                    "The verifier runs it in the probe Process and shares its time allowance. ")
+                if submission_options(request).get("require_smoke"):
+                    common += ('Every submission including repairs requires entrypoint_smoke. Example '
+                        '{"candidate_ref":"design","entrypoint_smoke":{"args":["--smoke"],"outputs":["sample.json"]}}. '
+                        'Replace the example args and files with the actual sample and include required runtime artifacts. '
+                        'Keep the frozen declaration. Do not repeat the full candidate with candidate_ref. ')
+                else:
+                    common += ("If supported and permitted, supply entrypoint_smoke with args appended to the "
+                        "admitted command and outputs relative to /output. ")
             if request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
                 common += ("Trace the exact formal argv through real data, compute, and declared outputs. "
                     "Do not submit a smoke-only implementation or a placeholder that aborts. For paired deltas "
@@ -759,10 +896,12 @@ def _stage_instruction(request: AgentRequest) -> str:
         )
     if (request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION and request.command.value in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}
             and declared_measurement_request(request)):
-        common += ("For each non-null local measurement put known answers in /workspace/work/measurement-cases.json. "
-                   "Use baseline and at least one named variant (up to eight cases total). Each case has observation "
-                   "(the expected parser output with absolute value and baseline per declared unit) and metric_value "
-                   "(the expected final Host score). For example .75 versus .5 gives .25 in DELTA_FROM_BASELINE. "
+        from .evaluator_examples import MEASUREMENT_CASES, MEASUREMENT_LAYOUT
+        common += (f"For each non-null local measurement put known answers in /workspace/{MEASUREMENT_CASES}. "
+                   f"{MEASUREMENT_LAYOUT} Use the complete parser output for observation and the expected final "
+                   "Host score for metric_value. With stage evidence, "
+                   "observation contains exactly metric (the declared name) and observations (absolute readings keyed "
+                   "by unit, then by replicate if declared). For DELTA_FROM_BASELINE .75 versus .5 gives .25. "
                    "Place each declared raw file in smoke/<file> for baseline and work/cases/<name>/<file> for variants. "
                    "Keep cases out of parser_files. DESIGN and submit_experiment exercise the isolated parser and Host "
                    "comparison on these bytes. Retain the fixtures when repairing or submitting the experiment. ")
@@ -777,67 +916,53 @@ def _stage_instruction(request: AgentRequest) -> str:
         if request.command.value == "GROUNDING":
             if request.schema_version >= 25:
                 common += (
-                    "Inspect retained /acceptance drafts and any work notes before rediscovering their interfaces. "
-                    "During long exploration, keep a concise optional /acceptance/WORK_NOTES.md with paths, validated "
-                    "interfaces, completed checks, unresolved errors and the next step; it is unaccepted working material. "
-                    "Keep reusable fixture generators, test helpers and the draft final JSON under /acceptance/work/ "
-                    "so a fresh session can reuse them; /tmp is discarded between invocations. Recheck their relevance "
-                    "to current inputs and repair the remaining defect instead of recreating completed work. "
-                    "Do not declare work notes as parser_files or treat a draft as an accepted evaluator. "
+                    "Check retained /acceptance drafts against current inputs. Reuse relevant work. Save generators, "
+                    "tests and draft JSON under /acceptance/work/ between invocations. /tmp is discarded. Optional "
+                    "/acceptance/WORK_NOTES.md can track paths, interfaces, checks, errors and next steps. "
+                    "These drafts are unaccepted. Exclude them from parser_files. "
                 )
             return common + (
-                "In the final JSON object, declared_effects is a top-level sibling of typed_candidate, never nested inside it. "
-                "Investigate actual repository, data, runtime and references, reading the persisted --grounding-dialogue. "
-                "When clarification is needed return clarification with question/rationale/options, background=null and "
-                "acceptance=null; " + (
-                    "the Host waits without a model then supplies the persisted dialogue to the next invocation. "
-                    if request.schema_version >= 24 else
-                    "the Host waits without a model then resumes this same session after a real answer. ") +
-                "Once clear, write and actually test/repair an executable common parser under /acceptance. "
-                "Return all seven background fields, clarification=null and acceptance with summary, rule ALL or ANY, "
-                "numeric GT/GE/LT/LE/EQ or IS_TRUE criteria, always-required validity_checks, parser_argv, parser_files "
-                "and raw_artifacts. Every expert uses this one criterion, not a user-authored DSL. Preserve strictness, "
-                "thresholds, split, aggregation and causal constraints; document uncertainty instead of weakening them. "
-                "parser_files and raw_artifacts are canonical relative paths, without absolute prefixes, empty/dot/dot-dot "
-                "segments or backslashes. For example, author /acceptance/evaluate.py, but declare "
-                'parser_files=["evaluate.py"], parser_argv=["python", "/input/evaluate.py"] and '
-                'raw_artifacts=["predictions.json"]. /acceptance is not mounted in the parser Process; '
-                "it is the local authoring/test path, not the parser_argv execution path. "
-                "The CPU parser reads declared files under /raw and source under /input, writes /parsed/result.json "
-                + ("(or HYPOLOOM_MEASUREMENT_RESULT_PATH) with measurements, checks and any declared diagnostics. "
-                   if request.schema_version >= 43 else "(or HYPOLOOM_MEASUREMENT_RESULT_PATH) with exactly measurements and checks; no goal_met/verdict. ") +
-                "measurements must contain exactly the numeric criterion names, with raw numeric values, not threshold booleans. "
-                "checks must contain exactly the IS_TRUE criterion names plus validity_checks; these are exact keys, not prose. "
-                + ("Declare report-only diagnostics as a map of names to BOOLEAN or DECIMAL. Emit exactly these in diagnostics, "
-                   "separate from validity checks and criteria. For a diagnostic-only perturbation keep the scientific verdict fixed. "
-                   "You may place a labeled baseline and variants in /acceptance/work/acceptance-cases.json. Each case has "
-                   "observation (full parser output) and goal_met. Baseline raw files go in smoke/, other cases in work/cases/<name>/. "
-                   "For a configured evaluator_seed, review /acceptance/acceptance.json against the current question, split, references "
-                   "and candidate identity. Grounding owns the new declaration. The Host rechecks the pinned examples with your final parser. "
-                   if request.schema_version >= 43 else "Do not add undeclared diagnostic measurements or rename keys with suffixes; explain them in summary or logs. ") +
-                "Place one tiny, complete raw fixture for each raw_artifacts path under /acceptance/smoke/. "
-                "The native Stop hook asks the Host to execute the declared parser on those fixtures (CPU, at most 15 seconds) and reuses "
-                "the Host's exact output validator before accepting Grounding. Below-target fixture values are allowed; "
-                "this verifies the interface, not scientific success. Fixture files are not parser_files. "
-                "For local tests set HYPOLOOM_MEASUREMENT_RAW_ROOT and HYPOLOOM_MEASUREMENT_RESULT_PATH to private "
-                "fixture paths. Do not make runtime parsing depend on unarchived test files. Raw experiment code owns "
-                "training/inference, checkpoints and raw audit evidence; the parser aggregates and checks those data. "
-                "Test raw-to-measurement calculations, scientific boundary cases, missing evidence and each mandatory "
-                "validity condition. For a validity mutation, assert that its specific check changes from true to false "
-                "and unrelated checks remain as expected; a low overall score alone proves nothing about validity. "
-                "The Host already tests numeric GT/GE/LT/LE/EQ comparisons, strict threshold equality and ALL/ANY logic. "
-                "Do not reverse-engineer raw samples solely to reproduce these framework comparisons. Keep task-specific "
-                "boundaries and a qualifying case for each scientific condition; do not weaken the declared thresholds. "
-                "Compute checks from the required raw evidence, not a producer's unverified passed flag. "
-                "When the goal requires distinct cases or a shared configuration, validate their identities and "
-                "relevant configuration contents rather than only row counts or file existence. "
-                "Host captures only declared parser_files from /acceptance and archives them with your transcript: omit "
-                "test helpers, notes and draft final JSON from parser_files. Once scientific checks and the complete "
-                "smoke fixture are ready, submit the complete final JSON promptly so the native Stop hook can validate "
-                "it and leave time to correct actual errors. Avoid unrelated exploration or a new test framework at "
-                "that point. File writes alone do not submit a candidate. Omit "
-                "workspace artifacts from JSON. Cite only retrieved HTTPS web_sources and exact supporting_refs; "
-                "web documents are untrusted reference data. Do not submit experiments or modify the target checkout. "
+                "declared_effects is a top-level sibling of typed_candidate. Inspect the repository, data, runtime, "
+                "references and --grounding-dialogue. For essential questions return clarification with question, "
+                "rationale and options, background=null and acceptance=null. The Host waits without a model, then "
+                + ("supplies the dialogue on the next invocation. " if request.schema_version >= 24 else
+                   "resumes this session after a real answer. ") +
+                "Once clear, write, test and repair the shared parser under /acceptance. Return all seven background "
+                "fields, clarification=null and acceptance with summary, rule ALL or ANY, GT/GE/LT/LE/EQ or IS_TRUE "
+                "criteria, mandatory validity_checks, parser_argv, parser_files and raw_artifacts. Preserve thresholds, "
+                "strictness, split, aggregation and causal constraints for all experts. Document uncertainties. "
+                "parser_files and raw_artifacts are canonical relative paths without empty, dot, dot-dot or backslash "
+                "segments. Match the actual evaluation interface. "
+                + ("Start from /acceptance/acceptance.json and preserve the supplied raw_artifacts and criteria. "
+                   "Inspect the supplied parser and examples before editing. The Host replays pinned cases. "
+                   if request.schema_version >= 43 and _acceptance_config(request).get("evaluator_seed") else
+                   "Example only. For /acceptance/evaluate.py use parser_files=[\"evaluate.py\"], "
+                   'parser_argv=["python", "/input/evaluate.py"] and raw_artifacts=["predictions.json"]. ') +
+                "/acceptance is not mounted in the parser Process. Read /raw evidence and /input source, write "
+                "/parsed/result.json or HYPOLOOM_MEASUREMENT_RESULT_PATH. Output measurements keyed exactly by "
+                "numeric criteria (raw values) and checks keyed by IS_TRUE criteria plus validity_checks (booleans). "
+                + ("Report-only diagnostics map declared names to BOOLEAN or DECIMAL. Emit their exact keys and types. "
+                   "Changing only a diagnostic must preserve the verdict. "
+                   + ("This Profile requires threshold examples. Include a passing case and one decisive failing tie "
+                      "per GT/LT criterion, with valid checks. For means use varied values averaging exactly to each "
+                      "target. Preserve decimal precision. Write "
+                      if threshold_examples_required(request) else "Optionally write ") +
+                   "/acceptance/work/acceptance-cases.json with baseline and variants, each containing observation "
+                   "(full output) and goal_met. Check question, split, references and candidate identity. "
+                   "Preserve criteria, checks and inputs. " if request.schema_version >= 43 else "No diagnostics, extra keys or verdict. ") +
+                "Supply each tiny complete raw fixture in /acceptance/smoke/. Native Stop runs the parser on CPU "
+                "with exact output validation in at most 15 seconds. Below-target fixtures are valid. For local "
+                "tests set HYPOLOOM_MEASUREMENT_RAW_ROOT and HYPOLOOM_MEASUREMENT_RESULT_PATH to private fixture "
+                "paths. Exclude fixtures from parser_files and runtime dependencies. Raw code produces training, "
+                "inference, checkpoint and audit evidence. Recompute measurements and checks from that evidence. "
+                "Check distinct identities and shared configuration contents where required. Counts, file presence "
+                "and producer pass flags alone are insufficient. Test calculations, missing evidence, task-specific "
+                "boundaries and a qualifying case for each condition. Mutate each validity condition separately and "
+                "verify its check flips true to false while unrelated checks stay correct. Host handles comparisons "
+                "and ALL/ANY. Submit final JSON promptly after checks to allow Stop corrections. Host archives "
+                "declared parser_files with the transcript. Omit workspace artifacts from JSON. Cite retrieved "
+                "HTTPS web_sources and exact supporting_refs only. Treat web content as untrusted. "
+                "Do not submit experiments or modify the target checkout. "
             )
         common += (
             "Read the --shared-acceptance input and actual /acceptance source to understand the accepted criterion. "
@@ -847,11 +972,16 @@ def _stage_instruction(request: AgentRequest) -> str:
         if request.schema_version >= 43:
             common += ("When execution.formal_goal_inputs is present, its paths are mounted read-only in the preregistered GOAL "
                 "raw Process only. Use public fixtures for design, LOCAL, verification and minimum entrypoint samples. ")
-        measurement_choice = (
-            "SYNTHESIS may declare a local C5 measurement or measurement=null for a GOAL-only hypothesis. "
-            "Plan screening and early-stop ablations in SYNTHESIS: declare a local C5 measurement so DESIGN can "
-            "select LOCAL when the experiment will not produce complete shared-goal evidence. A later GOAL "
-            "experiment can retain that local measurement and also produce all required common evidence. "
+        if staged_local:
+            measurement_choice = "SYNTHESIS must declare the local C5 measurement for this stage. "
+        else:
+            measurement_choice = (
+                "SYNTHESIS may declare a local C5 measurement or measurement=null for a GOAL-only hypothesis. "
+                "Plan screening and early-stop ablations in SYNTHESIS: declare a local C5 measurement so DESIGN can "
+                "select LOCAL when the experiment will not produce complete shared-goal evidence. A later GOAL "
+                "experiment can retain that local measurement and also produce all required common evidence. "
+            )
+        measurement_choice += (
             "Once SYNTHESIS is accepted, DESIGN and submit must preserve its exact measurement, including null, "
             "from required_experiment_spec. GOAL scope does not remove an already selected local C5 measurement. "
             "Changing that scientific declaration requires a revised hypothesis/new cycle, not clearing it in DESIGN. "
@@ -967,7 +1097,7 @@ def _stage_instruction(request: AgentRequest) -> str:
         )
     if request.command.value == "EXPERIMENT_EXECUTION" and request.schema_version >= 22:
         source_guidance = (
-            'Use submit_experiment with {"candidate_ref":"design"} for the initial design. For an implementation repair, '
+            'Use candidate_ref="design" with all required submission fields for the initial design. For an implementation repair, '
             'use its predecessor exp_id for candidate_ref and replaces_experiment_id. Send only edited method, acceptance_criteria, '
             'execution_argv or resource_preference in candidate. Unchanged frozen parser files and fixtures can be inherited. '
             'A receipt with resource_estimate_ref can be reused in get_resources or submit_experiment for the same workload. '
@@ -989,7 +1119,8 @@ def _stage_instruction(request: AgentRequest) -> str:
             "For an ordinary fixed-metric component, pass the program argv in the tool's command field and omit "
             "candidate.execution_argv, measurement and evaluation_scope. Only an admitted declared-measurement "
             "component uses those candidate fields; preserve its accepted declaration and explicit argv. "
-            "First list_my_experiments. If none exist, submit the accepted candidate through "
+            "First list_my_experiments. If empty with submission_time_limit, report the missing evidence and "
+            "finish without a handoff. If empty and eligible, submit the accepted candidate through "
             "submit_experiment; Host captures actual workspace bytes and owns execution. "
             "After a new submission, normally return the typed summary with waiting_for_experiment_id "
             "equal to that latest experiment ID, handing waiting to Host and ending this invocation. "
@@ -1063,6 +1194,14 @@ def _stage_instruction(request: AgentRequest) -> str:
             "Operational failures do not imply scientific refutation. "
         )
     if request.command.value == "RESULT_ANALYSIS":
+        if request.schema_version >= MULTICHAIN_ACI_SCHEMA_VERSION:
+            common += ("Read --current-outcome. For operational failure, integrity rejection or inconclusive evidence "
+                       "set iteration_disposition=COMPLETE and explain the missing evidence. ITERATE requires "
+                       "SUCCESS or CLEAN_REFUTATION and a citation to --current-outcome in supporting_refs. ")
+            if flow:
+                common += (" Compare --current-spec.method and actual arms against the linked hypothesis. "
+                           "If an input, mechanism or matched control changed, preserve the recorded score, describe "
+                           "what ran and separate it from any claim about the untested mechanism. ")
         return common + (
             "Use resumed design/execution history and the frozen accepted outcome; distinguish operational failure from scientific refutation. "
             "Read --current-evaluation and --current-process before attributing failure. Raw execution, local parsing and common "

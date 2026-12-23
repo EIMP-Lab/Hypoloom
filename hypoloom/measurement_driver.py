@@ -33,7 +33,8 @@ def validate_parser_inputs(request: Any) -> None:
 def sequence_request(raw_request: Any, parser_request: Any, *, attempt_id: str,
                      attempt_ordinal: int, execution_id: str, cwd: str | Path,
                      timeout_seconds: float, python_executable: str = sys.executable,
-                     goal_parser_request: Any = None, preflight_request: Any = None) -> Any:
+                     goal_parser_request: Any = None, preflight_request: Any = None,
+                     runtime_checks: Mapping[str, Any] | None = None) -> Any:
     from .runner import ProcessRequest
     if parser_request is None and goal_parser_request is None:
         raise ValueError("measurement sequence requires at least one parser")
@@ -42,6 +43,10 @@ def sequence_request(raw_request: Any, parser_request: Any, *, attempt_id: str,
         raise ValueError("both internal commands must belong to the outer execution")
     payload = {"raw_request": raw_request.to_dict(),
                "parser_request": None if parser_request is None else parser_request.to_dict()}
+    if runtime_checks is not None:
+        if parser_request is None or goal_parser_request is not None:
+            raise ValueError("runtime checks require a local measurement")
+        payload["runtime_checks"] = runtime_checks
     if goal_parser_request is not None:
         payload["goal_parser_request"] = goal_parser_request.to_dict()
     if preflight_request is not None:
@@ -109,7 +114,7 @@ def run_sequence(plan: Mapping[str, Any]) -> int:
     from .runner import ProcessRequest
     old_fields = {"raw_request", "parser_request"}
     goal_fields = old_fields | {"goal_parser_request"}
-    if not isinstance(plan, Mapping) or set(plan) not in (old_fields, goal_fields, goal_fields | {"preflight_request"}):
+    if not isinstance(plan, Mapping) or set(plan) not in (old_fields, old_fields | {"runtime_checks"}, goal_fields, goal_fields | {"preflight_request"}):
         raise ValueError("driver requires exact raw/local/optional goal request fields")
     raw = ProcessRequest.from_dict(plan["raw_request"])
     parser = None if plan["parser_request"] is None else ProcessRequest.from_dict(plan["parser_request"])
@@ -140,6 +145,21 @@ def run_sequence(plan: Mapping[str, Any]) -> int:
             return GOAL_PREFLIGHT_FAILED
     if not _run_phase("raw", raw):
         return RAW_EXECUTION_FAILED
+    if "runtime_checks" in plan:
+        from .verification_probe import check_runtime_output
+        try:
+            checks = plan["runtime_checks"]
+            if parser is None:
+                raise ValueError("no local parser")
+            validate_parser_inputs(parser)
+            sources = [parser.argv[i + 1] for i, arg in enumerate(parser.argv[:-2])
+                       if arg == "--ro-bind" and parser.argv[i + 2] == "/raw/" + checks["artifact"]]
+            if len(sources) != 1:
+                raise ValueError("runtime artifact missing from declared parser inputs")
+            check_runtime_output(sources[0], checks)
+        except (OSError, KeyError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+            print(f"measurement_driver runtime checks failed: {exc}", file=sys.stderr, flush=True)
+            return RAW_EXECUTION_FAILED
     local_ok = parser is None or _run_phase("parser", parser)
     goal_ok = goal is None or _run_phase("goal_parser", goal)
     if not local_ok and not goal_ok:

@@ -23,7 +23,7 @@ from .agent_aci import (CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION as EXPERT_LOOP_AC
 from .agent_aci import EFFICIENT_AGENT_ACI_SCHEMA_VERSION, ENGINEERING_CHECKS_ACI_SCHEMA_VERSION
 from .agent_capabilities import capabilities_for
 from .host_tools_server import HostToolOperation, SubmissionCheckOperation
-from .agent_sessions import (AgentSessions, SessionFinishError, archived_web_results, node_memory_limit, retrieved_session_urls, session_resume_allowed)
+from .agent_sessions import (AgentSessions, SessionFinishError, archived_web_results, finish_session_evidence, node_memory_limit, retrieved_session_urls, session_resume_allowed)
 from .context_management import continuation_observation
 from .design_checkpoint import checkpoint as design_checkpoint, handoff as design_handoff
 from .agent_budget import AgentChargeCache, agent_attempt_limits, agent_attempts_exhausted, authoring_wall_budget, effect_attempt_cap, fold_agent_attempts, profile_agent_budget, profile_role_cap, remaining_agent_budget, role_agent_budget_state, stage_token_budget, usage_projection, validate_new_run_budget, wallclock_expired, wallclock_remaining_seconds
@@ -216,6 +216,7 @@ class WorkflowHost:
         self.runner = LocalRunner()
         self.publisher: ArtifactPublisher | None = None; self.policy = ResearchPolicy(); self.fault_point = fault_point
         self.running: dict[str, RunningProcess] = {}; self.running_agents: dict[str, RunningClaudeAgent] = {}; self.spec_validations: dict[str, tuple[PreparedExecution, ExecutionWorkspace]] = {}
+        self.submission_time_limits: dict[str, dict] = {}
         self._provider_traffic = {}
         self.local_execution_agents: dict[str, AgentRequest] = {}
         self.agent_session_metadata: dict[str, Mapping[str, Any]] = {}
@@ -224,7 +225,9 @@ class WorkflowHost:
         self.projection_errors: dict[str, str] = {}; self.projection_refresh_at: dict[str, float] = {}
         self.projection_changes: dict[str, int] = {}
         self._agent_charges = AgentChargeCache()
-        self._projection_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-projection")
+        # A public refresh can overlap one private view. Each still has its
+        # own per-run job guard and destination. Admission stays on the Host.
+        self._projection_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="research-projection")
         self._projection_jobs = {}
         self._projection_cleanups = {}
         self._batch_cursors = {}
@@ -238,6 +241,7 @@ class WorkflowHost:
         self._role_view_errors = {}
         self.archive_errors: dict[str, str] = {}
         self.dispatch_errors: dict[str, dict[str, Any]] = {}
+        self.request_errors: dict[str, dict[str, dict[str, Any]]] = {}
         self._diagnostic_context: dict[str, Any] = {}
         self.gpu_pressure: dict[str, tuple[tuple[GpuPressureTracker, ...], int, dict[str, tuple[str, int | None]]]] = {}; self.resource_waits: dict[str, tuple[str, str]] = {}; self.stop_requested = False; self.operational_halt: str | None = None; self.terminal_exit_ready = False
     @property
@@ -854,6 +858,7 @@ class WorkflowHost:
         if result["run_state"] not in {"CREATED", "ACTIVE"} and not pause.requested:
             result["research_pause"]["phase"] = result["run_state"]
         result["dispatch_error"] = self.dispatch_errors.get(run_id)
+        result["request_errors"] = list(self.request_errors.get(run_id, {}).values())
         scheduling = self._agent_scheduling.get(run_id)
         result["agent_scheduling"] = None if scheduling is None else {
             "observed_at": scheduling["observed_at"], "tasks": list(scheduling["tasks"].values())}
@@ -1050,6 +1055,12 @@ class WorkflowHost:
                         progressed = True
                         yield progressed
                     continue
+                if (run["state"] == RunState.ACTIVE.value
+                        and (fault or self.request_errors.get(run["run_id"]))
+                        and self._close_faulted_dispatch(run["run_id"], fault)):
+                    progressed = True
+                    yield progressed
+                    continue
                 if fault is not None and run["state"] != RunState.STOPPING.value:
                     if (run["state"] == RunState.ACTIVE.value and fault.get("allow_collection")
                             and self._collect_admitted_outcome(run["run_id"], fault.get("experiment_id"))):
@@ -1172,23 +1183,93 @@ class WorkflowHost:
     def _refresh_research_projection(self, run_id: str) -> None:
         from .research_projection import prepare_research_projection_in_worker
         self._collect_research_projection(run_id)
-        changes = self.store.total_changes
-        self.projection_refresh_at[run_id] = time.monotonic()
-        if run_id in self._projection_jobs or self.projection_changes.get(run_id) == changes:
+        if run_id in self._projection_jobs:
             return
+        # Polling a pending job also reaches here between scheduled refreshes.
+        # Rebuilding after every intervening write starves the private views
+        # on the same queue. Terminal publication must still be immediate.
+        now = time.monotonic()
         state = self.store.latest_transition(run_id)["state"]
+        if state not in _TERMINAL_RUNS and now - self.projection_refresh_at.get(run_id, -1) < 1:
+            return
+        changes = self.store.total_changes
+        self.projection_refresh_at[run_id] = now
+        if self.projection_changes.get(run_id) == changes:
+            return
         self._projection_jobs[run_id] = (self._projection_executor.submit(
             prepare_research_projection_in_worker, self.state_root, run_id), changes, state)
+    def _close_faulted_dispatch(self, run_id, fault):
+        """Keep the normal cleanup and report path available at the research deadline."""
+        from .dynamic_workflow import closeout_windows
+        if not closeout_windows(self._research_contract(run_id).document)[1] or not self._run_wallclock_expired(run_id):
+            return False
+        errors = self.request_errors.get(run_id, {})
+        with self.store.transaction() as tx:
+            tx.append_transition(self._transition_record(tx, run_id, run_id, "RUN",
+                Command.FAIL_INTEGRITY, RunState.STOPPING, payload={
+                    "stop_disposition": "FAILED", "reason": "dispatch_blocked_at_closeout",
+                    "dispatch_error": fault, "request_errors": list(errors.values())}))
+        return True
+
+    def _isolate_batch_request(self, args, exc):
+        """Isolate only typed errors before a fresh research node acquired an Attempt."""
+        from .dynamic_workflow import closeout_windows
+        run_id, owner_id, task, role, component = args[:5]
+        if (owner_id != run_id or not isinstance(task, ResearchNodeTask)
+                or self._diagnostic_context != {"phase": "agent_request", "run_id": run_id, "command_id": task.command_id}
+                or not closeout_windows(self._research_contract(run_id).document)[1]
+                or self._expert_attempts(task)):
+            return False
+        detail = {"scope": "task", "run_id": run_id, "command_id": task.command_id,
+            "role": role, "component_id": component, "chain": task.key.chain, "node_kind": task.key.node_kind.value,
+            "occurred_at": time.time(), "error_code": exc.code}
+        self._record_exception(exc, **detail, phase="request_quarantined", failed_phase="agent_request")
+        self.request_errors.setdefault(run_id, {})[task.command_id] = detail
+        self._agent_scheduling[run_id]["tasks"][task.command_id]["reason"] = "request_quarantined"
+        return True
+
     def _cancel_wallclock_expired_effects(self) -> None:
         for handle in tuple(self.running_agents.values()):
-            if self._run_wallclock_expired(handle.request.run_id): self.agent_runtime.cancel(handle)  # type: ignore[union-attr]
+            if self._request_wallclock_expired(handle.request): self.agent_runtime.cancel(handle)  # type: ignore[union-attr]
         for attempt_id, handle in tuple(self.running.items()):
             attempt = self.store.get_attempt(attempt_id); self.runner.cancel(handle) if attempt is not None and self._run_wallclock_expired(attempt["run_id"]) else None
     def _run_wallclock_expired(self, run_id: str) -> bool:
+        return self._wall_exhausted(run_id)
+
+    def _request_wallclock_expired(self, request):
+        return self._wall_exhausted(request.run_id, request.command.value)
+
+    def _agent_launch_failed(self, request, workspace, exc):
+        # A committed process binding requires closure even before provider release.
+        details = {"agent_host_diagnostic": bounded_diagnostic_text(str(exc)) or type(exc).__name__}
+        if self.store.get_attempt(request.attempt_id)["process_group_id"] is not None:
+            details.update(finish_session_evidence(request, workspace))
+        if "session_error" in details:
+            return self._agent_failure(request, AttemptTerminalReason.FAILED, "session_archive_failed", retryable=False, details=details)
+        if not isinstance(exc, AgentDeadlineExpired):
+            return self._agent_failure(request, AttemptTerminalReason.FAILED, type(exc).__name__, retryable=True, details=details)
+        # Whole-second request deadlines can expire just before the fractional run clock.
+        clipped = request.budget.wall_source == "budget.wallclock_hours" or self._request_wallclock_expired(request)
+        self._agent_failure(request, AttemptTerminalReason.TIMED_OUT,
+                            "profile_wallclock_exhausted" if clipped else "timed_out", retryable=not clipped, details=details)
+
+    def _remaining_wall(self, run_id):
+        run = self.store.get_run(run_id)
+        if run is None:
+            return None
+        start = read_pause(self.store, run_id).budget_start(run["created_at"])
+        return wallclock_remaining_seconds(self._research_contract(run_id).document, start)
+
+    def _wall_exhausted(self, run_id, command=None):
+        from .dynamic_workflow import available_wall, settings
         run = self.store.get_run(run_id)
         if run is None: return False
-        return wallclock_expired(self._research_contract(run_id).document,
-            read_pause(self.store, run_id).budget_start(run["created_at"]))
+        document = self._research_contract(run_id).document
+        start = read_pause(self.store, run_id).budget_start(run["created_at"])
+        if settings(document) is None:
+            return wallclock_expired(document, start)
+        remaining = available_wall(document, wallclock_remaining_seconds(document, start), command)
+        return remaining is not None and remaining <= 0
     def _activate(self, run_id: str) -> None:
         with self.store.transaction() as tx:
             tx.append_transition(self._transition_record(tx, run_id, run_id, "RUN", Command.ACTIVATE, RunState.ACTIVE, next_command=Command.REQUEST_HYPOTHESIS_CANDIDATE.value))
@@ -1254,18 +1335,35 @@ class WorkflowHost:
             self._research_contract(run_id).document, role,
             self._agent_charges.read(self.store, run_id, committed=True), self.agent_budget) is not None
 
-    def _experiment_allowances(self, run_id: str, role: str) -> dict[str, int]:
+    def _workflow_budget(self, run_id):
+        from .dynamic_workflow import budget_view, settings
         document = self._research_contract(run_id).document
+        if settings(document) is None:
+            return None
+        return self.store.cached_read(("workflow-budget", run_id),
+            lambda: budget_view(document, self.store.inspect, run_id))
+
+    def _experiment_allowances(self, run_id: str, role: str) -> dict[str, int]:
+        from .dynamic_workflow import allowances
+        if (view := self._workflow_budget(run_id)) is not None:
+            return allowances(view, role)
+        contract = self._research_contract(run_id)
+        document = contract.document
         counts, = self.store.inspect("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE json_extract(payload_json,'$.role')=?) AS owned "
             "FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1", (role, run_id))
         cap = profile_role_cap(document, role, "max_experiments")
-        remaining = {"run_experiments": max(0, document["budget"]["max_experiments"] - counts["total"])}
+        limit = document["budget"].get("max_experiments", len(contract.components))
+        remaining = {"run_experiments": max(0, limit - counts["total"])}
         if cap is not None:
             remaining["expert_experiments"] = max(0, cap - counts["owned"])
         return remaining
 
     def _batch_creation_available(self, run_id: str, role: str) -> bool:
         return all(self._experiment_allowances(run_id, role).values())
+    def _can_expand_batch(self, run_id, role):
+        return (self._batch_creation_available(run_id, role)
+                and (self._workflow_budget(run_id) is None
+                     or not self._wall_exhausted(run_id, "HYPOTHESIS_PROPOSAL")))
     def _effective_batch_forks(self, run_id: str, role: str) -> int:
         from .manager_context import effective_forks
         maximum = batch_limits(self._research_contract(run_id).document, role)["forks"]
@@ -1274,6 +1372,10 @@ class WorkflowHost:
         run_id = report.key.run_id
         product = self._research_contract(run_id).document.get("methodology", {}).get("controls", {}).get("product", {})
         if not product or not product.get("methodology", {}).get("graph_evolution", {}).get("enabled", True): return True
+        from .dynamic_workflow import recent_results
+        if ("dynamic_workflow" in product["methodology"] and not recent_results(
+                self.store, run_id, report.key.expert_slot, report.key.component_id, cycle=report.key.cycle)):
+            return True
         rows = self.store.inspect("SELECT revision FROM workflow_transitions WHERE workflow_id=? AND command_id=?", (run_id, report.command_id))
         if len(rows) != 1 or self._expert_success(report) is None: raise OperationalHalt("manager trigger lacks its accepted report command")
         task = AuxiliaryTask(kind=AuxiliaryRequestKind.GRAPH_EVOLVE, run_id=run_id, cycle=report.key.cycle, ordinal=int(rows[0]["revision"]))
@@ -1302,6 +1404,8 @@ class WorkflowHost:
             "graph": [{"fact_id": item["fact_id"], "fact_type": item["fact_type"], "payload": item["payload"]} for item in facts if item is not goal]}
         settings = document["methodology"].get("controls", {}).get("product", {}).get("methodology", {}).get("graph_evolution", {})
         context["settings"] = settings
+        if (view := self._workflow_budget(run_id)) is not None:
+            context["workflow_budget"] = view
         window = settings.get("stagnation_rounds")
         context["stagnation_guidance"] = (f"Review available accepted facts and reports for scientific progress over {window} completed rounds. "
             "This is an advisory review window, not a mandatory trigger or scientific verdict; missing rounds or unchanged scores do not require a graph change."
@@ -1383,8 +1487,27 @@ class WorkflowHost:
             max_bytes=maximum,
         )
         context["accepted_evaluation_summaries"] = summary_index
+        from .dynamic_workflow import settings
+        from functools import cache
+
+        @cache
+        def published_root(outcome_id, artifact_id):
+            # Verify each publication once during this immutable report request.
+            return self._outcome_publication(run_id, outcome_id, artifact_id)[1]
+
+        if settings(document) is not None:
+            from .report_measurements import local_measurements
+            reviews = []
+            appendix = local_measurements([row["payload"] for row in facts],
+                lambda row: published_root(row["outcome_id"], row["artifact_id"]),
+                profile_agent_budget(document, self.agent_budget).max_output_bytes, reviews=reviews)
+            if appendix:
+                context["local_measurements"] = appendix
+                if reviews:
+                    context["replicate_reviews"] = reviews
         raw_inputs, raw_index = declared_measurement_inputs(facts,
-            lambda outcome_id, artifact_id: self._declared_measurement_sources(run_id, outcome_id, artifact_id),
+            lambda outcome_id, artifact_id: self._declared_measurement_sources(
+                run_id, outcome_id, artifact_id, published_root),
             max_bytes=maximum - summary_index["bytes_included"])
         context["declared_raw_measurements"] = raw_index
         context["stop_reason"] += (f" Actual progress: {outcome['expert_nodes_started']} expert nodes started, "
@@ -1536,7 +1659,16 @@ class WorkflowHost:
             hypotheses[(chain_context.component_id, chain_context.expert_slot)] = histories[chain_context.component_id].hypothesis(chain_context.cycle, chain_context.chain)
         heads = {str(row["workflow_id"]): row for row in self.store.list_workflow_heads(run_id, "EXPERIMENT")}
         creations = {str(row["workflow_id"]): json.loads(row["payload_json"]) for row in self.store.inspect("SELECT workflow_id,payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1", (run_id,))}
-        role_experiments = {role: sum(payload.get("role") == role for payload in creations.values()) for role in contract.role_ids}
+        from .dynamic_workflow import allowances
+        flow = self._workflow_budget(run_id)
+        if flow is None:
+            experiment_budget_exhausted = len(heads) >= int(contract.document["budget"].get("max_experiments", len(contract.components)))
+            capped = {role for role in contract.role_ids
+                      if (cap := profile_role_cap(contract.document, role, "max_experiments")) is not None
+                      and sum(c.get("role") == role for c in creations.values()) >= cap}
+        else:
+            experiment_budget_exhausted = not allowances(flow, None)["run_experiments"]
+            capped = {role for role in contract.role_ids if not allowances(flow, role).get("expert_experiments", 1)}
         chains: dict[str, list[tuple[int, str, Mapping[str, Any]]]] = {}; cycle_revisions: dict[str, int] = {}
         for workflow_id, payload in creations.items():
             if isinstance(ordinal := payload.get("experiment_ordinal", 1), bool) or not isinstance(ordinal, int) or ordinal < 1: raise OperationalHalt("experiment ordinal is invalid")
@@ -1650,7 +1782,7 @@ class WorkflowHost:
                 revision_of_outcome_id=None if outcome is None or (outcome["payload"]["outcome"] != ScientificOutcome.EXECUTION_FAILURE.value and outcome["payload"].get("validation_code") not in REVISIONABLE_INTEGRITY_VALIDATION_CODES) else str(outcome["outcome_id"]), revision_tip=outcome is not None and tip is not None and (batch_mode or tip[0] == len(chain)), current_cycle_revisions=max(0, len(chain) - 1) if batch_mode else cycle_revisions.get(component_id, 0),
                 assessment=None if assessment is None else HypothesisAssessment(assessment["payload"]["assessment"]), assessment_id=None if assessment is None else str(assessment["subject_id"]),
                 effect_in_flight=experiment_id is not None and any(workflow == experiment_id for workflow, _, _ in open_effects),
-                resource_blocked=busy_gpu, rendezvous_blocked=experiment_id in blocked_workflows, creation_budget_exhausted=((cap := profile_role_cap(contract.document, component.owner_role, "max_experiments")) is not None and role_experiments[component.owner_role] >= cap),
+                resource_blocked=busy_gpu, rendezvous_blocked=experiment_id in blocked_workflows, creation_budget_exhausted=component.owner_role in capped,
                 successor_budget_state=successor_budget_state, expert_lineage_terminated=(context is not None or not _uses_expert_loop(contract) or self._expert_lineage_terminated(run_id, component_id, component.owner_role)),
                 execution_controller_open=controller_open, execution_final_failure=execution_failed, tool_execution=tool_execution,
                 preflight_rejected=experiment_id is not None and self._preflight_rejection(run_id, experiment_id) is not None,
@@ -1664,7 +1796,7 @@ class WorkflowHost:
             shared_acceptance_source_attempt_id=None if shared_source is None else shared_source[0],
             completion_mode=(contract.document.get("methodology", {}).get("controls", {}).get("product", {}).get("goal", {}).get("completion_mode", "required_conjunction") if batch_mode else "required_conjunction"),
             roster=contract.role_ids, components=tuple(components), busy_roles=tuple(sorted(busy_roles)),
-            live_effect_count=len(open_effects), live_effect_limit=sum(self._effect_capacity(run_id, kind) for kind in ("AGENT", "PROCESS", "REVIEW")) if self._tool_execution_enabled(run_id) else 3, budget_exhausted=len(heads) >= int(contract.document["budget"].get("max_experiments", len(contract.components))),
+            live_effect_count=len(open_effects), live_effect_limit=sum(self._effect_capacity(run_id, kind) for kind in ("AGENT", "PROCESS", "REVIEW")) if self._tool_execution_enabled(run_id) else 3, budget_exhausted=experiment_budget_exhausted,
             has_goal_verdict=bool(by_kind.get("GoalVerdictRecorded")), open_obligation_count=0)
     def _drive_batches(self, run_id: str) -> bool:
         from .policy import _dependencies_ready
@@ -1696,10 +1828,15 @@ class WorkflowHost:
                 AgentSessions(self.state_root, self.publisher).retire_adjudicated_worktrees(
                     history, self.store.list_attempts(state="OPEN"), creations=self.store.inspect(
                         "SELECT run_id,workflow_id,payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1", (run_id,)))
-            if snapshot is None or pending:
-                snapshot = self._policy_snapshot(self.store.latest_transition(run_id))
-            selected_component = next(item for item in snapshot.components if item.component_id == component_id)
-            if not _dependencies_ready(selected_component, {item.component_id: item for item in snapshot.components}): continue
+            # An existing independent batch needs only its own closure check.
+            # Fold the full policy for dependencies and proposal admission.
+            selected_component = None
+            if batch is None or component.dependencies:
+                if snapshot is None or pending:
+                    snapshot = self._policy_snapshot(self.store.latest_transition(run_id))
+                by_id = {item.component_id: item for item in snapshot.components}
+                selected_component = by_id[component_id]
+                if not _dependencies_ready(selected_component, by_id): continue
             if batch is None:
                 if not selected_component.proposal_terminal:
                     self._drive_expert_proposal(run_id, component_id, role, dispatch=dispatch); pending = True
@@ -1713,7 +1850,9 @@ class WorkflowHost:
                         parent_hypothesis_id=designated["parent_hypothesis_id"],
                         restart_from_hypothesis=designated.get("restart_from_hypothesis", False))
                 continue
-            if not selected_component.batch_pending: continue
+            if selected_component is None:
+                if self._batch_control_closed(run_id, component_id, role): continue
+            elif not selected_component.batch_pending: continue
             pending = True
             if batch.selection is not None:
                 update = ResearchNodeTask(key=ResearchNodeKey(run_id=run_id, component_id=component_id, expert_slot=role,
@@ -1749,7 +1888,7 @@ class WorkflowHost:
                     measured = next(item for item in self._policy_snapshot(self.store.latest_transition(run_id), chain_context=analysis.key).components if item.component_id == component_id)
                     goal_met = (self.shared_acceptance.qualifies(run_id, measured.goal_evaluation) if self.shared_acceptance.enabled(run_id)
                         else self._shared_goal(run_id) and measured.outcome is ScientificOutcome.SUCCESS and measured.criterion_met is True)
-                    if disposition == "ITERATE" and not chain_failed and not goal_met and iteration < batch_limits(contract.document, role)["iterations"] and self._batch_creation_available(run_id, role): iteration += 1
+                    if disposition == "ITERATE" and not chain_failed and not goal_met and iteration < batch_limits(contract.document, role)["iterations"] and self._can_expand_batch(run_id, role): iteration += 1
                 key = ResearchNodeKey(run_id=run_id, component_id=component_id, expert_slot=role, cycle=batch.cycle,
                     chain=chain, node_kind=ResearchNodeKind.EXPERIMENT_EXECUTION, experiment_ordinal=iteration)
                 view = self._policy_snapshot(self.store.latest_transition(run_id), chain_context=key)
@@ -1778,7 +1917,7 @@ class WorkflowHost:
                     raw = {} if analysis is None else json.loads(analysis["observation_json"])["response"]["typed_candidate"]
                     goal_done = (self.shared_acceptance.qualifies(run_id, current.goal_evaluation) if self.shared_acceptance.enabled(run_id)
                         else self._shared_goal(run_id) and decision.payload["assessment"] == "SUPPORTED")
-                    if raw.get("iteration_disposition") == "ITERATE" and not chain_failed and not goal_done and iteration < batch_limits(contract.document, role)["iterations"] and self._batch_creation_available(run_id, role): continue
+                    if raw.get("iteration_disposition") == "ITERATE" and not chain_failed and not goal_done and iteration < batch_limits(contract.document, role)["iterations"] and self._can_expand_batch(run_id, role): continue
                     self._record_assessment(run_id, replace(decision, payload={**decision.payload, "experiment_id": current.experiment_id}))
                     if self._begin_shared_goal_stop(run_id): return True
             _, _, terminal = self._batch_context(run_id, component_id, role, batch.cycle)
@@ -1788,6 +1927,13 @@ class WorkflowHost:
                 if self._expert_task_exhausted(run_id, task): self._record_expert_final_failure(run_id, component_id, role, task, "adjudication_exhausted")
                 else: dispatch(run_id, run_id, task, role, component_id)
         from .expert_batch import dispatch_batch_agents
+        from .dynamic_workflow import settings
+        if errors := self.request_errors.get(run_id):
+            agent_work = [args for args in agent_work if args[2].command_id not in errors]
+        if settings(contract.document) is not None and self.shared_acceptance.enabled(run_id):
+            from .stage_progress import prioritize_followups, schedule_new_cycles
+            prioritize_followups(self, agent_work, priority)
+            schedule_new_cycles(self, run_id, agent_work, priority)
         dispatch_batch_agents(self, agent_work)
         # The existing creation journal is the queue: exact Leader round first,
         # then submission order across every component and chain. Admission and
@@ -1951,6 +2097,7 @@ class WorkflowHost:
         from .expert_batch import read_batch_science_failed
         return read_batch_science_failed(self, run_id, component_id, role, cycle)
     def _batch_control_closed(self, run_id: str, component_id: str, role: str) -> bool:
+        from .dynamic_workflow import new_cycle_too_late
         batch = self._batch_history(run_id, component_id, role).latest
         if batch is None: return False
         if batch.selection is None:
@@ -1968,11 +2115,17 @@ class WorkflowHost:
         return (self._batch_science_failed(run_id, component_id, role, batch.cycle) or disposition == "TERMINATE_LINEAGE"
             or not research_round_available(self._research_contract(run_id).document, batch.cycle + 1, int(self.store.get_run(run_id)["agent_aci_version"]))
             or (batch.selection.get("selected_tip") is None and (int(self.store.get_run(run_id)["agent_aci_version"]) < 17
-                or disposition != "REVISE_NEXT_CYCLE")) or not self._batch_creation_available(run_id, role))
+                or disposition != "REVISE_NEXT_CYCLE")) or not self._can_expand_batch(run_id, role)
+            or (batch.selection.get("selected_tip") is None and
+                new_cycle_too_late(self, run_id, component_id, role, batch.cycle)))
     def _unselected_batch_revision_ready(self, run_id: str, component_id: str, role: str) -> bool:
+        return (self._unselected_batch_revision_recorded(run_id, component_id, role)
+                and not self._batch_control_closed(run_id, component_id, role))
+    def _unselected_batch_revision_recorded(self, run_id: str, component_id: str, role: str) -> bool:
+        """Check the prior decisions independently of the remaining planning window."""
         batch = self._batch_history(run_id, component_id, role).latest
         if (int(self.store.get_run(run_id)["agent_aci_version"]) < 17 or batch is None or batch.selection is None
-                or batch.selection.get("selected_tip") is not None or self._batch_control_closed(run_id, component_id, role)): return False
+                or batch.selection.get("selected_tip") is not None): return False
         report = self._cycle_report_task(run_id, component_id, role, batch.cycle)
         update = ResearchNodeTask(key=replace(report.key, node_kind=ResearchNodeKind.HYPOTHESIS_UPDATE))
         evolve = ResearchNodeTask(key=replace(report.key, node_kind=ResearchNodeKind.SELF_EVOLVE))
@@ -2243,9 +2396,7 @@ class WorkflowHost:
             if candidate.get("update_disposition") != HypothesisUpdateDisposition.REVISE_NEXT_CYCLE.value:
                 continue
             if self._literature_cycle_paused(run_id, role, component_id, cycle + 1): continue
-            cap = profile_role_cap(contract.document, role, "max_experiments")
-            role_used = sum(item.get("role") == role for item in creations)
-            if (len(creations) >= int(contract.document["budget"]["max_experiments"]) or cap is not None and role_used >= cap
+            if (not self._batch_creation_available(run_id, role)
                     or sum(int(item.get("expert_cycle", 1)) == cycle for item in component_creations) - 1 > _REVISION_BREAKER_MAX):
                 continue
             next_cycle = cycle + 1
@@ -2301,7 +2452,7 @@ class WorkflowHost:
             result.append(self._expert_response_input(task))
         return tuple(result)
     def _expert_inputs(self, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
-                       component_id: str, role: str, method_family_id: str | None) -> tuple[EmbeddedInput, ...]:
+                       component_id: str, role: str, method_family_id: str | None) -> tuple[EmbeddedInput, ...] | None:
         from .agent_context import expert_inputs
         return expert_inputs(self, run_id, task, component_id, role, method_family_id)
     def _literature_read_pending(self, run_id: str) -> bool:
@@ -2328,7 +2479,7 @@ class WorkflowHost:
             run = self.store.latest_transition(request.run_id)
             stale = attempt is None or attempt["state"] != "OPEN" or attempt["host_generation"] != self.generation
             stopped = run is None or run["state"] in _TERMINAL_RUNS or run["state"] == RunState.STOPPING.value
-            expired = not stopped and self._run_wallclock_expired(request.run_id)
+            expired = not stopped and self._request_wallclock_expired(request)
             if not (stale or stopped or expired):
                 if job is not None and not job.future.done(): continue
                 if job is None and self._literature_read_pending(request.run_id): continue
@@ -2358,7 +2509,7 @@ class WorkflowHost:
             progressed = True
         for key, job in tuple(self._literature_jobs.items()):
             run = self.store.latest_transition(job.run_id)
-            if run is None or run["state"] in _TERMINAL_RUNS or run["state"] == RunState.STOPPING.value or self._run_wallclock_expired(job.run_id):
+            if run is None or run["state"] in _TERMINAL_RUNS or run["state"] == RunState.STOPPING.value or self._wall_exhausted(job.run_id, "LITERATURE_REVIEW"):
                 job.cancelled.set(); job.future.cancel()
                 if job.future.done(): self._literature_jobs.pop(key, None)
         return progressed
@@ -2392,7 +2543,6 @@ class WorkflowHost:
         if read_pause(self.store, run_id).requested: return note("research_paused")
         if task.command_id in self.resource_recovery.blocked(run_id): return note("resource_recovery")
         retry = self._provider_retry_status(run_id) if run_state == RunState.ACTIVE.value else {}
-        if retry.get("pending") and not retry.get("scope"): return note("provider_backoff")
         if run_state == RunState.STOPPING.value and not (self._batch_enabled(run_id) and isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.FINAL_REPORT): return note("run_stopped")
         command = (AgentCommand.PAPER_READ if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.PAPER_READ
             else AgentCommand.GRAPH_EVOLVE if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.GRAPH_EVOLVE
@@ -2405,6 +2555,9 @@ class WorkflowHost:
             else AgentCommand.LITERATURE_REVIEW if isinstance(task, AuxiliaryTask) and task.kind is AuxiliaryRequestKind.GROUNDING_QUERY_PLAN else AgentCommand.GROUNDING if isinstance(task, AuxiliaryTask) else _EXPERT_COMMAND_BY_NODE.get(task.key.node_kind))
         if command is None or command is AgentCommand.EXPERIMENT_EXECUTION and not self._tool_execution_enabled(run_id):
             raise OperationalHalt("selected expert task is Host/Runner-owned")
+        # Expired tasks can record a local budget rejection during provider backoff.
+        close_only = command is not AgentCommand.VERIFY_IMPLEMENTATION and self._wall_exhausted(run_id, command.value)
+        if not close_only and retry.get("pending") and not retry.get("scope"): return note("provider_backoff")
         chain = getattr(task.key, "chain", None) if isinstance(task, ResearchNodeTask) else None
         if isinstance(task, ResearchNodeTask) and not self._expert_attempts(task):
             if command is AgentCommand.LITERATURE_REVIEW and self._literature_cycle_paused(run_id, role, component_id, task.key.cycle): return note("participant_paused")
@@ -2415,7 +2568,7 @@ class WorkflowHost:
         if any(row["state"] == "OPEN" for row in attempts): return note("active")
         if self.resource_controls.pauses_planning(run_id, component_id, command.value): return note("operator_gpu_selection")
         if self._agent_attempts_exhausted(contract, list(attempts)): return note("attempts_exhausted")
-        if attempts and run_state == RunState.ACTIVE.value and attempts[-1]["terminal_reason"] == "FAILED":
+        if not close_only and attempts and run_state == RunState.ACTIVE.value and attempts[-1]["terminal_reason"] == "FAILED":
             from .provider_recovery import codex_retry_at
             retry_at = codex_retry_at(attempts, cleared_at=retry.get("cleared_at"))
             if retry_at is not None and retry_at > time.time():
@@ -2443,6 +2596,7 @@ class WorkflowHost:
             inputs = replay_request.input_artifacts; immutable_context_refs = replay_request.immutable_context_refs
         else:
             inputs = self._expert_inputs(run_id, task, component_id, role, method_family_id)
+            if inputs is None: return note("batch_closed")
         # Resolve the same frozen route for admission and launch. A login
         # outage must not pause a different subscription or an API binding.
         from .profile_v4 import request_node_runtime
@@ -2452,14 +2606,14 @@ class WorkflowHost:
             validate_claude_model_selector(request_node_runtime(inputs).get("model", str(self.agent_model)))) if real else self.local_agent_model
         routed_identity = self.agent_runtime.identity(selected_model) if isinstance(self.agent_runtime, RoutedRuntime) else None
         adapter_version = routed_identity[0] if routed_identity else CLAUDE_AGENT_HOST_VERSION if real else self.local_agent_adapter
-        if route_blocked(retry, adapter_version):
+        if not close_only and route_blocked(retry, adapter_version):
             return note("provider_backoff")
         if run_state != RunState.STOPPING.value and self.quotas.blocked(self, run_id, selected_model):
             return note("subscription_quota")
         if replay_request is None:
             if isinstance(task, ResearchNodeTask) and command in {AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT, AgentCommand.EXPERIMENT_EXECUTION, AgentCommand.RESULT_ANALYSIS}:
                 inputs += self.verification.feedback(run_id, role, component_id, task.command_id)
-            if self.agent_runtime is not None:
+            if self.agent_runtime is not None and not close_only:
                 from .context_window import bind_inputs
                 inputs = bind_inputs(self.agent_runtime, inputs, self.agent_model, self._provider_environment_for(run_id))
             if isinstance(task, ResearchNodeTask):
@@ -2514,7 +2668,8 @@ class WorkflowHost:
                     preflight_diagnostics = {"literature_reused_from_attempt": prior["attempt_id"], "literature_retrieval_seconds": 0.0}
                     retrieve = False
                     break
-        if (replay_request is None or repeat_retrieval) and retrieve and self.literature_io is not None:
+        if ((replay_request is None or repeat_retrieval) and retrieve and self.literature_io is not None
+                and not self._wall_exhausted(run_id, command.value)):
             query = LiteratureQuery.from_dict(json.loads(next(item for item in inputs if item.ref.endswith("--literature-query")).content_bytes()))
             read = self._read_literature(run_id, "retrieve", task.command_id, query)
             if read is None: return note("preparing_literature")
@@ -2585,6 +2740,9 @@ class WorkflowHost:
             request_budget = remaining_agent_budget(contract.document, role, charges, self.agent_budget,
                                                     run_scoped=run_scoped, tokens_only=tokens_only)
             run_record = tx.get_run(run_id); remaining_wall = None if run_record is None else wallclock_remaining_seconds(contract.document, read_pause(self.store, run_id).budget_start(run_record["created_at"]))
+            from .dynamic_workflow import CLOSEOUT_DIAGNOSTIC, available_wall
+            total_remaining = remaining_wall
+            remaining_wall = available_wall(contract.document, total_remaining, command.value)
             parent_remaining = self.paper_reading.remaining_wall(task) if command is AgentCommand.PAPER_READ else None
             now = time.time()
             stage_started = min((row["started_at"] for row in attempts),
@@ -2596,10 +2754,11 @@ class WorkflowHost:
                 request_budget = authoring_wall_budget(contract.document, command.value, request_budget,
                     started_at=stage_started, now=now, run_remaining=remaining_wall, parent_remaining=parent_remaining)
                 if request_budget is None:
-                    budget_rejection = ("Run wall time exhausted" if remaining_wall is not None and remaining_wall <= 0
+                    budget_rejection = ("Run wall time exhausted" if total_remaining is not None and total_remaining <= 0
+                        else CLOSEOUT_DIAGNOSTIC if remaining_wall is not None and remaining_wall <= 0
                         else "Parent attempt deadline reached" if parent_remaining is not None and parent_remaining <= 0
                         else f"Stage hard deadline reached for {command.value} across its attempts")
-            rejected = run_record is None or request_budget is None
+            rejected = close_only or run_record is None or request_budget is None
             request_budget = request_budget or (replace(base_budget, max_cost=None) if tokens_only else base_budget)
             permission_profile = (CLAUDE_AGENT_GIT_TOOL_PERMISSION_PROFILE
                 if command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT and real
@@ -2712,9 +2871,6 @@ class WorkflowHost:
                 bind_process_group=bind_process, tool_workspace=tool_workspace,
                 **(self._agent_runtime_arguments(run_id) if request.schema_version >= 11 and command is not AgentCommand.PAPER_READ else {}),
                 **({"host_tool_handler": tool_handler} if scope is not None else {}))
-        except AgentDeadlineExpired:
-            _cleanup_tool_workspace(tool_workspace)
-            self._agent_failure(request, AttemptTerminalReason.TIMED_OUT, "timed_out", retryable=True); return
         except SandboxUnavailable as exc:
             _cleanup_tool_workspace(tool_workspace)
             self._agent_failure(request, AttemptTerminalReason.FAILED, "sandbox_unavailable", retryable=False,
@@ -2722,8 +2878,7 @@ class WorkflowHost:
             raise OperationalHalt(str(exc)) from exc
         except AgentHostError as exc:
             _cleanup_tool_workspace(tool_workspace)
-            self._agent_failure(request, AttemptTerminalReason.FAILED, type(exc).__name__, retryable=True,
-                details={"agent_host_diagnostic": bounded_diagnostic_text(str(exc)) or type(exc).__name__}); return
+            return self._agent_launch_failed(request, tool_workspace, exc)
         except HostConfigurationError as exc:
             _cleanup_tool_workspace(tool_workspace)
             self._agent_failure(request, AttemptTerminalReason.FAILED, "provider_configuration", retryable=False,
@@ -2882,7 +3037,7 @@ class WorkflowHost:
             target = operational["execution"]["target"]
             try: binding = None if target is None else GitTargetBinding(checkout=Path(str(target["checkout"])), commit=str(target["commit"])); tool_workspace = ExecutionWorkspace(self.publisher.root, state_root=self.state_root).prepare_agent_workspace(attempt_id=attempt_id, target_binding=binding, target_patch=self._implementation_patch(run_id, component_id, str(method_family_id)))
             except (ExecutionWorkspaceError, OSError, ValueError) as exc: self._agent_failure(request, AttemptTerminalReason.FAILED, "agent_workspace_preparation", retryable=True, details={"workspace_error": str(exc)[:1024]}); return
-        if self._run_wallclock_expired(run_id):
+        if self._request_wallclock_expired(request):
             cleanup_error = _cleanup_tool_workspace(tool_workspace); self._agent_failure(request, AttemptTerminalReason.TIMED_OUT, "profile_wallclock_exhausted", retryable=False,
                 details={"workspace_cleanup_error": cleanup_error} if cleanup_error is not None else None)
             if cleanup_error is not None: raise OperationalHalt("expired Agent workspace cleanup failed")
@@ -2891,9 +3046,8 @@ class WorkflowHost:
         try: handle = self.agent_runtime.start(request, model=request.required_model_identity, provider_environment=self._provider_environment_for(run_id), diagnostics_root=self.state_root, bind_process_group=bind_process, tool_workspace=tool_workspace, traffic_binding=for_request(self, request),
             **(self._agent_runtime_arguments(run_id) if request.schema_version >= 11 else {}))
         except SandboxUnavailable as exc: self._agent_failure(request, AttemptTerminalReason.FAILED, "sandbox_unavailable", retryable=False); raise OperationalHalt(str(exc)) from exc
-        except AgentDeadlineExpired:
-            profile_expired = self._run_wallclock_expired(run_id); self._agent_failure(request, AttemptTerminalReason.TIMED_OUT, "profile_wallclock_exhausted" if profile_expired else "timed_out", retryable=not profile_expired); return
-        except AgentHostError as exc: self._agent_failure(request, AttemptTerminalReason.FAILED, type(exc).__name__, retryable=True); return
+        except AgentHostError as exc:
+            return self._agent_launch_failed(request, tool_workspace, exc)
         self.running_agents[attempt_id] = handle; self._crash("after_agent_release_before_observation")
     def _finish_fake_agent(self, request: AgentRequest, raw: AgentResponse | bytes) -> None:
         if self.resource_recovery.close(request): return
@@ -2911,6 +3065,7 @@ class WorkflowHost:
         validated = validate_postflight(request, response)
         task = request.task_context
         literature_diagnostics: dict[str, object] = {}
+        execution_limit = None
         if not isinstance(task, (ResearchNodeTask, AuxiliaryTask)):
             raise AgentACIError("invalid_task_context", "expert packet lacks its typed task")
         if request.command in {AgentCommand.SELF_EVOLVE, AgentCommand.GRAPH_EVOLVE}:
@@ -2933,9 +3088,11 @@ class WorkflowHost:
             from .agent_aci import validate_execution_completion
             submitted = self._owned_tool_experiments(request)
             latest = None if not submitted else str(submitted[-1]["exp_id"])
+            execution_limit = self.submission_time_limits.pop(request.attempt_id, None) if latest is None else None
             validate_execution_completion(None if latest is None else self.store.latest_transition(latest)["state"],
                 waiting_for=validated.candidate.waiting_for_experiment_id, latest_experiment_id=latest,
-                can_handoff=latest is not None and self._execution_can_handoff(request, latest))
+                can_handoff=latest is not None and self._execution_can_handoff(request, latest),
+                time_limited=execution_limit is not None)
         if isinstance(validated.candidate, (GroundingCandidate, LiteratureSummaryCandidate)) or request.command is AgentCommand.DEBATE and request.schema_version >= 14:
             from .grounding_background import validate_web_sources
             try: validate_web_sources(validated.candidate.web_sources or (), self._grounding_retrieved_urls(request))
@@ -2996,6 +3153,7 @@ class WorkflowHost:
             tx.close_attempt(request.attempt_id, terminal_reason=AttemptTerminalReason.SUCCEEDED,
                 ended_at=time.time(), payload={"request": request.to_dict(),
                     "response": response.to_dict(), **literature_diagnostics,
+                    **({"submission_time_limit": execution_limit} if execution_limit else {}),
                     **design_checkpoint(tx, request, {"diagnostics": diagnostics or {}, "response": {"output_digest": response.output_digest}}),
                     **({"diagnostics": dict(diagnostics)} if diagnostics is not None else {}),
                     **self._grounding_completed_web_metadata(request),
@@ -3078,8 +3236,16 @@ class WorkflowHost:
             parents = set(history.latest.members.values())
         ids, component_index, proposer_index = _component_ids(request.run_id, contract, request.component_id, request.role)
         members = {item.chain_id: f"{ids['hypothesis']}--cycle-{cycle}--{chain_session_scope(item.chain_id)}" for item in candidate.hypotheses}
+        from .dynamic_workflow import settings
+        checks = (settings(contract.document) or {}).get("runtime_checks")
+        if checks and self.shared_acceptance.enabled(request.run_id):
+            # A shared-goal hypothesis can still choose GOAL when it submits.
+            checks = None
         for index, member in enumerate(candidate.hypotheses):
             proposed = member.candidate
+            if checks and proposed.measurement is not None and checks["artifact"] not in proposed.measurement.raw_artifacts:
+                raise AgentACIError("invalid_candidate",
+                    f"Include {checks['artifact']} in measurement.raw_artifacts for the LOCAL runtime checks.")
             if proposed.parent_hypothesis_id not in parents or (cycle == 1) != (proposed.relation is None):
                 raise AgentACIError("invalid_candidate", "batch member differs from the accepted parent selection")
             fact = HypothesisProposed(fact_id=FactId(f"{_fact_id(request.run_id, 'hypothesis', component_index, proposer_index, cycle)}--{chain_session_scope(member.chain_id)}"),
@@ -3101,6 +3267,7 @@ class WorkflowHost:
         from .expert_loop import compared_tip
         history = self._batch_history(run_id, component_id, role); batch = history.batches[cycle - 1]
         tips = {}; terminal = []
+        limits = {}
         for chain, hypothesis_id in batch.members.items():
             rows = self.store.inspect("SELECT workflow_id,payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1 AND json_extract(payload_json,'$.hypothesis_id')=? ORDER BY rowid", (run_id, hypothesis_id))
             tip = None; assessed = False
@@ -3118,7 +3285,7 @@ class WorkflowHost:
                     accepted = self._expert_success(analysis)
                     decision = {} if accepted is None else json.loads(accepted["observation_json"])["response"]["typed_candidate"]
                     assessed = any(str(row["hypothesis_id"]) == hypothesis_id for row in self.store.list_facts(run_id, "HypothesisAssessed"))
-                    if assessed and (self._expert_task_final_failure(run_id, analysis) is not None or decision.get("iteration_disposition") == "COMPLETE" or identity["chain_iteration"] >= batch_limits(self._research_contract(run_id).document, role)["iterations"] or not self._batch_creation_available(run_id, role)): terminal.append(chain)
+                    if assessed and (self._expert_task_final_failure(run_id, analysis) is not None or decision.get("iteration_disposition") == "COMPLETE" or identity["chain_iteration"] >= batch_limits(self._research_contract(run_id).document, role)["iterations"] or not self._can_expand_batch(run_id, role)): terminal.append(chain)
             # A terminal Agent does not close an experiment it already submitted.
             # Keep that chain schedulable through collection and assessment.
             if not rows or self.store.latest_transition(experiment_id)["state"] == ExperimentState.TERMINAL.value:
@@ -3126,6 +3293,17 @@ class WorkflowHost:
                 # its requested successor failed before submission.
                 if (tip is None or assessed) and self._batch_chain_failed(run_id, component_id, role, cycle, chain):
                     terminal.append(chain)
+                if not rows or assessed:
+                    task = ResearchNodeTask(key=ResearchNodeKey(run_id=run_id, component_id=component_id,
+                        expert_slot=role, cycle=cycle, chain=chain, node_kind=ResearchNodeKind.EXPERIMENT_EXECUTION,
+                        experiment_ordinal=identity["chain_iteration"] + 1 if rows else 1))
+                    stopped = self.store.inspect("""
+                        SELECT json_extract(observation_json,'$.submission_time_limit') AS reason
+                        FROM execution_attempts WHERE command_id=? AND state='CLOSED'
+                        AND terminal_reason='SUCCEEDED' AND reason IS NOT NULL""", (task.command_id,))
+                    if stopped:
+                        limits[chain] = json.loads(stopped[0]["reason"])
+                        terminal.append(chain)
             tips[chain] = tip
         context = {"batch_command_id": batch.command_id, "cycle": cycle, "chains": dict(batch.members),
             "terminal_tips": {chain: None if tip is None else tip.to_dict() for chain, tip in tips.items()},
@@ -3135,6 +3313,8 @@ class WorkflowHost:
                    and (r.get("component_id"), r.get("role"), r.get("cycle")) == (component_id, role, cycle)]
         if repairs:
             context["design_repairs"] = repairs
+        if limits:
+            context["submission_time_limits"] = limits
         return context, tips, tuple(sorted(set(terminal)))
 
     def _withdrawn_draft_completed(self, run_id, experiment_id, identity):
@@ -3167,19 +3347,14 @@ class WorkflowHost:
             if observation.response is not None:
                 self.quotas.observed(self, handle.request, observation.diagnostics)
             details = {"returncode": observation.returncode, "pid": observation.pid, "process_group_id": observation.process_group_id, "failure_code": observation.failure_code, "diagnostics": dict(observation.diagnostics)}
-            if handle.request.schema_version >= 11 and hasattr(handle.tool_workspace, "finish_node"):
-                try:
-                    session = handle.tool_workspace.finish_node()
-                    self.agent_session_metadata[attempt_id] = session
-                    if observation.response is not None and (not isinstance(session.get("transcript"), Mapping) or session.get("transcript_complete") is not True):
-                        raise ValueError("successful Agent requires a complete archived transcript")
-                except (OSError, ValueError, GitAuthoringPreparationError, GitAuthoringIntegrityError) as exc:
-                    if isinstance(exc, SessionFinishError):
-                        self.agent_session_metadata[attempt_id] = exc.metadata
-                    self._agent_failure(handle.request, AttemptTerminalReason.FAILED, "session_archive_failed", retryable=False,
-                        details={**details, "session_error": str(exc)[:1024],
-                            **({"discarded_response": observation.response.to_dict()} if observation.response is not None else {})})
-                    self.agent_runtime.cleanup(handle); self.agent_session_metadata.pop(attempt_id, None); continue
+            evidence = finish_session_evidence(handle.request, handle.tool_workspace, successful=observation.response is not None)
+            if "session" in evidence:
+                self.agent_session_metadata[attempt_id] = evidence["session"]
+            if "session_error" in evidence:
+                self._agent_failure(handle.request, AttemptTerminalReason.FAILED, "session_archive_failed", retryable=False,
+                    details={**details, "session_error": evidence["session_error"],
+                        **({"discarded_response": observation.response.to_dict()} if observation.response is not None else {})})
+                self.agent_runtime.cleanup(handle); self.agent_session_metadata.pop(attempt_id, None); continue
             if run_head is not None and run_head["state"] == RunState.STOPPING.value and not self._is_final_report_request(handle.request):
                 self._agent_failure(handle.request, AttemptTerminalReason.CANCELLED, "run_stopping", retryable=False, details=details, owner_transition=False)
             elif paused:
@@ -3187,7 +3362,7 @@ class WorkflowHost:
             elif sibling_failed:
                 self._agent_failure(handle.request, AttemptTerminalReason.CANCELLED, "proposal_sibling_failed", retryable=False,
                     owner_transition=False, details={**details, **({"discarded_response": observation.response.to_dict()} if observation.response is not None else {})})
-            elif self._run_wallclock_expired(handle.request.run_id):
+            elif self._request_wallclock_expired(handle.request):
                 details.update({"discarded_response": observation.response.to_dict()} if observation.response is not None else {}); self._agent_failure(handle.request, AttemptTerminalReason.TIMED_OUT, "profile_wallclock_exhausted", retryable=False, details=details)
             elif resource_blocked and (observation.failure_code == "resource_cleanup_failed" or observation.diagnostics.get("resource_cleanup_error")):
                 self._agent_failure(handle.request, AttemptTerminalReason.FAILED, "resource_cleanup_failed", retryable=False, details=details)
@@ -3212,6 +3387,7 @@ class WorkflowHost:
                 self.agent_session_metadata.pop(attempt_id, None)
         return progressed
     def _agent_failure(self, request: AgentRequest, reason: AttemptTerminalReason, code: str, *, retryable: bool, details: Mapping[str, Any] | None = None, owner_transition: bool = True) -> None:
+        self.submission_time_limits.pop(request.attempt_id, None)
         if self.paper_reading.defer_failure(request, reason, code, retryable=retryable, details=details, owner_transition=owner_transition): return
         if request.command in {AgentCommand.PAPER_READ, AgentCommand.VERIFY_IMPLEMENTATION}: owner_transition = False
         rendezvous = None if request.command is not AgentCommand.ANSWER_RENDEZVOUS else RendezvousRequest.from_dict(json.loads(next(item for item in request.input_artifacts if item.ref.endswith("--rendezvous")).content_bytes()))
@@ -3773,16 +3949,19 @@ class WorkflowHost:
                 raise AgentACIError("tool_arguments", "get_resources accepts only resource_estimate and gpus in ACI 27+")
             if "gpus" in arguments and (type(arguments["gpus"]) is not int or arguments["gpus"] < 1):
                 raise AgentACIError("tool_arguments", "gpus must be a positive integer")
+            from .dynamic_workflow import time_budget
+            timing = time_budget(self, request.run_id)
+            extra = {"time_budget": timing} if timing else {}
             if self.shared_gpu is not None:
                 try:
                     result = self.shared_gpu.resources(request, arguments)
                     self.resource_recovery.record(request, tool, result.get("reason") if result.get("status") == "unavailable" else result.get("status"))
-                    return result
+                    return {**result, **extra}
                 except PoolError as exc:
                     self.resource_recovery.record(request, tool, exc.code)
                     raise AgentACIError(exc.code, str(exc)) from exc
                 except ValueError as exc: raise AgentACIError("resource_estimate_invalid", str(exc)) from exc
-            return {"mode": "nonparticipating", "observed_at": time.time(), "reason": "shared_pool_not_configured", "devices": [], "measurements": []}
+            return {"mode": "nonparticipating", "observed_at": time.time(), "reason": "shared_pool_not_configured", "devices": [], "measurements": [], **extra}
         if tool in {"web_search", "web_fetch"}:
             return self._grounding_web_tool(self._agent_tool_request(attempt_id, grounding=True), tool, arguments,
                 defer=getattr(self, "agent_runtime", None) is not None)
@@ -3801,7 +3980,10 @@ class WorkflowHost:
         if tool == "list_my_experiments":
             if arguments: raise AgentACIError("tool_arguments", "list_my_experiments takes no arguments")
             from .execution_budget import execution_budget
-            return {"resource_blocked": self.resource_recovery.for_request(request), **({"execution_budget": execution_budget(self, request)} if request.schema_version >= 30 else {}), "experiments": [{**self._experiment_tool_view(request.run_id, experiment_id),
+            limit = self.submission_time_limits.get(request.attempt_id) if not owned else None
+            return {"resource_blocked": self.resource_recovery.for_request(request),
+                **({"submission_time_limit": dict(limit)} if limit else {}),
+                **({"execution_budget": execution_budget(self, request)} if request.schema_version >= 30 else {}), "experiments": [{**self._experiment_tool_view(request.run_id, experiment_id),
                 **({"can_handoff": self._execution_can_handoff(request, experiment_id)} if request.schema_version >= 22 else {})}
                 for experiment_id in owned]}
         if tool not in {"wait_experiment", "get_experiment_log", "cancel_experiment"}:
@@ -3859,6 +4041,9 @@ class WorkflowHost:
                 arguments["workspace_files"] = sorted(artifacts, key=lambda item: item["path"])
         command_id = f"{task.command_id}--submit--{predecessor or 'initial'}"
         normalized_arguments = json.loads(_canonical(dict(arguments)))
+        from .stage_progress import apply_parent_timing, request_flow
+        apply_parent_timing(normalized_arguments, request_flow(request),
+            prior_refusal=self.submission_time_limits.get(request.attempt_id))
         previous = self._tool_command(command_id)
         if previous is not None:
             source = json.loads(previous["request_json"])
@@ -3871,6 +4056,9 @@ class WorkflowHost:
         if request.run_id in self.dispatch_errors:
             raise AgentACIError("dispatch_paused", "Host dispatch is quarantined; a new experiment cannot be scheduled")
         validate_experiment_candidate_fields(normalized_arguments.get("candidate"))
+        if self._workflow_budget(request.run_id) is not None and self._request_wallclock_expired(request):
+            raise AgentACIError("experiment_not_eligible",
+                "The remaining time is reserved for closeout. Finish with existing evidence.")
         head = self.store.latest_transition(request.run_id)
         if head is None: raise OperationalHalt("execution node lacks its run")
         if self._participant_paused(request.run_id, request.role, str(request.component_id), "CREATE_EXPERIMENT", getattr(task.key, "chain", None) or "1"):
@@ -3890,8 +4078,12 @@ class WorkflowHost:
         if self.shared_gpu is None and "resource_estimate" in normalized_arguments:
             raise AgentACIError("resource_estimate_unavailable", "learned estimates require an explicitly configured shared pool")
         candidate, files, source_snapshot = validate_experiment_submission(request, resolved_arguments)
+        from .dynamic_workflow import check_submission, local_example_options
+        check_submission(self, request, candidate, source_snapshot["arguments"], predecessor)
         if request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION and candidate.measurement is not None and not measurement_checked:
-            check = partial(check_submitted_measurement, candidate.measurement, files, max_bytes=request.budget.max_output_bytes)
+            document = self._research_contract(request.run_id).document
+            check = partial(check_submitted_measurement, candidate.measurement, files,
+                max_bytes=request.budget.max_output_bytes, **local_example_options(document))
             if defer_measurement:
                 def finish(_, error):
                     if error is not None:
@@ -3913,6 +4105,7 @@ class WorkflowHost:
         self._crash("before_submit_commit")
         experiment_id = self._create_experiment(request.run_id, decision, submission=(command_id, submission))
         if experiment_id is None: raise AgentACIError("experiment_not_eligible", "the experiment budget is unavailable")
+        self.submission_time_limits.pop(request.attempt_id, None)
         self._crash("after_submit_commit_before_reply")
         accepted = self._tool_command(command_id)
         assert accepted is not None
@@ -4243,7 +4436,13 @@ class WorkflowHost:
             role = str(decision.payload["role"]); cap = profile_role_cap(contract.document, role, "max_experiments")
             creations = [json.loads(row[0]) for row in tx.execute("SELECT payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' AND revision=1", (run_id,))]
             used = sum(item.get("role") == role for item in creations)
-            if cap is not None and used >= cap: raise OperationalHalt(f"profile experiment budget for role {role!r} is exhausted")
+            from .dynamic_workflow import allowances, budget_view
+            flow = budget_view(contract.document, tx.execute, run_id)
+            if flow is not None:
+                if not all(allowances(flow, role).values()):
+                    raise AgentACIError("experiment_not_eligible", "Submission, verification or research limit reached")
+            elif cap is not None and used >= cap:
+                raise OperationalHalt(f"profile experiment budget for role {role!r} is exhausted")
             component_creations = [item for item in creations if item.get("component_id") == component_id]
             component_creations.sort(key=lambda item: int(item.get("experiment_ordinal", 1)))
             ordinal = len(component_creations) + 1; ids, _, _ = _component_ids(run_id, contract, component_id, experiment_ordinal=ordinal)
@@ -4467,9 +4666,14 @@ class WorkflowHost:
                 component_id=identity.get("component_id"), chain=identity.get("chain")): return
         run_record = self.store.get_run(run_id)
         if run_record is None: raise OperationalHalt(f"run {run_id!r} is absent")
-        if self._run_wallclock_expired(run_id): self._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.TIMED_OUT); return
         spec = self.store.find_fact(run_id, "ExperimentPreregistered", experiment_id)
         if spec is None: raise OperationalHalt(f"experiment {experiment_id} lacks preregistration")
+        if not retry and (not probe or self._run_wallclock_expired(run_id)):
+            from .dynamic_workflow import time_rejection
+            if rejection := time_rejection(self, run_id, spec):
+                self._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.CANCELLED, diagnostic=rejection)
+                return
+        if self._run_wallclock_expired(run_id): self._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.TIMED_OUT); return
         execution_id = experiment_id + "--implementation-probe" if probe else spec["execution_id"]
         attempts = self.store.list_attempts(execution_id=execution_id)
         ordinal = len(attempts) + 1; attempt_id = f"{experiment_id}--{'probe' if probe else 'process'}-{ordinal}"
@@ -4531,9 +4735,14 @@ class WorkflowHost:
             source_path = probe["argv"][1]
             probe_files = {k: v.encode() for k, v in probe["files"].items()}
             if "checks" in probe:
+                from .dynamic_workflow import local_checks, settings
                 from .verification_probe import RUNNER_PATH, execution_files
+                document = self._research_contract(run_id).document
+                goal = document.get("methodology", {}).get("controls", {}).get("product", {}).get("goal", {})
                 probe_files.update(execution_files(probe, attempt_id=attempt_id, report_ref=probe["report_ref"],
-                    smoke=agent_response.get("arguments", {}).get("entrypoint_smoke"), formal_argv=formal_argv))
+                    requirements=goal.get("implementation_requirements"),
+                    smoke=agent_response.get("arguments", {}).get("entrypoint_smoke"), formal_argv=formal_argv,
+                    runtime_checks=local_checks(document, spec), dynamic=settings(document) is not None))
                 source_path = RUNNER_PATH
                 contract = {**contract, "argv": ["python", RUNNER_PATH]}
         prepared = workspace.plan(agent_request=agent_request, agent_response=agent_response, attempt_id=attempt_id, attempt_ordinal=ordinal,
@@ -4700,10 +4909,9 @@ class WorkflowHost:
             contract = {**contract, "environment": sorted(environment.items())}
         source_path = str(expected_plan.get("source_relative_path") or "experiment.py")
         if payload.get("measurement") is not None or payload.get("goal_evaluation") is not None:
-            supplied = candidate.get("execution_argv", ())
-            fallback = payload["measurement"]["parser_files"][0] if payload.get("measurement") is not None else "experiment.py"
-            source_path = next((item[len("/input/"):] for item in supplied if item.startswith("/input/")),
-                               fallback)
+            from .execution_workspace import submitted_source_path
+            source_path = submitted_source_path(candidate.get("execution_argv", ()),
+                payload["measurement"]["parser_files"] if payload.get("measurement") is not None else ())
         return spec, contract, request, response, source_path, "result.json", workspace, capabilities, grant
 
     def _measurement_execution(self, spec: Mapping[str, Any], prepared: PreparedExecution,
@@ -4711,6 +4919,7 @@ class WorkflowHost:
         if spec["payload"].get("goal_evaluation") is not None:
             return self.shared_acceptance.plan(spec, prepared, workspace, response)
         if spec["payload"].get("measurement") is None: return prepared, None
+        from .dynamic_workflow import local_checks
         from .measurement_driver import sequence_request
         from .measurement_execution import plan_parser
         from .agent_aci import WorkspaceArtifact
@@ -4724,6 +4933,7 @@ class WorkflowHost:
             python_executable=str(workspace.python_executable), runtime_prefix=str(workspace.runtime_prefix),
             raw_log_paths={"stdout.log": prepared.log_dir / "raw-stdout.log", "stderr.log": prepared.log_dir / "raw-stderr.log"})
         outer = sequence_request(raw, parser.process_request, attempt_id=prepared.attempt_id,
+            runtime_checks=local_checks(self._research_contract(spec["run_id"]).document, spec),
             attempt_ordinal=raw.attempt_ordinal, execution_id=str(spec["execution_id"]), cwd=prepared.log_dir,
             timeout_seconds=float(spec["payload"]["execution_contract"]["timeout_seconds"]))
         return replace(prepared, process_request=outer), parser
@@ -4743,7 +4953,7 @@ class WorkflowHost:
             raise OperationalHalt("outcome and publication ownership differ")
         return outcome, root, paths
 
-    def _declared_measurement_sources(self, run_id: str, outcome_id: str, artifact_id: str):
+    def _declared_measurement_sources(self, run_id: str, outcome_id: str, artifact_id: str, published_root):
         from .artifacts import normalize_relative_paths
         outcome = self.store.find_fact(run_id, "CanonicalOutcomeAccepted", outcome_id)
         spec = None if outcome is None else self.store.find_fact(run_id, "ExperimentPreregistered", outcome["experiment_id"])
@@ -4756,7 +4966,7 @@ class WorkflowHost:
         if declaration is None:
             return ()
         relative = normalize_relative_paths("raw/" + name for name in declaration["raw_artifacts"])
-        _, root, _ = self._outcome_publication(run_id, outcome_id, artifact_id)
+        root = published_root(outcome_id, artifact_id)
         return tuple((name, root.joinpath(*name.split("/"))) for name in relative)
 
     def _logical_sources(self, run_id: str, outcome_id: str, artifact_id: str, logical_id: str) -> tuple[Path, ...]:
@@ -5135,7 +5345,15 @@ class WorkflowHost:
         with self.store.transaction() as tx:
             attempts = tx.list_attempts(execution_id=execution_id)
             verification_rejection = diagnostic is not None and "implementation_verification" in diagnostic
-            owner = attempts[0]["command_id"] if attempts else f"{experiment_id}--implementation-rejection" if verification_rejection else f"{experiment_id}--resource-revision" if diagnostic else f"{experiment_id}--cancel-effect"
+            time_rejection = diagnostic is not None and diagnostic.get("failure_class") == "insufficient_wall_time"
+            if attempts:
+                owner = attempts[0]["command_id"]
+            elif verification_rejection:
+                owner = f"{experiment_id}--implementation-rejection"
+            elif time_rejection or not diagnostic:
+                owner = f"{experiment_id}--cancel-effect"
+            else:
+                owner = f"{experiment_id}--resource-revision"
             head = tx.latest_transition(experiment_id)
             if attempts and head is not None and head["state"] == ExperimentState.EXECUTING.value:
                 retry_reason = (diagnostic["resource_failure"] if diagnostic else
@@ -5143,8 +5361,8 @@ class WorkflowHost:
                 retry_payload = {"attempt_id": attempt_id, "process_request": prepared.process_request.to_dict(), "spec_fact_id": spec["fact_id"], "agent_attempt_id": prepared.agent_attempt_id, "agent_output_digest": prepared.agent_output_digest, "source_relative_path": source_path, "result_relative_path": result_path, "role": str(agent_request["role"]), "component_id": spec["payload"]["component_id"], **_grant_identity(grant), "retry_of_attempt_id": str(attempts[-1]["attempt_id"]), "retry_reason": retry_reason, "synthetic_before_spawn": True}
                 if contract.get("source_submit_command_id") is not None: retry_payload["source_submit_command_id"] = contract["source_submit_command_id"]
                 tx.append_transition(self._transition_record(tx, run_id, experiment_id, "EXPERIMENT", Command.OPEN_RETRY_ATTEMPT, ExperimentState.EXECUTING, payload=retry_payload))
-            if not attempts and (not diagnostic or verification_rejection):
-                tx.record_command({"command_id": owner, "run_id": run_id, "workflow_id": experiment_id, "command_type": Command.CANCEL.value, "request": dict(diagnostic) if verification_rejection else {"synthetic_cancel": True}, "status": "accepted", "result": {"attempt_id": attempt_id}, "revision": tx.latest_transition(experiment_id)["revision"]})
+            if not attempts and (not diagnostic or verification_rejection or time_rejection):
+                tx.record_command({"command_id": owner, "run_id": run_id, "workflow_id": experiment_id, "command_type": Command.CANCEL.value, "request": dict(diagnostic) if diagnostic else {"synthetic_cancel": True}, "status": "accepted", "result": {"attempt_id": attempt_id}, "revision": tx.latest_transition(experiment_id)["revision"]})
             tx.open_attempt({"attempt_id": attempt_id, "run_id": run_id, "workflow_id": experiment_id, "command_id": owner, "kind": "PROCESS", "experiment_id": experiment_id, "execution_id": execution_id, "attempt_ordinal": ordinal, "host_generation": self.generation, "started_at": time.time()})
             tx.close_attempt(attempt_id, terminal_reason=reason, ended_at=time.time(), payload={"attempt_id": attempt_id, "attempt_ordinal": ordinal, "execution_id": execution_id, "terminal_reason": reason.value, "synthetic_before_spawn": True, "process_request": prepared.process_request.to_dict(), **dict(diagnostic or {})})
             head = tx.latest_transition(experiment_id)

@@ -48,6 +48,27 @@ def history_view(store, run_id, commission, command_id):
             "open_blockers": [{"ref": ref, "finding": item} for ref, (_, item) in opened.items()]}
 
 
+def previous_probe_guidance(ctx, prior):
+    """Keep the adjudication with the script already visible in this inspection."""
+    base = (ctx.get("source_delta") or {}).get("base_experiment_id")
+    if not base:
+        return ""
+    reports = (row for row in ctx["prior_reports"] if row["experiment_id"] == base)
+    plan = next((row for row in reports if row["report_ref"] == prior), None)
+    if not plan or plan["verdict"] != "probe_required":
+        return ""
+    decision = next(reports, None)
+    text = "If reusing checks, use read_verification_report for "
+    if (decision and decision["phase"] == "review"
+            and decision["verdict"] in {"inconclusive", "changes_required", "passed"}):
+        text += (f"the previous review {decision['report_ref']} ({decision['verdict']}) first. "
+                 "Check for verifier errors and missing evidence before adapting "
+                 f"the previous probe {prior}. ")
+    else:
+        text += f"the previous probe {prior}. Check its assumptions against the current APIs. "
+    return text + "Always rerun on this capture. Prior results cannot pass a changed submission.\n"
+
+
 def report_page(store, request, arguments):
     from .agent_aci import AgentACIError
     from .verification_contract import context

@@ -870,8 +870,8 @@ def recover(args: argparse.Namespace) -> Context:
 
 
 def retire(args: argparse.Namespace) -> Context:
-    """Run the reviewed, isolated legacy closure; never resume its research."""
-    from hypoloom.pool_run_recovery import read_target, recovery_launch, TERMINAL
+    """Run the reviewed, isolated closure without resuming research."""
+    from hypoloom.pool_run_recovery import read_target, offline_review, TERMINAL
     from hypoloom.gpu_pool_lifecycle import _hold_controller
     from hypoloom import legacy_run_closure
     root = Path(args.state_root)
@@ -881,14 +881,8 @@ def retire(args: argparse.Namespace) -> Context:
             _hold_controller(root, locks)
             target = read_target(root, args.run_id, args.expected_revision, retire=True)
             if target["state"] not in TERMINAL:
-                try:
-                    recovery_launch(target)
-                except ValueError as exc:
-                    if str(exc) != "original_recovery_launch_unavailable":
-                        raise
-                else:
+                if offline_review(target, args.expected_revision) is None:
                     raise ValueError("legacy_closure_not_required")
-                legacy_run_closure.inspect_target(root, args.run_id, args.expected_revision)
         context = _path_context(str(root), "none")
         tools = _find_tools()
         environment = _minimal_environment(include_api_key=False)

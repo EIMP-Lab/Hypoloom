@@ -78,7 +78,7 @@ def formal_gate(attempt, context, commands, attempts, observations):
             prior = json.loads(commands[prior_request["command_id"]]["request_json"])["implementation_verification"]
             original = json.loads(commands[prior["source_submit_command_id"]]["request_json"])["source_snapshot"]["arguments"]
             current = json.loads(commands[value["source_submit_command_id"]]["request_json"])["source_snapshot"]["arguments"]
-            selected = lambda args: {k: v for k, v in args.items() if k not in {"replaces_experiment_id", "description"}}
+            selected = lambda args: {k: v for k, v in args.items() if k not in {"replaces_experiment_id", "description", "estimated_runtime_seconds", "runtime_estimate_basis"}}
             assert selected(original) == selected(current)
         elif value["phase"] == "review":
             matches.extend(ref for ref, row in attempts.items() if row["command_id"] == command["command_id"]
@@ -126,7 +126,8 @@ def _check_report_history(request, ctx, commission, commands, attempts, observat
     assert {b["ref"]: b["finding"] for b in ctx["open_blockers"]} == opened
 
 
-def request_binding(request, command, commands, attempts, observations, *, requirements=None, preflight=None):
+def request_binding(request, command, commands, attempts, observations, *, requirements=None, preflight=None,
+                    dynamic=False, required_negative_case=None):
     from .agent_aci import ENGINEERING_CHECKS_ACI_SCHEMA_VERSION, PROBE_OWNERSHIP_ACI_SCHEMA_VERSION, WorkspaceArtifact
     value = json.loads(command["request_json"])["implementation_verification"]
     assert request.owner_workflow_id == request.run_id and request.role == request.component_id == "verifier"
@@ -187,9 +188,20 @@ def request_binding(request, command, commands, attempts, observations, *, requi
         from .verification_contract import paired_measurement
         assert ctx["paired_measurement"] is paired_measurement(snapshot["arguments"].get("candidate", {}))
     candidate_scope = snapshot["arguments"].get("candidate", {}).get("evaluation_scope")
+    expected_case = required_negative_case if snapshot["arguments"].get("candidate", {}).get("measurement") else None
+    assert ctx.get("dynamic_workflow", {}).get("required_negative_case") == expected_case
+    if "measurement_arithmetic" in ctx.get("dynamic_workflow", {}):
+        from .dynamic_workflow import verification_arithmetic
+        expected = verification_arithmetic(snapshot["arguments"]["candidate"])
+        assert dynamic and expected and ctx["dynamic_workflow"]["measurement_arithmetic"] == expected
     assert ctx.get("goal_preflight") == (preflight if candidate_scope == "GOAL" else None)
     assert value["source_output_digest"] == snapshot["output_digest"]
     assert ctx.get("entrypoint_smoke") == snapshot["arguments"].get("entrypoint_smoke")
+    if "required_assertions" in ctx.get("dynamic_workflow", {}):
+        from .verification_contract import inspection_requirements
+        assert dynamic and ctx["phase"] == "inspect"
+        for field, expected in inspection_requirements(ctx, snapshot["arguments"]["candidate"]).items():
+            assert ctx["dynamic_workflow"][field] == expected
     import base64
     captured = {a.path: a.content_bytes() for a in map(WorkspaceArtifact.from_dict, snapshot["arguments"]["workspace_files"])}
     actual = {path: value.encode("utf-8") if isinstance(value, str) else base64.b64decode(value["content_base64"], validate=True)
@@ -212,7 +224,7 @@ def request_binding(request, command, commands, attempts, observations, *, requi
                 from .verification_contract import MAX_PROBE_REPAIRS
                 assert value["probe_attempt_id"] == probe["attempt_id"]
                 assert value["probe_report_ref"] == ctx["probe_report_ref"]
-                assert 0 <= value["probe_revision"] <= value["probe_repair_limit"] <= MAX_PROBE_REPAIRS
+                assert 0 <= value["probe_revision"] <= value["probe_repair_limit"] <= MAX_PROBE_REPAIRS + int(dynamic)
                 assert ctx["probe_repairs_remaining"] == value["probe_repair_limit"] - value["probe_revision"]
                 assert value["probe_repair_limit"] == commissioned["probe_repair_limit"]
                 assert value["source_output_digest"] == commissioned["source_output_digest"]
@@ -237,12 +249,17 @@ def request_binding(request, command, commands, attempts, observations, *, requi
                 usable = False
             assert evidence["usable"] is usable
             if request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION:
-                from .verification_contract import probe_actions
+                from .verification_contract import can_repair_probe, probe_actions
                 previous = {}
                 if commissioned["phase"] == "review":
                     from .agent_aci import AgentRequest
                     from .verification_contract import context
-                    previous = context(AgentRequest.from_dict(inspection["request"])).get("probe_actions", {})
+                    prior_request = AgentRequest.from_dict(inspection["request"])
+                    prior_context = context(prior_request)
+                    previous = prior_context.get("probe_actions", {})
+                if value.get("probe_revision", 0) > MAX_PROBE_REPAIRS:
+                    assert dynamic and commissioned["phase"] == "review"
+                    assert can_repair_probe(prior_request, prior_context)
                 expected = (probe_actions(checks["checks"], ctx["probe_plan"]["checks"],
                     runner_errors=checks["errors"] if request.schema_version >= PROBE_OWNERSHIP_ACI_SCHEMA_VERSION else (),
                     author_smoke=bool(snapshot["arguments"].get("entrypoint_smoke")), previous=previous) if checks and observed else {})

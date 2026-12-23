@@ -20,6 +20,13 @@ questions, reproducibility pointers, and the honest reason work stopped. Do not
 manufacture sources, claim unrun GPU/provider work or relabel a cancelled run
 as success. Missing source bytes must be reported rather than guessed.
 
+When the final context contains `local_measurements`, the Host appends those
+staged LOCAL results automatically. Cite all outcome IDs in your own text.
+Discuss their implications qualitatively in the narrative and summary. Leave
+the numerical scores and percentages to the Host table. Identify a control
+only from the same experiment's declaration and published evidence. A value
+may already be a margin. Never substitute another experiment's raw scores.
+
 Parse every supplied `--accepted-evaluation-summary` JSON input and use it for
 the corresponding outcome's measured cells, coverage and diagnostic details,
 including when a later CYCLE_REPORT was never published. The
@@ -43,6 +50,11 @@ timeouts, cancellations and recovered failures in the pre-report counts.
 `final_failures` lists only exhausted/nonretryable nodes; an empty list
 does not establish failure-free execution. Separate operator cancellation,
 technical failure, recovered calls and scientific refutation.
+
+For `submission_time_limits`, compare the runtime estimate with
+`remaining_training_budget_seconds` after the prelaunch allowance.
+For `insufficient_wall_time` before spawn, use `remaining_process_budget_seconds`.
+Both describe time left at the decision. Neither contributes elapsed runtime.
 
 Generate statistics tables with ordinary JSON/Python code from the supplied
 process_attempts_by_status, process_attempts_by_returncode,

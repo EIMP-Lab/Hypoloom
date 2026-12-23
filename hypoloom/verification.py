@@ -65,6 +65,15 @@ def _author_report(row):
     return {**row, "report": {k: v for k, v in row["report"].items() if k != "probe"}}
 
 
+def _prior_blockers(row):
+    """Older revisions need the exact defect and resolution, not the protocol envelope."""
+    report = row["report"]
+    return {"experiment_id": row["experiment_id"], "report_ref": row["report_ref"],
+            "report": {"verdict": report["verdict"], "findings": [
+                {k: item[k] for k in ("id", "message", "resolution_condition")}
+                for item in report["findings"] if item["severity"] == "blocker"]}}
+
+
 def _repeated_blocks(reports):
     """Use only the latest decision per submitted experiment in the bounded history."""
     blocked = []
@@ -107,12 +116,19 @@ class ImplementationVerification:
         from .agent_aci import PROBE_RECOVERY_ACI_SCHEMA_VERSION
         run = self.host.store.get_run(run_id)
         if int(run["agent_aci_version"]) < PROBE_RECOVERY_ACI_SCHEMA_VERSION: return None
-        model_attempts, _ = self.host._agent_attempt_limits(self.host._research_contract(run_id))
-        return min(MAX_PROBE_REPAIRS, max(0, model_attempts - 1))
+        from .dynamic_workflow import settings
+        contract = self.host._research_contract(run_id)
+        model_attempts, _ = self.host._agent_attempt_limits(contract)
+        limit = min(MAX_PROBE_REPAIRS, max(0, model_attempts - 1))
+        if (limit == MAX_PROBE_REPAIRS and int(run["agent_aci_version"]) >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION
+                and settings(contract.document) is not None):
+            # Only a new verifier-only error can use this last revision.
+            return limit + 1
+        return limit
 
     def _task(self, run_id, experiment_id, phase, source, *, probe_attempt=None, plan=None, probe_revision=0):
         store = self.host.store
-        rows = review_rows(store, run_id, experiment_id=experiment_id, phase=phase)
+        rows = review_rows(store, run_id, experiment_id=experiment_id)
         found = next((row for row in rows if row["request"]["implementation_verification"]["experiment_id"] == experiment_id
                       and row["request"]["implementation_verification"]["phase"] == phase
                       and row["request"]["implementation_verification"].get("probe_attempt_id") ==
@@ -126,7 +142,10 @@ class ImplementationVerification:
                  "component_id": request.component_id, "delivery_id": request.command_id,
                  "source_submit_command_id": execution["source_submit_command_id"],
                  "source_output_digest": validated.output_digest}
-        repair_limit = self._repair_limit(run_id)
+        # Preserve the original allowance on recovery, including older captures.
+        repair_limit = self._repair_limit(run_id) if phase == "inspect" else next(
+            v.get("probe_repair_limit") for row in rows
+            if (v := row["request"]["implementation_verification"])["phase"] == "inspect")
         if repair_limit is not None:
             value.update(probe_revision=probe_revision, probe_repair_limit=repair_limit)
         if probe_attempt is not None:
@@ -141,7 +160,7 @@ class ImplementationVerification:
                 prior = self.source(run_id, previous["experiment_id"])
                 # Exact same-run capture equality only. Seed/config/scale changes
                 # stay relevant; no invented equivalence or cross-run pass cache.
-                keys = lambda args: {k: v for k, v in args.items() if k not in {"replaces_experiment_id", "description"}}
+                keys = lambda args: {k: v for k, v in args.items() if k not in {"replaces_experiment_id", "description", "estimated_runtime_seconds", "runtime_estimate_basis"}}
                 if prior and keys(prior[3]["arguments"]) == keys(snapshot["arguments"]) and all(prior[1].get(k) == execution.get(k) for k in ("argv", "environment", "resource_intent")):
                     if (request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION
                             and history_view(store, run_id, value, task.command_id)["open_blocker_refs"]):
@@ -245,6 +264,13 @@ class ImplementationVerification:
                 ctx["probe_actions"] = actions
         if "probe_repair_limit" in value:
             ctx["probe_repairs_remaining"] = max(0, value["probe_repair_limit"] - value["probe_revision"])
+        from .dynamic_workflow import local_checks, settings, verification_arithmetic
+        if (workflow := settings(contract)) is not None:
+            ctx["dynamic_workflow"] = {"runtime_checks": local_checks(contract, spec)}
+            if arithmetic := verification_arithmetic(snapshot["arguments"]["candidate"]):
+                ctx["dynamic_workflow"]["measurement_arithmetic"] = arithmetic
+            if (case := workflow.get("required_negative_case")) and snapshot["arguments"]["candidate"].get("measurement"):
+                ctx["dynamic_workflow"]["required_negative_case"] = case
         if "entrypoint_smoke" in snapshot["arguments"]:
             ctx["entrypoint_smoke"] = snapshot["arguments"]["entrypoint_smoke"]
         if plan and "checks" in plan:
@@ -264,6 +290,9 @@ class ImplementationVerification:
             ctx.update(history_view(self.host.store, task.run_id, value, task.command_id))
             if value["phase"] == "inspect":
                 predecessor = snapshot["arguments"].get("replaces_experiment_id")
+                if not predecessor and "dynamic_workflow" in ctx:
+                    from .stage_progress import request_flow
+                    predecessor = request_flow(author).get("stage_transition", {}).get("experiment_id")
                 previous = self.source(task.run_id, predecessor) if predecessor else None
                 if previous:
                     before = previous[4].workspace_files
@@ -272,6 +301,21 @@ class ImplementationVerification:
                         "changed_paths": sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p)),
                         "changed_execution_fields": [k for k in ("argv", "environment", "resource_intent")
                             if previous[1].get(k) != execution.get(k)]}
+        if "dynamic_workflow" in ctx:
+            from .verification_contract import inspection_requirements, recheck_reason
+            if value["phase"] == "inspect":
+                ctx["dynamic_workflow"].update(inspection_requirements(ctx, snapshot["arguments"]["candidate"]))
+            if reason := recheck_reason(ctx):
+                ctx["dynamic_workflow"]["recheck"] = reason
+            if evidence and evidence["usable"] and not value.get("probe_revision"):
+                ctx["dynamic_workflow"]["strengthen_coverage"] = True
+            # Point at the existing paged report. Do not inline old programs or
+            # carry a passing check across a different captured implementation.
+            if delta := ctx.get("source_delta"):
+                previous_plan = next((r for r in reversed(ctx["prior_reports"])
+                    if r["experiment_id"] == delta["base_experiment_id"] and r["verdict"] == "probe_required"), None)
+                if previous_plan:
+                    ctx["dynamic_workflow"]["previous_probe"] = previous_plan["report_ref"]
         def embedded(suffix, document):
             return EmbeddedInput.from_bytes(task.command_id + suffix, "application/json",
                 json.dumps(document, ensure_ascii=False, sort_keys=True).encode())
@@ -311,6 +355,14 @@ class ImplementationVerification:
             delivered = {a["report_ref"] for a in actions}
             reports = [r for r in reports if r["report_ref"] not in delivered
                        and (r["delivery_id"] == task_id or r["report"]["verdict"] == "changes_required")][-4:]
+            from .dynamic_workflow import settings
+            if settings(self.host._research_contract(run_id).document) is not None:
+                reports = [_prior_blockers(row) for row in reports if row["report"]["verdict"] == "changes_required"]
+                if recovery:
+                    # Blocking gaps in current_actions are already in the same input.
+                    latest = {a["experiment_id"] for a in actions}
+                    repeated = recovery["repeated_blocks"]
+                    repeated["recent"] = [r for r in repeated["recent"] if r["experiment_id"] not in latest]
             if not actions and not reports and not recovery:
                 return self.memory(run_id, role, component_id, task_id)
         return (EmbeddedInput.from_bytes(task_id + "--implementation-reviews", "application/json",
@@ -370,7 +422,7 @@ class ImplementationVerification:
         if inspection is None:
             self._exhausted(run_id, experiment_id, row)
             return False, None
-        if self._repair_limit(run_id) is not None:
+        if "probe_repair_limit" in row["request"]["implementation_verification"]:
             return self._recoverable_gate(run_id, experiment_id, source, row, inspection)
         verdict = inspection["report"]["verdict"]
         if verdict != "probe_required":
@@ -422,8 +474,17 @@ class ImplementationVerification:
 
     def _exhausted(self, run_id, experiment_id, row):
         attempts = self.host.store.list_attempts(command_id=row["command_id"])
-        if attempts and not any(a["state"] == "OPEN" for a in attempts) and self.host._agent_attempts_exhausted(self.host._research_contract(run_id), attempts):
+        if any(a["state"] == "OPEN" for a in attempts):
+            return
+        if attempts and self.host._agent_attempts_exhausted(self.host._research_contract(run_id), attempts):
             self._reject(run_id, experiment_id, {"report_ref": None, "report": {"verdict": "inconclusive", "summary": "Verifier attempts/budget exhausted; implementation was not judged."}})
+        elif self.host._run_wallclock_expired(run_id):
+            # Provider backoff can prevent even a budget-rejected review attempt.
+            # Release this reservation through the normal prelaunch timeout.
+            from .dynamic_workflow import time_rejection
+            spec = self.host.store.find_fact(run_id, "ExperimentPreregistered", experiment_id)
+            if rejection := time_rejection(self.host, run_id, spec):
+                self.host._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.CANCELLED, diagnostic=rejection)
 
     def _reject(self, run_id, experiment_id, report):
         self.host._synthetic_terminal(run_id, experiment_id, AttemptTerminalReason.FAILED,

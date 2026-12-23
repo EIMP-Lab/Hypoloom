@@ -110,6 +110,8 @@ def event_text(event, observation):
     verification = kind == "experiment_failed" and payload.get("failure_stage") == "implementation_verification"
     if verification:
         icon, cn, en = "⚠️", "专家连续未通过实现验证", "Repeated implementation verification blocks"
+    elif kind == "experiment_failed" and payload.get("failure_stage") == "insufficient_wall_time":
+        icon, cn, en = "⏱", "剩余时间不足，实验启动前跳过", "Skipped before launch for lack of time"
     elif kind == "experiment_failed" and payload.get("failure_stage") == "formal_execution":
         icon, cn, en = "⚠️", "正式实验执行失败", "Formal experiment execution failed"
     elif exhausted and payload.get("node") == "FINAL_REPORT":
@@ -330,6 +332,9 @@ def briefing_text(event, *, chart_available, chart_reason=None):
         items.append(tr(*reasons.get(chart_reason, reasons["plot_render_failed"])))
     if counts := payload.get("interruptions"):
         checks, failures = counts.get("implementation_verification", 0), counts.get("formal_execution", 0)
-        items.insert(4, tr(f"验证未通过 {checks} · 正式执行失败 {failures}",
-                           f"Verification blocked {checks} · Formal execution failed {failures}"))
+        line = tr(f"验证未通过 {checks} · 正式执行失败 {failures}",
+                  f"Verification blocked {checks} · Formal execution failed {failures}")
+        if skipped := counts.get("insufficient_wall_time"):
+            line += tr(f" · 时间不足跳过 {skipped}", f" · Skipped for lack of time {skipped}")
+        items.insert(4, line)
     return "\n\n".join(items)

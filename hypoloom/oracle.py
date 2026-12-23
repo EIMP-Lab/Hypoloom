@@ -457,7 +457,7 @@ class Oracle:
                 from .batch_oracle import audit_batches
                 issues.extend(OracleIssue(code, message, identifiers) for code, message, identifiers in
                     audit_batches(run_id, attempts, attempt_payloads, facts, parsed_payloads, transitions, commands,
-                        workflow_version=version_tuple.get("workflow_definition_version")))
+                        workflow_version=version_tuple.get("workflow_definition_version"), run_created_at=run["created_at"]))
                 from .manager_oracle import audit_manager
                 issues.extend(OracleIssue(code, message, identifiers) for code, message, identifiers in
                     audit_manager(self.artifact_root.parent, attempts, attempt_payloads, facts, parsed_payloads, transitions,
@@ -506,6 +506,7 @@ class Oracle:
                 artifacts,
                 issues,
                 research_contract_version=version_tuple.get("research_contract_version"),
+                run_created_at=run["created_at"],
             )
             # A closed Process still owns its unpublished result until its
             # experiment leaves EVALUATING. Resolve the exact observed attempt.
@@ -1329,6 +1330,12 @@ def _audit_execution_handoffs(attempts, payloads, transitions, transition_payloa
                    if created["run_id"] == request["run_id"]
                    and payload.get("execution_node_command_id") == request["command_id"]
                    and stamp(created) <= float(row["ended_at"])]
+            if "submission_time_limit" in observed:
+                # The batch audit independently checks the clock, chain and historical queue.
+                if (own or prior or observed["response"]["typed_candidate"].get("waiting_for_experiment_id")
+                        or not request["task_context"]["key"].get("chain")):
+                    raise ValueError("pre-admission time limit conflicts with an accepted experiment or handoff")
+                continue
             if not own:
                 raise ValueError("execution response lacks a prior owned submission")
             latest = max(own, key=lambda item: int(item[1].get("experiment_ordinal", 1)))[0]
@@ -1368,6 +1375,7 @@ def _audit_agent_attempts(
     )
     frozen_modes: dict[str, str | None] = {}
     engineering_goals = {}
+    dynamic_runs = {}
     for fact in facts:
         if fact["fact_type"] != "GoalDefined":
             continue
@@ -1378,6 +1386,8 @@ def _audit_agent_attempts(
         if isinstance(contract, Mapping):
             product = contract.get("methodology", {}).get("controls", {}).get("product", {})
             engineering_goals[run_id] = product.get("goal", {})
+            if isinstance(workflow := product.get("methodology", {}).get("dynamic_workflow"), Mapping):
+                dynamic_runs[run_id] = workflow
         invocation = (
             budget.get("agent_invocation") if isinstance(budget, Mapping) else None
         )
@@ -1530,6 +1540,8 @@ def _audit_agent_attempts(
         if raw_request.get("command") == "VERIFY_IMPLEMENTATION" and request is not None:
             from .verification_audit import request_binding
             try: request_binding(request, command, commands_by_id, all_attempts_by_id, attempt_payloads,
+                                 dynamic=request.run_id in dynamic_runs,
+                                 required_negative_case=dynamic_runs.get(request.run_id, {}).get("required_negative_case"),
                                  requirements=engineering_goals.get(request.run_id, {}).get("implementation_requirements"),
                                  preflight=engineering_goals.get(request.run_id, {}).get("preflight"))
             except (AssertionError, ValueError, KeyError, TypeError):
@@ -1667,6 +1679,7 @@ def _audit_agent_attempts(
             or not set(observation) <= {
                 "request", "response", "preflight_diagnostics", "diagnostics",
                 "literature_retry_trace", "session_binding", "session", "memory", "web_tool_results", "plugin_update", "design_checkpoint",
+                "submission_time_limit",
             }
             or not isinstance(raw_response, Mapping)
             or "preflight_diagnostics" in observation
@@ -3170,6 +3183,13 @@ def _audit_measurement_source(fact: Mapping[str, Any], payload: Mapping[str, Any
             and payload["evaluator_version"] in {"component-result/8", "component-result/9"}
             and workspace is not None and all(workspace.get(path) for path in declaration.parser_files))
         if not valid: raise ValueError("hypothesis, candidate, preregistration or operator constraints disagree")
+        from .dynamic_workflow import local_example_options
+        if options := local_example_options(document):
+            from .evaluator_examples import MEASUREMENT_CASES, fixture_path, measurement_examples
+            case = options["required_negative_case"]
+            measurement_examples(workspace[MEASUREMENT_CASES], declaration, **options)
+            if any(fixture_path(case, name) not in workspace for name in declaration.raw_artifacts):
+                raise ValueError(f"missing raw input for required negative case {case}")
         first = next(row for row in facts if row["fact_type"] == "ExperimentPreregistered" and row["hypothesis_id"] == fact["hypothesis_id"])
         first_payload = payloads[str(first["fact_id"])]
         first_command = commands[str(first_payload["execution_contract"]["source_submit_command_id"])]
@@ -3189,17 +3209,23 @@ def _measurement_process_requests(request: Any, context: Mapping[str, Any], atte
     try:
         from .shared_acceptance_oracle import _parser_command
         adapter_version = context.get("request", {}).get("required_adapter_version")
+        expected = context.get("runtime_checks")
+        plan = json.loads(request["argv"][3])
+        if not isinstance(plan, dict) or json.dumps(plan.get("runtime_checks"), sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("runtime checks differ from the accepted Profile")
         if context["payload"].get("goal_evaluation") is not None:
             from .shared_acceptance_oracle import audit_parser_process_requests
-            plan = json.loads(request["argv"][3])
-            if not all(_valid_process_request(value) for value in plan.values() if value is not None):
+            if not all(_valid_process_request(value) for key, value in plan.items()
+                       if value is not None and key != "runtime_checks"):
                 raise ValueError("shared driver contains a malformed internal ProcessRequest")
-            return audit_parser_process_requests(request, context["payload"], adapter_version=adapter_version)
+            return audit_parser_process_requests(request, context["payload"], adapter_version=adapter_version,
+                                                 runtime_checks=expected)
         outer = request["argv"]
         if len(outer) != 4 or outer[1:3] != ["-m", "hypoloom.measurement_driver"]:
             raise ValueError("measurement Process lacks the two-phase driver")
-        plan = json.loads(outer[3]); raw, parser = plan["raw_request"], plan["parser_request"]
-        if set(plan) != {"raw_request", "parser_request"} or not _valid_process_request(raw) or not _valid_process_request(parser):
+        raw, parser = plan["raw_request"], plan["parser_request"]
+        fields = {"raw_request", "parser_request"} | ({"runtime_checks"} if expected is not None else set())
+        if set(plan) != fields or not _valid_process_request(raw) or not _valid_process_request(parser):
             raise ValueError("measurement driver requests are malformed")
         source_root = request["env"].get("PYTHONPATH")
         if (not isinstance(source_root, str) or not PurePosixPath(source_root).is_absolute()
@@ -3264,7 +3290,7 @@ def _audit_execution_integrity(
     attempt_payloads: Mapping[str, Mapping[str, Any]],
     artifacts: Sequence[sqlite3.Row],
     issues: list[OracleIssue],
-    *, research_contract_version: str | None = None,
+    *, research_contract_version: str | None = None, run_created_at: str | None = None,
 ) -> None:
     attempts_by_id = {str(row["attempt_id"]): row for row in attempts}
     commands_by_id = {str(row["command_id"]): row for row in commands}
@@ -3454,6 +3480,20 @@ def _audit_execution_integrity(
             request, response = submitted
             workspace = _decode_workspace(response)
             candidate = response["arguments"]["candidate"]
+            from .dynamic_workflow import settings
+            flow = settings(document) if isinstance(document, Mapping) else None
+            if flow and document.get("budget", {}).get("wallclock_hours") is not None:
+                context["run_clock"] = (document, run_created_at, response["arguments"].get("estimated_runtime_seconds"))
+            if flow and (payload.get("goal_evaluation") or {}).get("scope") != "GOAL":
+                smoke = response["arguments"].get("entrypoint_smoke")
+                checks = flow.get("runtime_checks")
+                if (checks or flow.get("require_entrypoint_smoke")) and not smoke:
+                    issues.append(OracleIssue("entrypoint_sample_missing", "LOCAL submission lacks its required sample", (fact_id,)))
+                if checks:
+                    context["runtime_checks"] = checks
+                    if (checks["artifact"] not in (smoke or {}).get("outputs", ())
+                            or checks["artifact"] not in (payload.get("measurement") or {}).get("raw_artifacts", ())):
+                        issues.append(OracleIssue("runtime_artifact_missing", "runtime evidence not declared in both phases", (fact_id,)))
             accepted = [row for row in transitions if row["fact_id"] == fact["fact_id"]]
             accepted_payload = {} if len(accepted) != 1 else transition_payloads.get(_row_identifier(accepted[0]), {})
             if (request["attempt_id"] != source_id or response["output_digest"] != source_digest
@@ -4030,13 +4070,34 @@ def _audit_pre_spawn_cancel(attempt, observation, commands, transitions, payload
     try:
         revision = observation.get("resource_failure") == "capacity_requires_revision"
         verification = observation.get("failure_class") == "implementation_not_verified"
+        time_limited = observation.get("failure_class") == "insufficient_wall_time"
         assert attempt["state"] == "CLOSED" and attempt["terminal_reason"] == ("FAILED" if revision or verification else "CANCELLED")
         assert attempt["attempt_ordinal"] == 1 and attempt["process_group_id"] is None
         assert observation.get("synthetic_before_spawn") is True and context is not None
         command = commands[str(attempt["command_id"])]
         assert command["command_type"] == "CANCEL" and command["response_status"] == "accepted"
         assert (command["run_id"], command["workflow_id"]) == (attempt["run_id"], attempt["workflow_id"])
-        if verification:
+        if time_limited:
+            from .dynamic_workflow import closeout_windows
+            from .research_pause import fold_pause
+            document, created_at, estimate = context["run_clock"]
+            assert not revision and command["command_id"] == f"{attempt['workflow_id']}--cancel-effect"
+            assert json.loads(command["result_json"]) == {"attempt_id": identity}
+            assert json.loads(command["request_json"]) == {k: observation[k] for k in (
+                "failure_class", "estimated_runtime_seconds", "process_seconds")}
+            # Recompute the available upper bound at cancellation from the recorded clock.
+            at = attempt["started_at"]
+            controls = sorted((dict(r) for r in transitions if r["workflow_kind"] == "RUN"
+                and r["run_id"] == attempt["run_id"]
+                and commands.get(str(r["command_id"]), {}).get("command_type") in ("PAUSE_PARTICIPANT", "RESUME_PARTICIPANT")),
+                key=lambda r: r["revision"])
+            elapsed = at - datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp() - fold_pause(controls).seconds(at)
+            remaining = max(0, int(document["budget"]["wallclock_hours"] * 3600 - elapsed - closeout_windows(document)[1]))
+            observed = observation["process_seconds"]
+            assert type(observed) is int and observed >= remaining
+            assert observation["estimated_runtime_seconds"] == estimate
+            assert observed == 0 or (type(estimate) in (float, int) and estimate > observed)
+        elif verification:
             assert command["command_id"] == f"{attempt['workflow_id']}--implementation-rejection"
             diagnostic = {k: observation[k] for k in ("implementation_verification", "failure_class")}
             assert json.loads(command["request_json"]) == diagnostic
@@ -4067,7 +4128,7 @@ def _audit_pre_spawn_cancel(attempt, observation, commands, transitions, payload
             and commands.get(str(row["command_id"]), {}).get("command_type") == "CANCEL"]
         closed = [row for row, value in cancelled if value.get("attempt_id") == identity and value.get("synthetic") is True]
         assert len(closed) == 1
-        if revision or verification:
+        if revision or verification or time_limited:
             assert closed[0]["previous_state"] in {"PREREGISTERED", "READY"}
         else:
             assert closed[0]["previous_state"] == "EVALUATING"
@@ -8326,6 +8387,18 @@ def _audit_component_scientific_closure(
             continue
         if artifact is None:
             continue
+        if payload.get("outcome") in _COMPARABLE_OUTCOMES:
+            from .dynamic_workflow import local_checks
+            from .verification_probe import check_runtime_output
+            checks = local_checks(goal_document, {"payload": spec_payload})
+            if checks:
+                root = _artifact_materialized_root(artifact_root, artifact)
+                try:
+                    if root is None:
+                        raise ValueError("runtime publication is missing")
+                    check_runtime_output(root / "raw" / checks["artifact"], checks)
+                except (KeyError, TypeError, OSError, ValueError, RecursionError, OverflowError) as exc:
+                    issues.append(OracleIssue("runtime_evidence_mismatch", str(exc), (fact_id,)))
         result = _audit_component_result(
             artifact_root,
             component,

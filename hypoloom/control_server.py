@@ -88,12 +88,17 @@ class ControlServer:
         self.snapshots = snapshots
         self.requests: queue.Queue[tuple[ControlRequest, Future]] = queue.Queue(self.MAX_COMMANDS)
         self._stop = threading.Event()
+        self._ready = threading.Event()
         self._error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, name="host-control", daemon=True)
 
     def start(self) -> None:
         self.listener.setblocking(False)
         self._thread.start()
+        if not self._ready.wait(self.IO_TIMEOUT):
+            raise RuntimeError("Host control transport startup timed out")
+        if self._error is not None:
+            raise RuntimeError("Host control transport failed") from self._error
 
     def next_request(self, timeout: float) -> tuple[ControlRequest, Future] | None:
         if self._error is not None:
@@ -137,6 +142,9 @@ class ControlServer:
             try:
                 selector.register(self.listener, selectors.EVENT_READ)
                 shutdown_deadline = None
+                # Accept the initial backlog and read its already available frames
+                # before the first scheduler tick. Never wait for a partial client.
+                startup_polls = 2
                 while True:
                     if self._stop.is_set() and shutdown_deadline is None:
                         shutdown_deadline = time.monotonic() + self.IO_TIMEOUT
@@ -155,7 +163,7 @@ class ControlServer:
                     # does not read still cannot prolong shutdown indefinitely.
                     if shutdown_deadline is not None and (not clients or time.monotonic() >= shutdown_deadline):
                         break
-                    for key, mask in selector.select(timeout=0.02):
+                    for key, mask in selector.select(timeout=0 if startup_polls else 0.02):
                         if key.fileobj is self.listener:
                             for _ in range(16):
                                 try:
@@ -212,8 +220,13 @@ class ControlServer:
                                 "invalid-request", "rejected", "protocol_error", str(exc)))
                         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                             close(client)
+                    if startup_polls:
+                        startup_polls -= 1
+                        if not startup_polls:
+                            self._ready.set()
             except BaseException as exc:
                 self._error = exc
             finally:
+                self._ready.set()
                 for client in tuple(clients):
                     close(client)
