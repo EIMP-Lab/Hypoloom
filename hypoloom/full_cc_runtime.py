@@ -603,7 +603,7 @@ def _stage_instruction(request: AgentRequest) -> str:
             if request.command.value == "RESULT_ANALYSIS":
                 common += ("When --current-process has synthetic_before_spawn=true, report the prelaunch "
                            "block and its failure_class. No formal process ran for that attempt. ")
-        if staged_local:
+        if staged_local and not flow.get("stage_transition", {}).get("screening_experiment_id"):
             common += (" Use evaluation_scope=LOCAL. Start new hypotheses at SCREENING. Only a selected success "
                        "can advance to CONFIRMATION. Use development or validation data for both stages. Reserve "
                        "held-out test scoring for GOAL. Check the claim, metric, parse rule and actual scoring "
@@ -856,7 +856,7 @@ def _stage_instruction(request: AgentRequest) -> str:
                 "Return observations[unit][replicate] with value and optional paired baseline for every pair. "
                 "The Host averages replicate scores within each unit before reducing across units. "
                 "Extra trials present only in raw output do not expand a frozen screening decision. ")
-        if request.command.value == "HYPOTHESIS_UPDATE":
+        if request.command.value == "HYPOTHESIS_UPDATE" and flow.get("next_action") != "review_goal_readiness":
             common += ("For TERMINATE_LINEAGE supply termination_reason. Use scientific_judgment for a scientific stopping decision. "
                 "For an exhausted allowance select the matching zero scope from remaining_experiments in the expert config. "
                 "Round numbers, per-hypothesis iterations and execution repair limits cannot terminate the expert's research. ")

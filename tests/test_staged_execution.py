@@ -9,7 +9,7 @@ from hypoloom.agent_aci import AgentACIError, EmbeddedInput, WorkspaceArtifact
 from hypoloom.dynamic_workflow import _scientific_inputs, check_submission
 from hypoloom.entrypoint_validation import check_design_imports
 from hypoloom.report_measurements import stage_register
-from hypoloom.stage_progress import _goal_repair, validate_successor
+from hypoloom.stage_progress import _stage_repair, validate_successor
 from hypoloom.verification_contract import validate_probe_calls
 
 
@@ -69,7 +69,7 @@ def test_goal_repair_is_not_a_new_test_after_launch_or_an_unrelated_fork():
     host = NS(store=NS(inspect=lambda *_: rows, find_fact=lambda *args: {"payload": specs[args[-1]]},
                        list_facts=lambda *_: [{"experiment_id": "local",
                            "payload": {"outcome": "SUCCESS", "outcome_id": "accepted"}}]))
-    progress = _goal_repair(host, history, retained)
+    progress = _stage_repair(host, history, retained)
     assert progress["confirmed_outcome_id"] == "accepted"
     proposal = NS(parent_hypothesis_id="child", measurement=None, method_family_id="method")
     validate_successor(progress, [proposal])
@@ -77,14 +77,45 @@ def test_goal_repair_is_not_a_new_test_after_launch_or_an_unrelated_fork():
     with pytest.raises(AgentACIError, match="GOAL repair"):
         validate_successor(progress, [proposal])
     retained.selection["candidate"]["keep"] = []
-    assert not _goal_repair(host, history, retained)
+    assert not _stage_repair(host, history, retained)
     retained.selection = None
-    assert _goal_repair(host, history, retained)  # forecast only until adjudication
+    assert _stage_repair(host, history, retained)  # forecast only until adjudication
     rows.append(dict(rows[0], stage="formal"))
-    assert not _goal_repair(host, history, retained)
+    assert not _stage_repair(host, history, retained)
     rows.pop()
     specs["local"]["measurement"]["evidence"]["stage"] = "SCREENING"
-    assert not _goal_repair(host, history, retained)
+    assert not _stage_repair(host, history, retained)
+
+
+def test_confirmation_repair_requires_the_retained_parent_family_and_frozen_measurement():
+    evidence = {"stage": "CONFIRMATION", "units": ["dev"], "replicates": ["s1", "s2"]}
+    measurement = {"evidence": evidence, "raw_artifacts": ["scores.json"]}
+    tip = dict(outcome="SUCCESS", node_id="root", method_family_id="method", experiment_id="screen")
+    retained = NS(cycle=2, members={"one": "child"}, selection={"candidate": {"keep": ["one"]}})
+    child = {"parent_hypothesis_id": "root", "method_family_id": "method", "measurement": measurement}
+    history = NS(run_id="run", hypotheses={"child": {"payload": child}},
+                 batches=[NS(selection={"selected_tip": tip}), retained])
+    specs = {"screen": {"goal_evaluation": {"scope": "LOCAL"}, "hypothesis_id": "root",
+                        "measurement": {"evidence": {"stage": "SCREENING"}}},
+             "blocked": {"goal_evaluation": {"scope": "LOCAL"}, "measurement": deepcopy(measurement)}}
+    rows = [dict(stage="blocked", hypothesis_id="child", experiment_id="blocked")]
+    host = NS(store=NS(inspect=lambda *_: rows, find_fact=lambda *args: {"payload": specs[args[-1]]},
+                       list_facts=lambda *_: [{"experiment_id": "screen",
+                           "payload": {"outcome": "SUCCESS", "outcome_id": "accepted"}}]))
+    progress = _stage_repair(host, history, retained)
+    assert progress["screening_outcome_id"] == "accepted"
+    proposal = NS(parent_hypothesis_id="child", method_family_id="method",
+                  measurement=NS(to_dict=lambda: deepcopy(measurement)))
+    validate_successor(progress, [proposal])
+    for change in ({"parent_hypothesis_id": "root"}, {"method_family_id": "other"}, {"measurement": None},
+                   {"measurement": NS(to_dict=lambda: dict(measurement, evidence=dict(evidence, units=["other"])))}):
+        with pytest.raises(AgentACIError, match="Confirmation repair"):
+            validate_successor(progress, [NS(**(vars(proposal) | change))])
+    rows[0]["stage"] = "formal"
+    assert not _stage_repair(host, history, retained)
+    rows[0]["stage"] = "blocked"
+    specs["blocked"]["measurement"]["evidence"]["replicates"] = ["s1"]
+    assert not _stage_repair(host, history, retained)
 
 
 def test_probe_reads_require_a_binding_before_the_next_assertion():

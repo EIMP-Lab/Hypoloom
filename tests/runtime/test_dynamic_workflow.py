@@ -403,6 +403,52 @@ def test_host_releases_only_closed_rejection_and_bounds_revisions(dynamic_execut
     assert audit.ok, audit.to_dict()
 
 
+@pytest.mark.parametrize("dynamic_execution", [{"max_consecutive_blocks": 3}], indirect=True)
+def test_second_block_replans_with_bound_source_before_last_chance(dynamic_execution, monkeypatch):
+    from hypoloom.stage_progress import request_flow
+    host, author, args = dynamic_execution
+    invoke = host.agent.invoke
+    seen = []
+
+    def revise(request):
+        response = invoke(request)
+        if request.command is AgentCommand.HYPOTHESIS_UPDATE and request.task_context.key.cycle == 1:
+            seen.append(request)
+            candidate = dict(response.typed_candidate, update_disposition="REVISE_NEXT_CYCLE")
+            candidate.pop("termination_reason", None)
+            return with_output_digest(replace(response, typed_candidate=candidate))
+        if request.command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT:
+            seen.append(request)
+        return response
+
+    monkeypatch.setattr(host.agent, "invoke", revise)
+    current = author
+    for attempt in range(2):
+        block_first_review(host, monkeypatch)
+        result = host.handle_agent_tool(current.attempt_id, "submit_experiment", args)
+        host._finish_fake_agent(current, handoff(current, result["exp_id"]))
+        _until(host, lambda: bool(host.local_execution_agents))
+        current = next(iter(host.local_execution_agents.values()))
+        host.local_execution_agents.clear()
+        if not attempt:
+            args = dict(copy.deepcopy(args), replaces_experiment_id=result["exp_id"], timeout_min=1)
+    assert host._experiment_tool_view(author.run_id, result["exp_id"])["blocks_until_stop"] == 1
+    host._finish_fake_agent(current, invoke(current))
+    _until(host, lambda: bool(host.local_execution_agents))
+    update, design = seen
+    assert request_flow(update)["next_action"] == "replan_blocked_implementation"
+    assert request_flow(update)["blocks_until_stop"] == 1
+    assert request_flow(design)["repair_source"]["experiment_id"] == result["exp_id"]
+    assert any(i.ref.endswith("--parent--implementation-source") for i in design.input_artifacts)
+    view = host._workflow_budget(author.run_id)
+    assert view["blocked"] == 2 and view["formal"] == view["reserved"] == 0
+    assert view["roles"][author.role]["verification_streak"] == 2
+    _until(host, lambda: host.store.latest_transition(author.run_id)["state"] == "COMPLETED")
+    view = host._workflow_budget(author.run_id)
+    assert view["formal"] == 1 and view["roles"][author.role]["verification_streak"] == 0
+    assert Oracle(host.store.database_path, host.publisher.root).audit(author.run_id).ok
+
+
 @pytest.mark.parametrize("dynamic_execution", [{"runtime_checks": CHECKS}], indirect=True)
 def test_host_requires_a_shared_declared_artifact_before_creating_work(dynamic_execution):
     host, author, args = dynamic_execution

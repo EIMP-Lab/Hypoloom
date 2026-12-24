@@ -1512,10 +1512,11 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
             inputs.append(host._expert_response_input(update) if failure_input is None else failure_input)
     package = tuple(inputs) + (leader_inputs + host.interaction.guidance_inputs(run_id, task) + host.interaction.debate.promotion_inputs(run_id, task) + host.interaction.debate.planning_inputs(run_id, task)
         if isinstance(task, ResearchNodeTask) and host._batch_enabled(run_id) else ())
-    if (isinstance(task, ResearchNodeTask) and task.key.node_kind is ResearchNodeKind.EXPERIMENT_DESIGN_IMPLEMENT
-            and (progress := config.get("dynamic_workflow", {}).get("stage_transition"))):
-        from .stage_progress import parent_sources
-        package += parent_sources(host, task, progress, package)
+    if isinstance(task, ResearchNodeTask) and task.key.node_kind is ResearchNodeKind.EXPERIMENT_DESIGN_IMPLEMENT:
+        flow = config.get("dynamic_workflow", {})
+        if progress := flow.get("stage_transition") or flow.get("repair_source"):
+            from .stage_progress import parent_sources
+            package += parent_sources(host, task, progress, package)
     return package
 
 

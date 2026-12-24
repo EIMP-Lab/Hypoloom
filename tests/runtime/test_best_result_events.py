@@ -65,6 +65,34 @@ def test_same_metric_label_with_different_parser_bytes_is_not_comparable():
     assert "parser" not in json.dumps([event["payload"] for event in events])
 
 
+def test_same_local_stage_score_is_logged_without_another_telegram_record():
+    from hypoloom.notification_tailer import telegram_alert
+    facts, commands = sources([5, 5, 6, 5, 5], deferred=True)
+    for i, spec in enumerate(facts[::2], 1):
+        p = spec["payload"]
+        p.update(method_family_id="other" if i == 5 else "matched", goal_evaluation={"scope": "LOCAL"})
+        p["measurement"]["evidence"] = {"stage": "CONFIRMATION" if i == 4 else "SCREENING",
+                                       "units": ["A"], "reduction": "MEAN"}
+        if i >= 2:
+            commands[f"s{i}"]["request"]["source_snapshot"]["arguments"]["workspace_files"] = [
+                WorkspaceArtifact.from_bytes("parse.py", b"print('new parser')\n").to_dict()]
+    facts[8]["payload"]["measurement"]["parse_rule"] = "a different group"
+    events = best(facts, commands)
+    assert len(events) == 5
+    assert [telegram_alert(e) for e in events] == [True, False, True, True, True]
+    assert events[2]["payload"]["previous_outcome_id"] == "o2"
+
+
+def test_probe_transitions_do_not_count_as_formal_experiment_starts():
+    row = dict(workflow_kind="EXPERIMENT", workflow_id="exp", state="EXECUTING",
+               previous_state="READY", created_at=1, payload={})
+    transitions = [dict(row, revision=1, command_id="first", command_type="VERIFY_PROCESS"),
+                   dict(row, revision=2, command_id="legacy", payload={"implementation_probe": {}}),
+                   dict(row, revision=3, command_id="actual", command_type="EXECUTE")]
+    events = product_events("run", [], transitions, [])
+    assert [(e["type"], e["payload"]["command_id"]) for e in events] == [("experiment_started", "actual")]
+
+
 def test_failed_and_artifact_results_never_become_best_and_missing_parser_is_explicit():
     facts, commands = sources([1, 100, 200])
     facts[3]["payload"].update(outcome="EXECUTION_FAILURE", metric_value=None)

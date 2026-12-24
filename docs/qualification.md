@@ -1,5 +1,25 @@
 # Qualification: G0–G5
 
+## Recovery after prelaunch verification blocks (2026-12-24)
+
+Two CPU Host runs each completed screening, confirmation and GOAL with
+three formal experiments, no open attempts and a passing Oracle. In one,
+two confirmation attempts failed verification before launch. The Host
+kept the original screening and the frozen confirmation plan through both
+revisions. The other run exercised a prelaunch GOAL repair. A separate
+expert recovered after two confirmed implementation defects and cleared
+the streak on formal execution.
+
+Read-only replay of 14 submissions distinguished three formal starts from
+16 probes and 11 prelaunch blocks. All three measurement events remained
+visible. Two qualified for Telegram after suppressing one duplicate score.
+Oracle reports for two retained runs matched the previous version across
+472 closed attempts.
+
+The focused suites passed 802 distinct cases, including the CPU PyTorch
+case and both Chromium checks. This was a development check. Full G1,
+live GPU and subscription runs remain outside this evidence.
+
 ## Frozen Profile requirements in verifier requests (2026-11-22)
 
 The Host raised `TypeError` before dispatching the first verifier for a

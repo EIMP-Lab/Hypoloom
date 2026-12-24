@@ -1,5 +1,22 @@
 # Current Hypoloom development state
 
+- December 24, [confirmation recovery](../guides/dynamic-workflow.md).
+  A prelaunch confirmation block sent a selected screening back through the
+  same two seeds. A later successful confirmation closed the only remaining
+  lineage while its summary still requested testing. Existing source IDs
+  distinguish transactions but cannot decide whether to promote a method.
+  Follow the original selection through contiguous, retained, non-launched
+  confirmation children. Use the existing frozen measurement and reports.
+  On new staged updates with room to advance, require an explicit failed
+  validation prerequisite for a scientific stop. Keep ordinary directives,
+  hard allowances and historical exchanges intact. Retire the specialized
+  stop reason if stage review moves out of hypothesis update.
+
+  Replan after two confirmed defects while budget remains. Bind repair
+  pages and source comparison to the same expert's direct parent. Keep the
+  verifier independent. Do not alert on a probe as a formal start or on
+  equal staged scores across parser groups as a new record.
+
 - December 24, [confirmed GOAL repair](../guides/dynamic-workflow.md).
   Distinguish the retained blocked hypothesis from its selected LOCAL
   confirmation. Require an explicit budgeted revision. Prioritize one repair

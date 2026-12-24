@@ -292,7 +292,8 @@ class ImplementationVerification:
                 predecessor = snapshot["arguments"].get("replaces_experiment_id")
                 if not predecessor and "dynamic_workflow" in ctx:
                     from .stage_progress import request_flow
-                    predecessor = request_flow(author).get("stage_transition", {}).get("experiment_id")
+                    flow = request_flow(author)
+                    predecessor = (flow.get("stage_transition") or flow.get("repair_source") or {}).get("experiment_id")
                 previous = self.source(task.run_id, predecessor) if predecessor else None
                 if previous:
                     before = previous[4].workspace_files

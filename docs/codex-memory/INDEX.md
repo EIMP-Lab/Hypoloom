@@ -1,5 +1,12 @@
 # Development memory index
 
+- [Screening and confirmation recovery](../../tests/runtime/test_stage_progress.py)
+  exercises explicit readiness, repeated prelaunch blocks and formal closure.
+  [Expert recovery](../../tests/runtime/test_dynamic_workflow.py) checks
+  the retained source and counter reset after a formal experiment.
+  [Measurement events](../../tests/runtime/test_best_result_events.py)
+  cover probe attribution and equal LOCAL scores across parser groups.
+
 - [Prelaunch repair and stage identity](../../tests/test_staged_execution.py)
   covers repeated LOCAL inputs, probe bindings, declared dependencies and
   launch attribution. [Bound GOAL runtime tests](../../tests/test_goal_preflight.py)

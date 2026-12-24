@@ -3030,9 +3030,13 @@ def _output_schema(
         if request.command.value == "HYPOTHESIS_UPDATE":
             from .agent_aci import RESEARCH_PROGRESS_ACI_SCHEMA_VERSION, lineage_termination_reasons
             if request.schema_version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION:
-                candidate_properties["termination_reason"] = {"enum": lineage_termination_reasons(request),
-                    "description": "Required only on TERMINATE_LINEAGE. Use scientific_judgment for a scientific stopping decision. "
-                    "A budget reason requires a zero remaining allowance for that exact scope in the Host input."}
+                reasons = lineage_termination_reasons(request)
+                candidate_properties["termination_reason"] = {"enum": reasons, "description": (
+                    "Only on TERMINATE_LINEAGE. Identify the failed validation criterion. To pursue GOAL or "
+                    "additional confirmation use REVISE_NEXT_CYCLE without termination_reason."
+                    if "validation_prerequisites_unmet" in reasons else
+                    "Required only on TERMINATE_LINEAGE. Use scientific_judgment for a scientific stopping decision. "
+                    "A budget reason requires a zero remaining allowance for that exact scope in the Host input.")}
             candidate_properties["update_disposition"] = (
                 {
                     "const": "TERMINATE_LINEAGE",

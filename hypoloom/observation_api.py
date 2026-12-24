@@ -76,7 +76,7 @@ def _measurement_group(spec, commands):
 def _best_results(run_id, facts, commands):
     specs = {_payload(row)["experiment_id"]: (row["fact_id"], _payload(row)) for row in facts
         if row["fact_type"] == "ExperimentPreregistered"}
-    best, events = {}, []
+    best, events, observed_scores = {}, [], set()
     for row in facts:
         outcome = _payload(row)
         if (row["fact_type"] != "CanonicalOutcomeAccepted" or outcome.get("result_kind") != "metric"
@@ -91,6 +91,19 @@ def _best_results(run_id, facts, commands):
         if not value.is_finite() or metric["direction"] not in {"MINIMIZE", "MAXIMIZE"}: raise ValueError("best-result metric/direction is invalid")
         group = _measurement_group(spec, commands)
         previous = best.get(group)
+        # Keep parser-specific comparisons intact. An equal aggregate from
+        # another parser is neither a record nor proof of identical raw data.
+        declaration = spec.get("measurement") or {}
+        evidence = declaration.get("evidence")
+        repeated = False
+        if ((spec.get("goal_evaluation") or {}).get("scope") == "LOCAL"
+                and evidence and spec.get("method_family_id")):
+            plan = (spec["component_id"], spec["method_family_id"], value,
+                    declaration.get("comparison"), declaration.get("success_operator"),
+                    json.dumps([metric, evidence, spec.get("trial_plan"), spec.get("upstream_outcomes"),
+                                spec.get("evaluator_version")], sort_keys=True))
+            repeated = previous is None and plan in observed_scores
+            observed_scores.add(plan)
         if previous is not None and (value <= previous[0] if metric["direction"] == "MAXIMIZE" else value >= previous[0]): continue
         best[group] = (value, outcome)
         events.append(_event("best-result", row["fact_id"], 1, "new_best_result", row["created_at"], run_id,
@@ -100,6 +113,7 @@ def _best_results(run_id, facts, commands):
             previous_metric_value=None if previous is None else previous[1]["metric_value"],
             evaluation_scope=(spec.get("goal_evaluation") or {}).get("scope"),
             measurement_comparison=(spec.get("measurement") or {}).get("comparison", "VALUE"),
+            **({"same_stage_score": True} if repeated else {}),
             metric_target_met=_metric_target_met(spec, value)))
     return events
 
@@ -289,7 +303,10 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                 row["created_at"], run_id, hypothesis_id=relation["loser_hypothesis_id"], **relation))
         if row["workflow_kind"] == "EXPERIMENT":
             if row["previous_state"] is None: kind = "experiment_submitted"
-            elif row["state"] == "EXECUTING" and row["previous_state"] != "EXECUTING": kind = "experiment_started"
+            elif (row["state"] == "EXECUTING" and row["previous_state"] != "EXECUTING"
+                  and row.get("command_type", row.get("command")) != "VERIFY_PROCESS"
+                  and "implementation_probe" not in payload):
+                kind = "experiment_started"
         if kind:
             result.append(_event("workflow", row["workflow_id"], row["revision"], kind,
                 row["created_at"], run_id, experiment_id=row["workflow_id"], command_id=row["command_id"]))

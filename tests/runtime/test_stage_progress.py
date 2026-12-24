@@ -136,7 +136,7 @@ class StageAgent(SharedAcceptanceAgent):
             assert proposal_submission(request) == synthesis
             assert (b"--prepare-proposal" in _prompt(request, tool_workspace=True)) == synthesis
             stage = flow.get("stage_transition")
-            if stage and stage["next_stage"] == "CONFIRMATION":
+            if stage and stage["next_stage"] == "CONFIRMATION" and not stage.get("screening_experiment_id"):
                 assert stage["seconds_per_observation"] > 0
                 assert stage["estimated_observation_capacity"] >= 1
                 if request.task_context.key.subkind.value == "FORWARD":
@@ -149,13 +149,13 @@ class StageAgent(SharedAcceptanceAgent):
             if progress:
                 from hypoloom.input_views import input_views
                 parent_files = json.loads(sources[0].content_bytes())
-                if progress.get("confirmed_experiment_id"):
+                if progress.get("confirmed_experiment_id") or progress.get("screening_experiment_id"):
                     assert "exit 4" in parent_files["experiment.sh"]
                     assert flow["previous_cycle"]["latest_reviews"][0]["experiment_id"] == progress["experiment_id"]
                 else:
                     assert "parse_metrics.py" in parent_files
                 assert request.input_artifacts.index(sources[0]) in input_views(request)[1]
-                if self.scope == "LOCAL":
+                if self.scope == "LOCAL" and not progress.get("screening_experiment_id"):
                     assert progress["timing"]["target_observations"] == 2
                     assert progress["timing"]["source_observations"] == 1
                 else:
@@ -212,6 +212,18 @@ class StageAgent(SharedAcceptanceAgent):
                    " rows=pathlib.Path('timings.csv').read_text().splitlines()\n"
                    " c.true(bool(rows) and all(line.endswith(',10,8') for line in rows))\n" if paired else ""))
         if command is AgentCommand.HYPOTHESIS_UPDATE and progress:
+            if flow.get("require_staged_goal") and progress["next_stage"] == "GOAL":
+                from hypoloom.claude_agent_host import _output_schema
+                from hypoloom.full_cc_runtime import full_cc_instruction
+                props = _output_schema(request)["properties"]["typed_candidate"]["properties"]
+                assert props["termination_reason"]["enum"] == ["validation_prerequisites_unmet"]
+                assert "Only REVISE_NEXT_CYCLE" in full_cc_instruction(request)
+                stop = dict(candidate, update_disposition="TERMINATE_LINEAGE", termination_reason="scientific_judgment")
+                with pytest.raises(AgentACIError, match="REVISE_NEXT_CYCLE"):
+                    validate_postflight(request, with_output_digest(replace(response, typed_candidate=stop)))
+                stop.update(termination_reason="validation_prerequisites_unmet",
+                            summary="The second unit failed the prespecified promotion margin.")
+                validate_postflight(request, with_output_digest(replace(response, typed_candidate=stop)))
             candidate.update(update_disposition="REVISE_NEXT_CYCLE")
             candidate.pop("termination_reason", None)
         elif command is AgentCommand.RESULT_ANALYSIS and progress:
@@ -225,8 +237,13 @@ class StageAgent(SharedAcceptanceAgent):
             rejected = copy.deepcopy(candidate)
             for member in rejected["hypotheses"]:
                 member["candidate"]["measurement"]["evidence"] = progress["evidence"]
-            with pytest.raises(AgentACIError, match="GOAL repair" if progress.get("confirmed_experiment_id") else "additional units"):
+            with pytest.raises(AgentACIError, match="repair" if progress.get("confirmed_experiment_id")
+                               or progress.get("screening_experiment_id") else "additional units"):
                 validate_postflight(request, with_output_digest(replace(response, typed_candidate=rejected)))
+            if progress.get("screening_experiment_id"):
+                for member in candidate["hypotheses"]:
+                    member["candidate"]["parent_hypothesis_id"] = progress["hypothesis_id"]
+                    member["candidate"]["method_family_id"] = progress["method_family_id"]
             if progress["next_stage"] == "GOAL":
                 for member in candidate["hypotheses"]:
                     member["candidate"].pop("measurement")
@@ -265,6 +282,8 @@ Path('/parsed/result.json').write_text(json.dumps({'metric': 'median_latency_del
                     cases["slower"]["metric_value"] = "0"
                     files["work/cases/slower/timings.csv"] = rows(8).replace(b"A,10,8", b"A,10,10")
                 files["work/measurement-cases.json"] = json.dumps(cases).encode()
+                if progress and request.task_context.key.cycle <= 1 + getattr(self, "break_confirmations", 0):
+                    files["experiment.sh"] = f"exit 4\n# repair {request.task_context.key.cycle}\n".encode()
             response = replace(response, proposed_workspace_artifacts=tuple(
                 WorkspaceArtifact.from_bytes(path, data) for path, data in files.items()))
         return with_output_digest(replace(response, typed_candidate=candidate))
@@ -569,13 +588,15 @@ if '--preflight' in sys.argv:
             host.close()
 
 
-def test_blocked_goal_reuses_confirmed_lineage_before_last_slot(tmp_path):
+@pytest.mark.parametrize("blocked", ["GOAL", "CONFIRMATION"])
+def test_blocked_stage_preserves_the_selected_lineage_before_last_slot(tmp_path, blocked):
     with tempfile.TemporaryDirectory(dir="/var/tmp") as target:
         payload = _stage_payload(tmp_path, target, 1)
         contract = payload["research_contract"]
         contract["budget"]["max_experiments"] = 3
         agent = StageAgent()
-        agent.break_goal = True
+        agent.break_goal = blocked == "GOAL"
+        agent.break_confirmations = 2 if blocked == "CONFIRMATION" else 0
         host = WorkflowHost(tmp_path / "state", local_agent=agent)
         host.initialize()
         try:
@@ -588,12 +609,20 @@ def test_blocked_goal_reuses_confirmed_lineage_before_last_slot(tmp_path):
                 time.sleep(0.005)
             assert host.store.latest_transition(RUN_ID)["state"] == "COMPLETED"
             view = host._workflow_budget(RUN_ID)
-            assert view["formal"] == 3 and view["blocked"] == 1 and view["reserved"] == 0
+            assert view["formal"] == 3 and view["blocked"] == (agent.break_confirmations or 1) and view["reserved"] == 0
             requests = [AgentRequest.from_dict(json.loads(row["observation_json"])["request"])
                         for row in host.store.list_attempts(kind="AGENT")]
-            repairs = [r for r in requests if request_flow(r).get("stage_transition", {}).get("confirmed_experiment_id")]
+            key = "confirmed_experiment_id" if agent.break_goal else "screening_experiment_id"
+            repairs = [r for r in requests if request_flow(r).get("stage_transition", {}).get(key)]
             assert any(r.command is AgentCommand.EXPERIMENT_EXECUTION for r in repairs)
-            assert all(r.task_context.key.cycle != 4 for r in requests if r.command is AgentCommand.LITERATURE_REVIEW and hasattr(r.task_context, "key"))
+            if agent.break_goal:
+                assert all(r.task_context.key.cycle != 4 for r in requests if r.command is AgentCommand.LITERATURE_REVIEW and hasattr(r.task_context, "key"))
+            else:
+                specs = [f["payload"] for f in host.store.list_facts(RUN_ID, "ExperimentPreregistered")]
+                screens = [s for s in specs if (s.get("measurement") or {}).get("evidence", {}).get("stage") == "SCREENING"]
+                assert len(screens) == 1
+                assert {request_flow(r)["stage_transition"][key] for r in repairs} == {screens[0]["experiment_id"]}
+                assert len([s for s in specs if s["goal_evaluation"]["scope"] == "GOAL"]) == 1
             assert host.store.list_facts(RUN_ID, "GoalVerdictRecorded")[0]["payload"]["verdict"] == "GOAL_MET"
             assert not host.store.list_attempts(state="OPEN")
             assert_oracle(host)
