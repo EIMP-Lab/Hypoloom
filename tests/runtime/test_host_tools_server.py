@@ -27,6 +27,61 @@ def _finish(server: AgentToolServer, future: Future[Any]) -> Any:
     return future.result(timeout=0.5)
 
 
+def test_required_smoke_is_visible_and_checked_before_workspace_capture(tmp_path):
+    tools = ("submit_experiment", "get_submission_receipt")
+    entries = host_tools_server.scoped_tools("execution", tools, require_smoke=True)
+    schema = next(t["inputSchema"] for t in entries if t["name"] == "submit_experiment")
+    assert schema["required"] == ["entrypoint_smoke"] and "anyOf" in schema
+    assert "independent verifier" in schema["properties"]["description"]["description"]
+    ordinary = host_tools_server.scoped_tools("execution", tools)
+    legacy = next(t["inputSchema"] for t in ordinary if t["name"] == "submit_experiment")
+    assert legacy["properties"]["description"] == {"type": "string"}
+    server = AgentToolServer(tmp_path / "tools.sock", "author",
+        lambda *args: pytest.fail("malformed call reached writer"), tools=tools, require_smoke=True)
+    try:
+        for bad in ({}, {"entrypoint_smoke": {"args": ["--smoke"]}},
+                    {"entrypoint_smoke": {"args": [], "outputs": ["sample.json"]}}):
+            with pytest.raises(ValueError, match="args and outputs"):
+                host_tools_server._call_host(str(server.socket_path), "submit_experiment",
+                    {"candidate_ref": "design", **bad})
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("timed", [False, True])
+def test_estimate_matches_advertised_tools_and_socket_scope(tmp_path, timed):
+    calls = []
+    server = AgentToolServer(tmp_path / "tools.sock", "author",
+        lambda *args: calls.append(args) or {"ok": True}, entrypoint_smoke=True, runtime_estimate=timed)
+    arguments = {"candidate": {}, "entrypoint_smoke": {"args": ["--small"], "outputs": ["sample.json"]},
+                 "estimated_runtime_seconds": 12}
+    try:
+        argv = [sys.executable, host_tools_server.__file__, "--socket", str(server.socket_path), "--entrypoint-smoke"]
+        if timed:
+            argv.append("--runtime-estimate")
+        document = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "submit_experiment", "arguments": arguments}}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            client = pool.submit(subprocess.run, argv, input=json.dumps(document) + "\n",
+                                 text=True, capture_output=True, timeout=5, check=True)
+            result = json.loads(_finish(server, client).stdout)["result"]
+        if timed:
+            assert result["isError"] is False
+            assert calls == [("author", "submit_experiment", arguments)]
+        else:
+            assert result["isError"] is True
+            message = result["content"][0]["text"]
+            assert 'unknown tool arguments: "estimated_runtime_seconds"' in message
+            assert "entrypoint_smoke" in message and message.count("estimated_runtime_seconds") == 1
+            # The socket enforces the same bounds even without the stdio bridge.
+            with pytest.raises(ValueError) as exc:
+                host_tools_server._call_host(str(server.socket_path), "submit_experiment", arguments)
+            assert str(exc.value) == message
+            assert not calls
+    finally:
+        server.close()
+
+
 def test_host_tool_identity_capture_and_effects_stay_on_host_thread(
     tmp_path: Path,
 ) -> None:

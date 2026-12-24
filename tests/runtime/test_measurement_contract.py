@@ -19,6 +19,33 @@ def declaration():
     )
 
 
+@pytest.mark.parametrize("replicates", [(), ("s1", "s2")])
+def test_stage_example_shape_repair_identifies_the_expected_metric_and_nested_keys(replicates):
+    import json
+    from hypoloom.evaluator_examples import measurement_examples
+    from hypoloom.measurement_contract import StageEvidence
+
+    spec = replace(declaration(), evidence=StageEvidence("SCREENING", ("latency",), "MEAN", replicates))
+    def sample(value):
+        cell = {"value": value, "baseline": 10}
+        row = {rep: cell for rep in replicates} if replicates else cell
+        return {"observation": {"metric": spec.metric.name, "observations": {"latency": row}},
+                "metric_value": (value - 10) / 10}
+
+    cases = {"baseline": sample(9), "higher": sample(11)}
+    good = cases["baseline"]["observation"]
+    cases["baseline"]["observation"] = {"value": "private", "observations": good["observations"]}
+    with pytest.raises(ValueError) as failed:
+        measurement_examples(json.dumps(cases), spec)
+    message = str(failed.value)
+    assert "work/measurement-cases.json/baseline" in message
+    assert spec.metric.name in message and "latency" in message
+    assert ("s1" in message) == bool(replicates)
+    assert "private" not in message
+    cases["baseline"]["observation"] = good
+    assert len(measurement_examples(json.dumps(cases), spec)) == 2
+
+
 def test_declaration_round_trip_and_real_comparison():
     spec = declaration()
     assert ScientificMeasurement.from_dict(spec.to_dict()) == spec

@@ -130,14 +130,14 @@ class _FileBackedWorkflowHost(_ProductionWorkflowHost):
     """
 
     @property
-    def claude_agent_host(self):
-        return getattr(self, "_claude_agent_host_adapter", None)
+    def agent_runtime(self):
+        return self._runtime
 
-    @claude_agent_host.setter
-    def claude_agent_host(self, adapter) -> None:
+    @agent_runtime.setter
+    def agent_runtime(self, adapter) -> None:
         if adapter is not None:
             _record_file_backed(adapter)
-        self._claude_agent_host_adapter = adapter
+        self._runtime = adapter
 
 
 # ``_new_host`` constructs through this module attribute so probes can
@@ -848,6 +848,71 @@ def _assert_current_reports(scenario, attempts, artifacts: Path, evidence_root: 
     (evidence_root / "closure-native-evidence.json").write_text(json.dumps({
         "cycle_report": {f"{cycle}/{kind}": value for (cycle, kind), value in scenario.report_evidence.items()},
         "self_evolve": scenario.evolve_evidence, "final_report": report.evidence}, indent=2))
+
+
+@pytest.mark.parametrize("failure", ["deadline", "release"])
+def test_bound_agent_start_failure_closes_session_without_releasing_provider(tmp_path, monkeypatch, failure):
+    import hypoloom.claude_agent_host as adapter
+
+    executable = _installed_claude()
+    scenario = _current_host_scenario(tmp_path)
+    key = "local-test-" + secrets.token_hex(16)
+    settings = tmp_path / "settings.json"
+    settings.write_text("{}\n")
+    settings.chmod(0o600)
+    provider, thread = _start_provider(scenario, key)
+    host = _new_host(tmp_path, executable, f"http://127.0.0.1:{provider.server_port}", key)
+    run_id = "bound-start-failure"
+    bound = []
+    real_os = adapter.os
+
+    class ReleaseFailure:
+        def __getattr__(self, attr):
+            return getattr(real_os, attr)
+
+        def write(self, fd, data):
+            if data == b"G":
+                raise OSError("release interrupted")
+            return real_os.write(fd, data)
+
+    start = host.agent_runtime.start
+
+    def start_with_fault(request, *, bind_process_group, **kwargs):
+        def bind(process):
+            bind_process_group(process)
+            bound.append(request.attempt_id)
+            if failure == "deadline":
+                monkeypatch.setattr(host.agent_runtime, "_clock", lambda: time.monotonic() + request.budget.wall_seconds + 1)
+            else:
+                monkeypatch.setattr(adapter, "os", ReleaseFailure())
+        return start(request, bind_process_group=bind, **kwargs)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="hypoloom-bound-", dir="/var/tmp") as mount:
+            payload = _pilot_payload(tmp_path, Path(mount), run_id)
+            host.initialize()
+            monkeypatch.setattr(host.agent_runtime, "start", start_with_fault)
+            created = host.handle(ControlRequest(1, "create-bound", 0, "CREATE_RUN", payload))
+            assert created.status == "accepted", created
+            for _ in range(10):
+                host.tick()
+                if bound:
+                    break
+            row = host.store.get_attempt(bound[0])
+            assert row["state"] == "CLOSED" and not process_group_exists(row["process_group_id"])
+            assert not scenario.requests and not host.running_agents
+            report = Oracle(host.store.database_path, host.publisher.root).audit(run_id)
+            assert report.ok, report.to_dict()["issues"]
+            observation = json.loads(row["observation_json"])
+            assert observation["session"]["transcript_missing"] is True
+            assert observation["session"]["transcript"] is None
+            assert observation["session"]["session_id"] == observation["session_binding"]["session_id"]
+            assert row["terminal_reason"] == ("TIMED_OUT" if failure == "deadline" else "FAILED")
+    finally:
+        host.close()
+        provider.shutdown()
+        provider.server_close()
+        thread.join(timeout=5)
 
 
 def test_full_cc_host_closes_real_cli_mcp_cpu_and_oracle(tmp_path: Path) -> None:

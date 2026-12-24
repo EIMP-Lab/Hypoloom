@@ -77,6 +77,7 @@ class _RevisionChoices(_AcceptanceChoices):
             "replacement created no experiment. A revised hypothesis needs a distinct correct local parser.")
         if request.command is AgentCommand.HYPOTHESIS_UPDATE:
             candidate["update_disposition"] = "REVISE_NEXT_CYCLE"
+            candidate.pop("termination_reason", None)
         return with_output_digest(replace(response, typed_candidate=candidate))
 
 

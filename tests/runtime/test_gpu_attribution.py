@@ -140,6 +140,47 @@ def test_rechecks_process_incarnation_and_ancestry_around_nvml_sample(change):
     assert result["owner"][GPU_A]["resident_bytes"] is None
 
 
+@pytest.mark.parametrize("change", [
+    "external", "owner", "another_root", "missing_root", "reparent", "gone", "further_change", "timeout", "no_owned",
+])
+def test_shared_card_peer_drop_requires_a_stable_owned_pair_and_intact_proofs(change):
+    records, now, calls = metadata(), 0.0, 0
+    roots = {"owner": 100}
+    if change == "missing_root":
+        roots["missing"] = 500
+    if change == "another_root":
+        roots["other"] = 200
+
+    def provider(uuid):
+        nonlocal now, calls
+        calls += 1
+        peer = 103 if change == "owner" else 201
+        values = [] if change == "no_owned" else [GpuProcessUsage(102, calls * MIB)]
+        if calls == 1:
+            values.append(GpuProcessUsage(peer, 50 * MIB))
+        elif calls == 3:
+            if change == "gone":
+                records.pop(201)
+            if change == "reparent":
+                records[201] = replace(records[201], ppid=100)
+            if change == "further_change":
+                values.append(GpuProcessUsage(103, MIB))
+            if change == "timeout":
+                now = 2.0
+        return values
+
+    samples = GpuAttributionSampler(process_provider=provider, metadata_reader=records.__getitem__,
+        monotonic=lambda: now).sample([GPU_A], roots)
+    own = samples["owner"][GPU_A]
+    if change == "external":
+        assert calls == 3 and own["complete"] and own["resident_bytes"] == 3 * MIB
+        assert [p["pid"] for p in own["processes"]] == [102]
+    else:
+        assert all(not r[GPU_A]["complete"] and r[GPU_A]["resident_bytes"] is None for r in samples.values())
+        if change in ("owner", "another_root", "missing_root", "no_owned"):
+            assert calls == 2 and own["reason"] == "process_set_reduced"
+
+
 def test_changing_process_set_is_unknown_but_current_memory_may_change():
     records = metadata()
     rows = iter(([GpuProcessUsage(102, MIB)], [GpuProcessUsage(103, MIB)]))
@@ -401,6 +442,49 @@ def test_nvml_device_lookup_is_uuid_scoped_and_shutdown_occurs_on_query_error(
     with pytest.raises(ValueError):
         read_gpu_processes(GPU_A)
     assert seen == [GPU_A.encode("ascii"), "shutdown"]
+
+
+@pytest.mark.parametrize("failure", [None, "exited", "query"])
+def test_nvml_double_read_keeps_one_device_open_through_ancestry_recheck(monkeypatch, failure):
+    import hypoloom.gpu_attribution as module
+
+    events, records = [], metadata()
+    library = SimpleNamespace(
+        nvmlInit_v2=_Function(lambda: events.append("open") or 0),
+        nvmlDeviceGetHandleByUUID=_Function(lambda uuid, handle: events.append(uuid) or 0),
+        nvmlShutdown=_Function(lambda: events.append("close") or 0),
+    )
+
+    def rows(lib, handle, mode):
+        if mode != "compute":
+            return ()
+        events.append("query")
+        count = events.count("query")
+        if count == 2 and failure == "query":
+            raise module.AttributionUnavailable("nvml_process_query_failed")
+        return (GpuProcessUsage(103, count * MIB),)
+
+    def read(pid):
+        if pid == 103:
+            events.append("child")
+            if failure == "exited" and events.count("child") == 2:
+                raise FileNotFoundError()
+        return records[pid]
+
+    monkeypatch.setattr(module.ctypes, "CDLL", lambda name: library)
+    monkeypatch.setattr(module, "_process_rows", rows)
+    subject = GpuAttributionSampler(metadata_reader=read)
+    item = subject.sample([GPU_A], {"owner": 100})["owner"][GPU_A]
+    expected = ["open", GPU_A.encode("ascii"), "query", "child", "query"]
+    assert events == expected + ([] if failure == "query" else ["child"]) + ["close"]
+    if failure:
+        assert item["reason"] == ("process_exited" if failure == "exited" else "nvml_process_query_failed")
+        assert not item["complete"] and item["resident_bytes"] is None
+    else:
+        assert item["complete"] and item["resident_bytes"] == 2 * MIB
+        events.clear()
+        assert subject.sample([GPU_B], {"owner": 100})["owner"][GPU_B]["complete"]
+        assert events[:2] == ["open", GPU_B.encode("ascii")] and events[-1] == "close"
 
 
 def test_sampler_bounds_own_proofs_and_keeps_cpu_empty_call_nvml_free():

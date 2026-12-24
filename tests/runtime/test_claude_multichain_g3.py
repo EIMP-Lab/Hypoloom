@@ -220,10 +220,11 @@ class _BatchScenario(_MemoryScenario):
         return calls
 
 
-def _payload(tmp_path: Path, run_id: str):
+def _payload(tmp_path: Path, run_id: str, *, mount: Path | None = None):
     # Runner reserves /tmp for its own scratch; retain this fresh admitted
     # target under /var/tmp, as the other real Process rehearsals do.
-    mount = Path(tempfile.mkdtemp(prefix="hypoloom-native-batch-target-", dir="/var/tmp"))
+    if mount is None:
+        mount = Path(tempfile.mkdtemp(prefix="hypoloom-native-batch-target-", dir="/var/tmp"))
     (tmp_path / "admitted-target.txt").write_text(str(mount) + "\n")
     payload = _pilot_payload(tmp_path, mount, run_id)
     contract = payload["research_contract"]
@@ -263,8 +264,9 @@ def test_real_cli_two_chains_scientific_iteration_adjudication_and_plugin_commit
     host = _new_host(tmp_path, executable, f"http://127.0.0.1:{provider.server_port}", host_key)
     host.grounding_web = _NoPublicWeb()
     run_id = "native-multichain-g3"
+    target = tempfile.TemporaryDirectory(prefix="hypoloom-native-batch-target-", dir="/var/tmp")
     try:
-        payload = _payload(tmp_path, run_id)
+        payload = _payload(tmp_path, run_id, mount=Path(target.name))
         host.initialize()
         created = host.handle(ControlRequest(schema_version=1, request_id="create-native-batch",
             expected_revision=0, command="CREATE_RUN", payload=payload))
@@ -369,3 +371,4 @@ def test_real_cli_two_chains_scientific_iteration_adjudication_and_plugin_commit
         provider.shutdown()
         provider.server_close()
         thread.join(timeout=5)
+        target.cleanup()

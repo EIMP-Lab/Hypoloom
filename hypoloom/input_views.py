@@ -10,6 +10,42 @@ INLINE_MEMORY_BYTES = 6 * 1024
 _SUFFIXES = ("--verification-context", "--implementation-source", "--verified-engineering-memory")
 
 
+def report_registration_preview(request, item):
+    """Show the frozen run-wide count even when the full report input is offloaded."""
+    if (not item.ref.endswith("--final-report-context") or item.ref not in request.immutable_context_refs
+            or item.media_type != "application/json"):
+        return None
+    try:
+        count = json.loads(item.content_bytes())["run_outcome"]["fact_counts"]["ExperimentPreregistered"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {"fact_counts": {"ExperimentPreregistered": count}} if type(count) is int and count >= 0 else None
+
+
+def goal_check_preview(request, item):
+    """Keep the first complete line of each active authoring check with its original file."""
+    from .stage_progress import request_flow
+    checks = request_flow(request).get("local_submission", {}).get("implementation_checks")
+    if not checks or item.ref not in request.immutable_context_refs or item.media_type != "application/json":
+        return None
+    try:
+        fact = json.loads(item.content_bytes())
+        if fact["fact_type"] != "GoalDefined" or fact["fact_id"] != item.ref:
+            return None
+        goal = fact["payload"]["research_contract"]["methodology"]["controls"]["product"]["goal"]
+        requirements = goal["implementation_requirements"]
+        lines = {}
+        for key in checks:
+            raw = requirements[key]
+            text = raw["description"] if isinstance(raw, dict) else raw
+            if not isinstance(text, str) or not text.strip():
+                return None
+            lines[key] = text.strip().splitlines()[0]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {"check_first_lines": lines, "instruction": "Read the full implementation_requirements at path."}
+
+
 def prior_response_view(request, item):
     """Preview a large response without repeating embedded workspace files."""
     if not item.ref.endswith("--response") or item.media_type != "application/json":
@@ -94,7 +130,7 @@ def _review_check_status(plan, observation):
 def verification_focus(ctx):
     focus = {key: ctx[key] for key in ("phase", "experiment_id", "implementation_requirements",
              "entrypoint_smoke", "goal_preflight", "open_blockers", "probe_actions", "paired_measurement", "max_probe_seconds",
-             "probe_revision", "probe_repairs_remaining") if key in ctx}
+             "probe_revision", "probe_repairs_remaining", "dynamic_workflow") if key in ctx}
     if ctx["phase"] == "inspect":
         focus.update({key: ctx[key] for key in ("source_delta", "workspace_paths", "argv",
             "implementation_description") if key in ctx})

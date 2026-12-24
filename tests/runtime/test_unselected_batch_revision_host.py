@@ -13,7 +13,7 @@ from hypoloom.domain import AgentCommand
 from hypoloom.expert_loop import ResearchNodeKind, ResearchNodeSubkind, ResearchNodeTask
 from hypoloom.oracle import Oracle
 from hypoloom.profile_v4 import project_profile_v4
-from hypoloom.workflow_host import WorkflowHost
+from hypoloom.workflow_host import OperationalHalt, WorkflowHost
 from tests.runtime.test_expert_batch_host import BatchAgent, _complete
 from tests.runtime.test_expert_loop_host import _pilot_payload
 from tests.runtime.test_profile_v4 import documents
@@ -38,6 +38,20 @@ def test_unselected_revision_requires_explicit_closed_controls_and_budget(block)
     host._expert_success = success
     assert host._unselected_batch_revision_ready("run", "component", "role") is (block is None)
     assert report.key.cycle == 1
+
+
+@pytest.mark.parametrize("parent,recorded", [(None, False), ("invented", True)])
+def test_expired_planning_never_excuses_a_missing_revision_or_invented_parent(parent, recorded):
+    host = object.__new__(WorkflowHost)
+    host.store = SimpleNamespace(get_run=lambda _: {"agent_aci_version": "51"})
+    host._research_contract = lambda _: None
+    host._batch_enabled = lambda _: True
+    host._batch_history = lambda *_: SimpleNamespace(batches=(object(),), selected_tip=None)
+    host.interaction = SimpleNamespace(directed_round=lambda *_: None)
+    host._unselected_batch_revision_recorded = lambda *_: recorded
+    host._batch_control_closed = lambda *_: True
+    with pytest.raises(OperationalHalt, match="lacks closed explicit revision"):
+        host._drive_expert_proposal("run", "component", "role", cycle=2, parent_hypothesis_id=parent)
 
 
 class RevisionAgent(BatchAgent):

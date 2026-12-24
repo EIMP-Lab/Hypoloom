@@ -9,8 +9,7 @@ import subprocess
 import sys
 
 from .gpu_pool_lifecycle import _hold_controller
-from .host_settings import runtime_environment_id
-from .pool_run_recovery import recovery_launch
+from .pool_run_recovery import recovery_launch, verify_bundle
 from .research_pause import CONTROLLABLE, read_pause
 from .state_store import StateStore
 
@@ -31,13 +30,7 @@ def verify_target(root: Path, run_id: str, revision: int):
     first = store.inspect("SELECT payload_json FROM workflow_transitions WHERE workflow_id=? AND revision=1 "
                           "AND state='CREATED'", (run_id,))
     launch = json.loads(first[0]["payload_json"]).get("host_launch") if first else None
-    bundle = root / "bundle"
-    package = bundle / "hypoloom"
-    if (not isinstance(launch, dict) or not (package / "paused_host.py").is_file()
-            or Path(launch["python"]).resolve() != Path(sys.executable).resolve()
-            or bundle.is_symlink() or any(path.is_symlink() for path in bundle.rglob("*"))
-            or launch.get("bundle_id") != runtime_environment_id(package, ())):
-        raise ValueError("original_bundle_unavailable")
+    verify_bundle(root, launch)
     return {"state_root": str(root), "launch": launch}
 
 

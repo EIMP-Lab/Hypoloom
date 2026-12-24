@@ -145,11 +145,23 @@ def _assert_dispatched_designs(batches, transitions, designs, preregistrations):
     assert {row["hypothesis_id"] for row in preregistrations} <= designed_hypotheses
 
 
-def test_tracked_v4_template_three_experts_two_chains_reach_cpu_final_oracle(tmp_path):
+def test_tracked_v4_template_three_experts_two_chains_reach_cpu_final_oracle(tmp_path, monkeypatch):
     with tempfile.TemporaryDirectory(prefix="hypoloom-v4-template-target-", dir="/var/tmp") as mount:
         profile, profile_bytes, payload = _template_profile(tmp_path, Path(mount))
         admitted_payload = copy.deepcopy(payload)
         host = WorkflowHost(tmp_path / "state", local_agent=TemplateAgent(), grounding_web=NoPublicWeb())
+        # An immediate Shell success can legitimately stop the shared goal before
+        # the third synthesis. Stage CPU availability after all three admissions
+        # so this test always exercises the full template, irrespective of load.
+        at_capacity = host._at_capacity
+
+        def staged_capacity(run_id=None, kind="AGENT"):
+            if kind == "PROCESS" and run_id == _RUN:
+                if len(host.store.list_facts(run_id, "HypothesisProposed")) < len(_ROLES) * len(_CHAINS):
+                    return True
+            return at_capacity(run_id, kind)
+
+        monkeypatch.setattr(host, "_at_capacity", staged_capacity)
         try:
             host.initialize()
             created = host.handle(ControlRequest(schema_version=1, request_id="create-tracked-v4",

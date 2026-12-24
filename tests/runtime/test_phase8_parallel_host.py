@@ -1090,6 +1090,43 @@ def test_expired_profile_wallclock_closes_inconclusive_without_external_work(
         host.close()
 
 
+@pytest.mark.parametrize("clipped", [True, False])
+def test_prelaunch_deadline_uses_its_actual_budget_source(tmp_path, monkeypatch, clipped):
+    """A whole-second provider deadline can precede the run clock by a fraction."""
+    run_id = "phase8-clipped-deadline"
+    claude = _hanging_claude_stub(tmp_path / "unused-provider")
+    host = WorkflowHost(tmp_path / "deadline", claude_agent_host=claude, claude_model="stub-model")
+    requests = []
+
+    def expire(request, **kwargs):
+        requests.append(request)
+        assert not host._request_wallclock_expired(request)
+        raise claude_agent_host_module.AgentDeadlineExpired("before provider release")
+
+    monkeypatch.setattr(claude, "start", expire)
+    try:
+        host.initialize()
+        payload = _payload(run_id, roles=("analyst",), component_count=1)
+        budget = payload["research_contract"]["budget"]
+        budget["wallclock_hours"] = 0.005 if clipped else 1
+        budget["agent_invocation"]["wall_seconds"] = 30
+        assert host.handle(ControlRequest(1, f"create-{run_id}", 0, "CREATE_RUN", payload)).status == "accepted"
+        for _ in range(10):
+            host.tick()
+            if requests:
+                break
+        request = requests[0]
+        assert (request.budget.wall_source == "budget.wallclock_hours") is clipped
+        result = host.store.get_attempt(request.attempt_id)
+        assert result["terminal_reason"] == "TIMED_OUT"
+        observation = json.loads(result["observation_json"])
+        assert result["process_group_id"] is None and "session" not in observation
+        assert observation["failure_code"] == ("profile_wallclock_exhausted" if clipped else "timed_out")
+        assert (observation["retry_class"] == "INFRASTRUCTURE") is not clipped
+    finally:
+        host.close()
+
+
 def test_profile_wallclock_cancels_an_already_running_agent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1322,6 +1359,18 @@ def test_provider_turn_budget_exceeded_remains_terminal(
         host.close()
 
 
+def _collect_expired_proposal(host, run_id, attempt_id):
+    # A control slice can yield before polling even after the provider exits.
+    # Both tests verify the actual deadline before waiting for collection.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and attempt_id in host.running_agents:
+        host.tick()
+        assert not host.store.list_facts(run_id, "HypothesisProposed")
+        time.sleep(0.005)
+    assert attempt_id not in host.running_agents and not host.dispatch_errors
+    return host.store.get_attempt(attempt_id)
+
+
 def test_profile_wallclock_rejects_agent_success_observed_after_deadline(
     tmp_path: Path,
 ) -> None:
@@ -1347,8 +1396,8 @@ def test_profile_wallclock_rejects_agent_success_observed_after_deadline(
         handle = next(iter(host.running_agents.values()))
         assert handle._process.wait(timeout=5) == 0
         assert host._run_wallclock_expired(run_id)
-        host.tick()
-        attempt = host.store.get_attempt(attempt_id)
+        attempt = _collect_expired_proposal(host, run_id, attempt_id)
+        assert not host.running_agents
         assert attempt is not None and attempt["terminal_reason"] == "TIMED_OUT"
         observation = json.loads(attempt["observation_json"])
         assert observation["failure_code"] == "profile_wallclock_exhausted"
@@ -1394,7 +1443,7 @@ def test_draft_workspace_wallclock_expiry_closes_without_provider_launch(
             pytest.fail("expired DRAFT workspace reached the Agent provider")
         return original_start(request, **kwargs)
 
-    def expire_after_workspace_preparation(target_run_id: str) -> bool:
+    def expire_after_workspace_preparation(target_run_id: str, command=None) -> bool:
         nonlocal saw_prepared_workspace
         assert target_run_id == run_id
         if prepared:
@@ -1411,7 +1460,7 @@ def test_draft_workspace_wallclock_expiry_closes_without_provider_launch(
             "STUB_VALID_OUTPUT": json.dumps(_proposal_provider_output(run_id))
         },
     )
-    monkeypatch.setattr(host, "_run_wallclock_expired", expire_after_workspace_preparation)
+    monkeypatch.setattr(host, "_wall_exhausted", expire_after_workspace_preparation)
     try:
         host.initialize()
         payload = _payload(run_id, roles=("analyst",), component_count=1)
@@ -1529,6 +1578,10 @@ def test_draft_invocation_deadline_after_pgid_bind_is_retryable(
         first_observation = json.loads(first["observation_json"])
         assert first_observation["failure_code"] == "timed_out"
         assert first_observation["failure_code"] != "profile_wallclock_exhausted"
+        closure = first_observation["session"]
+        assert closure["session_id"] == first_observation["session_binding"]["session_id"]
+        assert closure["base_commit"] and closure["commit"]
+        assert closure["transcript"] is None and closure["transcript_missing"] is True
         first_pgid = int(first["process_group_id"])
         assert not process_group_exists(first_pgid)
         assert prepared[0].resources == []
@@ -1609,8 +1662,7 @@ def test_profile_invocation_wallclock_rejects_late_agent_success(
         handle = next(iter(host.running_agents.values()))
         assert handle._process.wait(timeout=5) == 0
         assert time.monotonic() > handle.deadline_at
-        host.tick()
-        attempt = host.store.get_attempt(attempt_id)
+        attempt = _collect_expired_proposal(host, run_id, attempt_id)
         assert attempt is not None and attempt["terminal_reason"] == "TIMED_OUT"
         observation = json.loads(attempt["observation_json"])
         assert observation["failure_code"] == "timed_out"

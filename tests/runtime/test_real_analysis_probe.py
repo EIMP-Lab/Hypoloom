@@ -60,7 +60,7 @@ class _AnalysisRouter(_DesignRouter):
         assert model == (self.design_model if selected else _MODEL)
         adapter = self.design if selected else self.local
         environment = self.design_environment if selected else provider_environment
-        self.routes.append({"attempt_id": request.attempt_id, "command": request.command.value,
+        self.dispatches.append({"attempt_id": request.attempt_id, "command": request.command.value,
                             "route": "analysis" if selected else "local", "model": model})
         handle = adapter.start(request, model=model, provider_environment=environment, **kwargs)
         self.owners[request.attempt_id] = adapter
@@ -269,13 +269,13 @@ def _run_probe(root, *, analysis_adapter=None, analysis_model=None, fresh_alloca
                 progress_callback(current_host, current_run)
 
         _drive_canary(host, run_id, run_wall_seconds, progress)
-        evidence.update(_assert_probe(host, run_id, nonce, router.routes, analysis_model, node_budget, allocation))
+        evidence.update(_assert_probe(host, run_id, nonce, router.dispatches, analysis_model, node_budget, allocation))
     except BaseException as exc:
         evidence["failure"] = {"type": type(exc).__name__, "message": str(exc)}
         raise
     finally:
         rows = [] if host is None or not host.store.database_path.exists() else host.store.list_attempts()
-        evidence["routes"] = [] if router is None else router.routes
+        evidence["routes"] = [] if router is None else router.dispatches
         evidence["attempts"] = [{key: row[key] for key in ("attempt_id", "kind", "state", "terminal_reason")} for row in rows]
         evidence["charges"] = [{"attempt_id": charge.attempt_id, "source": charge.source,
             "cost": None if charge.cost is None else str(charge.cost)} for charge in fold_agent_attempts(rows)]

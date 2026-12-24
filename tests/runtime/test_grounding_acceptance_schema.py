@@ -12,6 +12,15 @@ from hypoloom.shared_acceptance import SharedAcceptance, SharedAcceptanceError
 from tests.runtime.test_grounding_acceptance_aci import ACCEPTANCE, acceptance_exchange
 
 
+def test_current_grounding_shows_the_combined_parser_budget_and_both_fixture_locations():
+    from dataclasses import replace
+    request, _ = acceptance_exchange()
+    request = replace(request, schema_version=51, budget=replace(request.budget, max_output_bytes=987654))
+    instruction = full_cc_instruction(request)
+    assert "share one 987654 byte limit" in instruction
+    assert all(s in instruction for s in ("work/acceptance-cases.json", "smoke/<file>", "work/cases/<case>/<file>"))
+
+
 def _schema():
     request, _ = acceptance_exchange()
     outer = _output_schema(request, tool_workspace=True)
@@ -50,6 +59,7 @@ def test_grounding_instructions_distinguish_authoring_capture_and_execution_path
     assert 'parser_files=["evaluate.py"]' in instruction
     assert 'parser_argv=["python", "/input/evaluate.py"]' in instruction
     assert 'raw_artifacts=["predictions.json"]' in instruction
+    assert "Example only" in instruction and "actual evaluation interface" in instruction
     assert "/acceptance is not mounted in the parser Process" in instruction
     assert "Do not submit experiments or modify the target checkout" in instruction
     assert "declared_effects is a top-level sibling of typed_candidate" in instruction

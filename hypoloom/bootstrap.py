@@ -222,6 +222,9 @@ def launch_arguments(args, repository: Path, report, *, review: dict | None = No
     if roster and not roster.get("verifier", {}).get("model"):
         raise ValueError("Choose --verifier-model or experts.yaml.verifier.model explicitly before launch")
     review["budget"] = contract["budget"]
+    from .dynamic_workflow import settings as workflow_settings
+    if workflow := workflow_settings(contract):
+        review["max_submissions"] = workflow["max_submissions"]
     from .bootstrap_gpu import default_scheduling
     default_scheduling(args)
     if getattr(args, "nonpooled", False) and (not args.allow_gpu or args.gpu_pool_socket):
@@ -670,7 +673,7 @@ def compact_result(result: dict) -> dict:
             **({"runtimes": models["runtimes"]} if "runtimes" in models else {}),
             "profile_models_overriding_host_default": models.get("profile_models_overriding_host_default", []),
             "overrides": [r for r in routes if r.get("route") == "verifier" or r.get("model") != models.get("host_default_model") or r.get("effort") is not None]},
-        **{key: review[key] for key in ("gpu", "notifications", "quota_auto_resume", "context_windows", "provider_metadata_queries", "institutional_access",
+        **{key: review[key] for key in ("gpu", "max_submissions", "notifications", "quota_auto_resume", "context_windows", "provider_metadata_queries", "institutional_access",
                                       "institutional_preparation", "institutional_preparation_argv", "institutional_connection",
                                       "institutional_connection_argv", "institutional_client_entry") if key in review},
     }
@@ -753,7 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, check_launch=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if os.environ.get("HYPOLOOM_RUNTIME_FAMILY") not in (None, "", "hypoloom"):
@@ -817,6 +820,9 @@ def main(argv=None) -> int:
             elif report.admitted:
                 result["effective_configuration"] = {}
                 result["commands"] = launch_arguments(args, repository, report, review=result["effective_configuration"])
+                if args.action == "launch" and check_launch is not None:
+                    # Check the actual admitted launch, including all conditional model routes.
+                    check_launch(args, result["effective_configuration"])
                 if args.action == "session":
                     from .bootstrap_session import run
                     return run(args, repository, report, result)

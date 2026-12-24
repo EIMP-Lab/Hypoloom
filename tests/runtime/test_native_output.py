@@ -88,6 +88,26 @@ def test_abandoned_request_does_not_poison_later_native_completion(tmp_path, par
         server.close()
 
 
+@pytest.mark.parametrize("reply", [{"ok": False, "error": "validation deadline exceeded"}, {"ok": True, "result": {}}])
+def test_response_before_client_send_can_only_reject(tmp_path, monkeypatch, reply):
+    # A validator past its deadline can close before the caller gets CPU time
+    # to send a single byte. Force that ordering on a real local socket.
+    path = str(tmp_path / "expired.sock")
+    connect = socket.socket.connect
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(path)
+        listener.listen(1)
+        def reply_first(client, address):
+            connect(client, address)
+            with listener.accept()[0] as peer:
+                peer.sendall(json.dumps(reply).encode() + b"\n")
+        monkeypatch.setattr(socket.socket, "connect", reply_first)
+        with pytest.raises(BrokenPipeError if reply["ok"] else ValueError,
+                           match=None if reply["ok"] else "validation deadline exceeded"):
+            native_output.call_validator(path, session_id="session-owned", last_assistant_message=VALID,
+                                         max_request_bytes=4096, timeout_seconds=2)
+
+
 def test_changed_final_text_can_correct_after_prior_acceptance(tmp_path):
     server = _server(tmp_path, cap=2)
     try:

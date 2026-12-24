@@ -98,14 +98,14 @@ def test_native_exhausted_grounding_restarts_and_reports_inconclusive(tmp_path: 
                        for row, _ in grounding)
             assert all(observation["failure_code"] == "invalid_candidate"
                        and observation["retry_class"] == "MODEL"
-                       and "missing regular smoke input: parser_files/evaluate.py"
+                       and "missing regular smoke input: evaluate.py"
                            in observation["diagnostics"]["validation_error"]["message"]
                        for _, observation in grounding)
             for _, observation in grounding:
                 correction = observation["diagnostics"]["structured_output_correction"]
                 assert correction["status"] == "unresolved" and correction["accepted"] is False
                 assert correction["call_count"] == correction["rejected_count"] == 2
-                assert all("missing regular smoke input: parser_files/evaluate.py" in item["validation_error"]
+                assert all("missing regular smoke input: evaluate.py" in item["validation_error"]
                            for item in correction["rounds"])
             assert not any(row["state"] == "OPEN" for row in host.store.list_attempts())
             assert host.shared_acceptance.source(_RUN) is None

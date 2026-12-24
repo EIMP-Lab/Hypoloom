@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 from hypoloom import cli
@@ -57,11 +58,17 @@ def _create(host: WorkflowHost, run_id: str) -> None:
 
 
 def _complete(host: WorkflowHost, run_id: str) -> None:
-    for _ in range(100):
-        host.tick()
-        if host.store.latest_transition(run_id)["state"] == "COMPLETED":
+    # A tick can return immediately while the real Process is still running.
+    deadline = time.monotonic() + 10
+    while True:
+        progressed = host.tick()
+        state = host.store.latest_transition(run_id)["state"]
+        if state == "COMPLETED":
             return
-    raise AssertionError("run did not complete")
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{run_id} did not complete within 10s (last state {state})")
+        if not progressed:
+            time.sleep(.01)
 
 
 def test_live_host_backup_restore_and_restored_host_status(

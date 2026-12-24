@@ -13520,8 +13520,8 @@ run identities and outcomes, with failures retained as well as successes.
 python scripts/qualify.py g3 --junitxml .local/qualification/g3.xml
 ```
 
-The seven selected scenarios cover two CPU cycles and observation, committed
-submit crash/reentry, three-round debate restart, common acceptance and goal
+The selected scenarios cover two CPU cycles and observation, committed
+submit crash/reentry, independent implementation probes, three-round debate restart, common acceptance and goal
 stop, premature execution completion, resource-skill learning, and TUI
 leave/reentry/cancel/Host exit. They use temporary run roots and local scripted
 providers, with actual native CLI/bwrap/Host and CPU processes where applicable.
@@ -13550,6 +13550,26 @@ waits for capacity, then calibrates into same-card overlap. Require terminal
 run/pool Oracles, actual CUDA results, complete attributable samples and zero
 owned process/resource residue. Existing research pools are not test resources
 unless that exact use was separately authorized.
+
+With shared GPU opt-in, the independent verifier case also uses a private
+temporary pool. Each authorized device must initially have at least 6 GiB
+free. Both probes and both formal executions must use the two authorized
+devices, with complete per-process attribution and four released leases.
+Each probe must finish before its corresponding formal execution. The
+standalone native GPU cases retain their idle-device checks. Running the
+verifier case without shared GPU opt-in requires dedicated, idle devices.
+
+The cold-start test samples free capacity ten times before choosing its
+estimate. One commitment must fit at the observed minimum and two must
+exceed the observed maximum on the shared card. The pool checks current
+availability again before execution. The test still requires a real queue,
+subsequent overlap, complete attribution and a clean exit.
+
+During a capture, a client outside every tracked process tree can leave
+the card. If an owned process remains, the sampler can take one additional
+reading within the original time limit. It requires two consecutive
+matching process sets and checks every original process identity again,
+including the departing client. An incomplete capture remains unknown.
 
 ## G5: real-model compatibility
 

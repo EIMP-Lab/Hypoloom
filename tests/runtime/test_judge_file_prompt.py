@@ -197,3 +197,20 @@ def test_real_start_uses_the_prepared_execution_input_file(tmp_path, monkeypatch
     _seed(manager, None)
     _assert_start_uses_prepared_input_files(
         _execution_offload_request(), tmp_path, monkeypatch, manager=manager)
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "ja", "not valid!", None])
+def test_offloaded_final_report_instructs_explicit_language_for_file_and_summary(lang):
+    from hypoloom.agent_aci import EFFICIENT_AGENT_ACI_SCHEMA_VERSION
+    request = _final_report_offload_request()
+    doc = {"language_route": {"route": "final_report", "output_language": lang},
+           "large": _RETAINED * 16000}
+    config = EmbeddedInput.from_bytes("run--grounding-config", "application/json", json.dumps(doc).encode())
+    request = replace(request, schema_version=EFFICIENT_AGENT_ACI_SCHEMA_VERSION,
+                      input_artifacts=(*request.input_artifacts, config),
+                      immutable_context_refs=(*request.immutable_context_refs, config.ref))
+    before = request.to_dict()
+    payload = json.loads(_prompt(request, tool_workspace=True))
+    assert _RETAINED not in json.dumps(payload) and before == request.to_dict()
+    has_language = f"Write the final report narrative and summary in {lang}." in payload["instruction"]
+    assert has_language == (lang in ("zh-CN", "en", "ja"))

@@ -50,6 +50,27 @@ def audit_final_reports(state_root, run_id, attempts, observations, facts, paylo
             content = base64.b64decode(files[0]["content_base64"], validate=True)
             assert 0 < len(content) <= request["budget"]["max_output_bytes"]
             report = content.decode("utf-8")
+            if "local_measurements" in context:
+                from .artifacts import ArtifactKey
+                from .report_measurements import check_narrative, local_measurements
+
+                def publication(outcome):
+                    run, experiment, execution, attempt, kind = outcome["artifact_id"].split(":")
+                    key = ArtifactKey(run_id=run, experiment_id=experiment, execution_id=execution,
+                                      attempt_id=attempt, artifact_kind=kind)
+                    assert key.as_tuple()[:3] == (run_id, outcome["experiment_id"], outcome["execution_id"])
+                    root = Path(state_root) / "artifacts" / Path(*key.as_tuple())
+                    path = root / "result.json"
+                    assert path.resolve(strict=True) == path
+                    return root
+
+                reviews = []
+                appendix = local_measurements(list(actual.values()), publication, request["budget"]["max_output_bytes"],
+                                              reviews=reviews)
+                assert appendix and appendix == context["local_measurements"]
+                if "replicate_reviews" in context:
+                    assert reviews and context["replicate_reviews"] == reviews
+                report = check_narrative(report, appendix, response["typed_candidate"].get("summary"))
             from .final_report import process_consistency_errors
             inconsistencies = process_consistency_errors(context.get("run_outcome", {}), report)
             summary = response.get("typed_candidate", {}).get("summary")

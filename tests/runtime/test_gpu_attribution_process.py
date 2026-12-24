@@ -292,12 +292,17 @@ raise SystemExit(0 if Path('/test/finish').exists() else 124)
         before_exec=register,
     )
     owned_pids = {handle.pid, handle._guardian.pid}
+    namespace_inits = set()
     try:
         deadline = time.monotonic() + 3
         application = None
         while time.monotonic() < deadline:
             tree = _owned_tree(handle.pid)
             owned_pids.update(tree)
+            namespace_inits.update(
+                pid for pid, row in tree.items()
+                if len(row["nspid"]) > 1 and row["nspid"][-1] == 1
+            )
             lines = (tmp_path / "exit.stdout").read_text().splitlines()
             if lines:
                 inner = json.loads(lines[0])["inner_pid"]
@@ -336,7 +341,15 @@ raise SystemExit(0 if Path('/test/finish').exists() else 124)
             runner.cancel(handle)
         runner.wait(handle)
         assert not process_group_exists(handle.process_group_id)
-        assert all(not (Path("/proc") / str(pid)).exists() for pid in owned_pids)
+        # bwrap can report the application exit while the host is still
+        # reaping PID 1 of its private namespace. Only that PID may linger.
+        remaining = {pid for pid in owned_pids if (Path("/proc") / str(pid)).exists()}
+        assert remaining <= namespace_inits, f"owned CPU worker residue: {remaining}"
+        deadline = time.monotonic() + 3
+        while remaining and time.monotonic() < deadline:
+            time.sleep(0.01)
+            remaining = {pid for pid in remaining if (Path("/proc") / str(pid)).exists()}
+        assert not remaining, f"unreaped sandbox init: {remaining}"
 
 
 @pytest.mark.parametrize("history", ["empty", "complete", "unknown"])

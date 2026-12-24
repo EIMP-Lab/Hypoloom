@@ -323,6 +323,8 @@ class _ModuleRehearsalAgent(FakeAgent):
                 is not HypothesisAssessment.SUPPORTED
                 else HypothesisUpdateDisposition.TERMINATE_LINEAGE.value
             )
+            if candidate["update_disposition"] == HypothesisUpdateDisposition.REVISE_NEXT_CYCLE.value:
+                candidate.pop("termination_reason", None)
         return _candidate_response(
             request,
             candidate,

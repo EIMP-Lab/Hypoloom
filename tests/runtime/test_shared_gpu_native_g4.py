@@ -10,7 +10,7 @@ Nothing in the CUDA branch runs during ordinary focused tests or collection.
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import json
 import math
@@ -464,35 +464,67 @@ def test_native_two_hosts_share_real_cuda_and_learn_from_owned_measurements(tmp_
     _exercise_shared_cuda(tmp_path)
 
 
+def _cold_plan(authorized):
+    # Leave space for one cold estimate at the low watermark and demand
+    # evidence that two exceed even the highest observed free capacity.
+    # The real pool still checks live capacity at every reserve and arm.
+    samples = {uuid: [] for uuid in authorized}
+    for index in range(10):
+        if index:
+            time.sleep(0.5)
+        devices = observe_authorized_gpu_memory(authorized)
+        assert {d.uuid for d in devices} == set(authorized)
+        for device in devices:
+            assert device.free_memory_mib >= 6144
+            samples[device.uuid].append(device.free_memory_mib)
+    shared, other = sorted(authorized, key=lambda uuid: max(samples[uuid]))
+    floor = min(min(values) for values in samples.values())
+    total = next(d.total_memory_mib for d in devices if d.uuid == shared)
+    initial = min(floor * 7 // 8 // 64, math.ceil(total / 128)) * 64
+    assert initial + 512 <= floor and 2 * initial + 512 > max(samples[shared]), samples
+    return shared, other, initial
+
+
+def test_cold_budget_still_queues_after_busy_cards_recover_free_memory(monkeypatch):
+    from types import SimpleNamespace
+
+    uuids = ("GPU-a", "GPU-b")
+    seen = []
+    def observe(selected):
+        assert selected == uuids
+        free = (41554, 41318) if not seen else (64095, 65951)
+        seen.append(free)
+        return [SimpleNamespace(uuid=u, free_memory_mib=f, total_memory_mib=81920)
+                for u, f in zip(uuids, free)]
+
+    this = sys.modules[__name__]
+    monkeypatch.setattr(this, "observe_authorized_gpu_memory", observe)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    first, second, initial = _cold_plan(uuids)
+    assert (first, second) == uuids
+    assert initial + 512 <= 41318
+    assert initial * 2 + 512 > 65951
+    assert 2 <= len(seen) <= 12
+
+
 @_SHARED_GPU
 def test_native_initial_memory_waits_then_calibrates_into_same_gpu_overlap(tmp_path, monkeypatch):
     first, _ = _configured_gpu()
     second = os.environ.get("HYPOLOOM_REAL_GPU_SECOND_UUID")
     assert second and second != first
-    available = sorted(observe_authorized_gpu_memory((first, second)),
-        key=lambda device: device.free_memory_mib)
-    # Force a real capacity wait on either 24 GiB or 80 GiB cards without
-    # allocating that memory or interfering with existing external workloads.
-    monkeypatch.setenv("HYPOLOOM_REAL_GPU_UUID", available[0].uuid)
-    monkeypatch.setenv("HYPOLOOM_REAL_GPU_SECOND_UUID", available[1].uuid)
-    initial = (available[0].free_memory_mib * 3 // 4 // 64) * 64
+    shared, other, initial = _cold_plan((first, second))
+    monkeypatch.setenv("HYPOLOOM_REAL_GPU_UUID", shared)
+    monkeypatch.setenv("HYPOLOOM_REAL_GPU_SECOND_UUID", other)
     _exercise_shared_cuda(tmp_path, initial_memory_mib=initial)
 
 
-def _exercise_shared_cuda(tmp_path, *, initial_memory_mib=None):
-    first, runtime = _configured_gpu()
-    second = os.environ.get("HYPOLOOM_REAL_GPU_SECOND_UUID")
-    assert (
-        second
-        and second == second.strip()
-        and second.startswith("GPU-")
-        and second != first
-    )
-    authorized = (first, second)
+@contextmanager
+def _private_cuda_pool(tmp_path, authorized):
+    assert len(authorized) == len(set(authorized)) == 2
+    assert all(uuid.startswith("GPU-") and uuid == uuid.strip() for uuid in authorized)
     initial = observe_authorized_gpu_memory(authorized)
     assert {item.uuid for item in initial} == set(authorized)
     assert all(item.free_memory_mib >= 6144 for item in initial), initial
-    executable = _installed_claude()
     attribution = GpuAttributionSampler()
     pool = GpuPool(
         tmp_path / "pool",
@@ -501,14 +533,104 @@ def _exercise_shared_cuda(tmp_path, *, initial_memory_mib=None):
         sampler=lambda: CapacitySample(observe_authorized_gpu_memory(authorized)),
         attribution_sampler=attribution.pool_residents,
     )
-    socket = Path(tempfile.mkdtemp(prefix="hypoloom-g4-pool-")) / "pool.sock"
+    with tempfile.TemporaryDirectory(prefix="hypoloom-g4-pool-") as runtime_dir:
+        socket = Path(runtime_dir) / "pool.sock"
+        server = PoolServer(pool, socket)
+        try:
+            server.start()
+            yield pool, socket, PoolClient(socket, expected_server_uid=os.getuid())
+        finally:
+            server.close()
+        assert not socket.exists() and not server.thread.is_alive()
+
+
+def test_private_cuda_pool_requires_each_device_and_closes_its_socket(tmp_path, monkeypatch):
+    from hypoloom.compute_resources import GpuRuntimeObservation
+    from types import SimpleNamespace
+
+    uuids = ("GPU-00000000-0000-0000-0000-000000000001", "GPU-00000000-0000-0000-0000-000000000002")
+    free = [7000, 6143]
+    monkeypatch.setattr(sys.modules[__name__], "GpuAttributionSampler",
+                        lambda: SimpleNamespace(pool_residents=lambda *_: {}))
+    monkeypatch.setattr(sys.modules[__name__], "observe_authorized_gpu_memory",
+        lambda ids: tuple(GpuRuntimeObservation(uuid=u, total_memory_mib=8192, free_memory_mib=n,
+                    used_memory_mib=8192 - n, utilization_percent=0) for u, n in zip(ids, free)))
+    with pytest.raises(AssertionError):
+        with _private_cuda_pool(tmp_path, uuids):
+            pytest.fail("insufficient memory must prevent startup")
+    assert not (tmp_path / "pool").exists()
+    free[1] = 6144
+    with _private_cuda_pool(tmp_path, uuids) as (pool, socket, client):
+        assert socket.exists()
+        snapshot = client.request("snapshot", {})
+        assert {device["gpu_uuid"] for device in snapshot["devices"]} == set(uuids)
+        assert _rows(pool.database_path, "SELECT * FROM requests") == []
+    assert not socket.parent.exists()
+
+
+def _report_incomplete_samples(host, seen):
+    """Leave transient causes in pytest's captured output before the next sample replaces them."""
+    for attempt, devices in host.shared_gpu.owned_samples.items():
+        sampled_at = host.shared_gpu.sampled_at[attempt]
+        if seen.get(attempt) == sampled_at:
+            continue
+        seen[attempt] = sampled_at
+        for uuid, accumulator in devices.items():
+            summary = accumulator.summary
+            latest = summary["latest"]
+            if latest and not latest["complete"]:
+                print("Incomplete GPU sample", attempt, uuid, summary["sample_count"],
+                      latest["reason"], latest["duration_seconds"])
+
+
+def _release_failed_fixture(tmp_path, pool):
+    """Preserve a failed run's evidence, then release only its isolated pool."""
+    assert pool.root == tmp_path / "pool" and not pool.root.is_symlink()
+    rows = _rows(pool.database_path, "SELECT * FROM requests WHERE state <> 'RELEASED'")
+    if not rows:
+        return
+    (tmp_path / "failed-reservations.json").write_text(json.dumps(rows, indent=2))
+    assert all(row["uid"] == os.getuid() and row["run_id"] == _RUN_ID for row in rows)
+    assert all(row["process_group_id"] is None or pool.process_present(row["process_group_id"]) is False
+               for row in rows)
+    for row in sorted(rows, key=lambda item: item["state"] != "QUEUED"):
+        key = {field: row[field] for field in ("namespace", "run_id", "execution_id", "attempt_id")}
+        assert pool.handle(os.getuid(), "release", {"key": key})["state"] == "RELEASED"
+    assert audit_gpu_pool(pool.root)["ok"]
+
+
+def test_failed_temporary_pool_preserves_receipts_and_requires_absent_groups(tmp_path):
+    from hypoloom.compute_resources import GpuRuntimeObservation
+    uuid = "GPU-00000000-0000-0000-0000-000000000001"
+    card = GpuRuntimeObservation(uuid=uuid, total_memory_mib=8192, free_memory_mib=7000,
+                                 used_memory_mib=1192, utilization_percent=0)
+    present = True
+    pool = GpuPool(tmp_path / "pool", members={os.getuid(): (uuid,)}, reserve_memory_mib=512,
+                   sampler=lambda: CapacitySample((card,)), process_present=lambda _: present)
+    args = {"allowed_gpu_uuids": [uuid], "gpu_count": 1, "workload_memory_mib": 4608, "reserve_memory_mib": 512}
+    key = {"namespace": "plural", "run_id": _RUN_ID, "execution_id": "trial", "attempt_id": "attempt"}
+    uid = os.getuid()
+    assert pool.handle(uid, "reserve", dict(args, key=key))["state"] == "RESERVED"
+    assert pool.handle(uid, "activate", {"key": key, "process_group_id": 143})["state"] == "BOUND"
+    assert pool.handle(uid, "reserve", dict(args, key=dict(key, namespace="single")))["state"] == "QUEUED"
+    with pytest.raises(AssertionError):
+        _release_failed_fixture(tmp_path, pool)
+    present = False
+    _release_failed_fixture(tmp_path, pool)
+    assert sorted(row["state"] for row in json.loads((tmp_path / "failed-reservations.json").read_text())) == ["BOUND", "QUEUED"]
+    assert [row["state"] for row in _rows(pool.database_path, "SELECT * FROM requests")] == ["RELEASED"] * 2
+
+
+def _exercise_shared_cuda(tmp_path, *, initial_memory_mib=None):
+    first, runtime = _configured_gpu()
+    second = os.environ["HYPOLOOM_REAL_GPU_SECOND_UUID"]
+    authorized = (first, second)
+    executable = _installed_claude()
     entries, snapshots, admitted_targets, capacity_waits = [], [], [], []
     cleanup = ExitStack()
-    server = PoolServer(pool, socket)
-    cleanup.callback(server.close)
+    pool = None
     try:
-        server.start()
-        client = PoolClient(socket, expected_server_uid=os.getuid())
+        pool, socket, client = cleanup.enter_context(_private_cuda_pool(tmp_path, authorized))
         for name, uuids in (("plural", authorized), ("single", (first,))):
             root = tmp_path / name
             root.mkdir()
@@ -558,10 +680,12 @@ def _exercise_shared_cuda(tmp_path, *, initial_memory_mib=None):
                 )
             )
             assert created.status == "accepted", created
+        seen = defaultdict(dict)
         deadline, next_sample = time.monotonic() + 540, 0.0
         while time.monotonic() < deadline:
             for entry in entries:
                 entry["host"].tick()
+                _report_incomplete_samples(entry["host"], seen[entry["root"]])
                 assert not entry["scenario"].errors, entry["scenario"].errors
                 if initial_memory_mib is not None:
                     host = entry["host"]
@@ -669,7 +793,8 @@ def _exercise_shared_cuda(tmp_path, *, initial_memory_mib=None):
             )
             shutil.rmtree(target)
         assert all(not process_group_exists(group) for group in owned_groups)
-    assert not socket.exists() and not server.thread.is_alive()
+        if pool is not None and sys.exc_info()[0] is not None:
+            _release_failed_fixture(tmp_path, pool)
 
 
 @pytest.mark.parametrize("count", [1, 2])

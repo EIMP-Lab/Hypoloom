@@ -34,6 +34,13 @@ class _ManagerAudit:
             settings = {**experts.get("defaults", {}), **next((item for item in experts.get("experts", ()) if item.get("name", item.get("id")) == role["id"]), {})}
             self.maximum[role["id"]] = settings.get("max_hypotheses_per_round", product.get("methodology", {}).get("inner_loop", {}).get("max_hypotheses_per_round", 1))
         self.enabled = bool(product) and product.get("methodology", {}).get("graph_evolution", {}).get("enabled", True)
+        self.evidence_cycles = None
+        if "dynamic_workflow" in product.get("methodology", {}):
+            successes = {row["experiment_id"] for row in facts if row["fact_type"] == "CanonicalOutcomeAccepted"
+                         and payloads[str(row["fact_id"])]["outcome"] in {"SUCCESS", "CLEAN_REFUTATION"}}
+            self.evidence_cycles = {(value["role"], value["component_id"], value["expert_cycle"])
+                for row, value in self.transitions
+                if row["command_type"] == "CREATE_EXPERIMENT" and row["workflow_id"] in successes}
         self.git_cache = {}
         self.success_stop = shared_goal_stop(facts, payloads, transitions, workflow_version)
 
@@ -135,6 +142,9 @@ class _ManagerAudit:
         _need(isinstance(refs, list) and refs and all(isinstance(ref, str) for ref in refs) and len(set(refs)) == len(refs),
               "manager requires unique actual completed report references")
         reports = [self.report(ref, request, started) for ref in refs]
+        if self.evidence_cycles is not None:
+            _need(all((r["role"], r["component_id"], r["task_context"]["key"]["cycle"]) in self.evidence_cycles
+                      for r in reports), "manager triggered without a comparable result in the reported cycle")
         triggers = [(effect, value) for effect, value in self.transitions if effect["command_type"] == "REQUEST_RESEARCH_NODE"
             and effect["workflow_kind"] == "RUN" and effect["workflow_id"] == self.run_id
             and effect["revision"] == task["ordinal"] and any(effect["command_id"] == report["command_id"]
@@ -198,6 +208,9 @@ class _ManagerAudit:
                     or row["state"] != "CLOSED" or row["terminal_reason"] != "SUCCEEDED"):
                 continue
             key = request["task_context"]["key"]
+            if (self.evidence_cycles is not None
+                    and (request["role"], request["component_id"], key["cycle"]) not in self.evidence_cycles):
+                continue
             consumers = [item["started_at"] for other, item in self.attempts.items() if item["kind"] == "AGENT"
                 if (lambda req: req.get("role") == request["role"] and req.get("component_id") == request["component_id"]
                     and (req.get("command") == "SELF_EVOLVE" and req.get("task_context", {}).get("key", {}).get("cycle") == key["cycle"]

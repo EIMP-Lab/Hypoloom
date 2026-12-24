@@ -78,13 +78,13 @@ def test_native_mcp_handler_traceback_survives_retry_and_private_support_export(
     submissions = []
     evidence = {"paid_model": False, "gpu": False}
 
-    def fail_first_submit(attempt_id, tool, arguments):
+    def fail_first_submit(attempt_id, tool, arguments, *, capture_workspace=None):
         if tool == "submit_experiment":
             submissions.append({"attempt_id": attempt_id, "arguments": arguments})
             if len(submissions) == 1:
                 assert host.store.list_facts(_RUN, "ExperimentPreregistered") == ()
                 raise OSError(_MCP_FAILURE)
-        return handler(attempt_id, tool, arguments)
+        return handler(attempt_id, tool, arguments, capture_workspace=capture_workspace)
 
     monkeypatch.setattr(host, "handle_agent_tool", fail_first_submit)
     try:

@@ -137,7 +137,8 @@ class _CorrectionScenario:
             if len(self.requests) in {4, 5}:
                 feedback = next(block["text"] for message in reversed(document["messages"])
                     if message.get("role") == "user" for block in message.get("content", [])
-                    if block.get("type") == "text" and block.get("text", "").startswith("Stop hook feedback:"))
+                    if block.get("type") == "text" and block.get("text", "").startswith(
+                        ("Stop hook feedback:", "<system-reminder>\nStop hook blocking error from command:")))
                 assert "/typed_candidate" in feedback
                 assert "return one complete JSON object matching the full output schema" in feedback
                 self.feedback.append(feedback)

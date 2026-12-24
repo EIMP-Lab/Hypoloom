@@ -47,10 +47,11 @@ def test_normal_observation_keeps_validation_and_reported_billing_separate(
         model="stub-model", _stdout_file=io.BytesIO(_provider_ndjson(outer)), _stderr_file=io.BytesIO(),
         _output_validator=SimpleNamespace(snapshot=lambda: snapshot, close=lambda: None,
             accepted_text=accepted_text), tool_workspace=None,
-        _runtime_diagnostics=None, _provider_relay=None, pid=123, process_group_id=123, started_at=0,
+        _runtime_diagnostics=None, _provider_relay=None, _subscription_network=None, pid=123, process_group_id=123, started_at=0,
         _prompt_manifest=None, _session_usage_baseline=None,
     )
-    host = SimpleNamespace(kill_grace_seconds=0, _clock=lambda: 1, _finalize_resources=lambda _: None)
+    host = SimpleNamespace(_refresh_subscription_context=adapter.ClaudeAgentHost._refresh_subscription_context,
+        route=None, api_proxy=None, kill_grace_seconds=0, _clock=lambda: 1, _finalize_resources=lambda _: None)
     monkeypatch.setattr(adapter, "_bounded_wait", lambda *_: None)
     monkeypatch.setattr(adapter, "process_group_exists", lambda _: False)
     monkeypatch.setattr(adapter, "_stream_size", lambda stream: len(stream.getbuffer()))

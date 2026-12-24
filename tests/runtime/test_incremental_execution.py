@@ -10,8 +10,8 @@ import pytest
 from hypoloom.agent_aci import AgentACIError, WorkspaceArtifact, validate_experiment_submission
 from hypoloom.execution_reuse import prior_executions
 from hypoloom.oracle import Oracle
-from test_host_experiment_tools import execution, _until, _terminal
-from test_deferred_measurement_host import deferred_host
+from test_host_experiment_tools import execution as execution, _until, _terminal
+from test_deferred_measurement_host import deferred_host as deferred_host
 from hypoloom.expert_loop import ResearchNodeTask, ResearchNodeKind
 
 
@@ -82,7 +82,8 @@ def test_actual_host_failure_publication_and_partial_replacement(deferred_host, 
     root = host._outcome_publication(request.run_id, view["outcome"]["outcome_id"], view["outcome"]["artifact_id"])[1]
     assert json.loads((root / "raw/work_units/a/record.json").read_text())["reused_from"]["experiment_id"] == first["exp_id"]
     assert json.loads((root / "raw/work_units/b/record.json").read_text())["reused_from"] is None
-    logs = [host._experiment_tool_log(item["exp_id"]) for item in (first, second)]
+    logs = [host.handle_agent_tool(request.attempt_id, "get_experiment_log",
+        {"exp_id": item["exp_id"]})["tail_log"] for item in (first, second)]
     assert logs[0].count("ACTUAL_UNIT_EFFECT:a") == 1 and "ACTUAL_UNIT_EFFECT:a" not in logs[1]
     assert all(log.count("ACTUAL_UNIT_EFFECT:b") == 1 for log in logs)
     assert "REUSE_INPUT_READ_ONLY" in logs[1]

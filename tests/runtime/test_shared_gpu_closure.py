@@ -69,7 +69,10 @@ def test_shared_gpu_run_closes_collection_publication_and_independent_oracles(
                     temperature_c=65, sm_clock_mhz=1695))
     host.runner.complete = True
     create(host, runtime)
+    until(host, lambda: bool(specs(host)))
+    assert host._policy_snapshot(host.store.latest_transition("shared")).budget_exhausted
     _finish(host)
+    assert len(specs(host)) == 1
 
     executions = {fact["execution_id"] for fact in specs(host)}
     processes = [row for row in host.store.list_attempts()

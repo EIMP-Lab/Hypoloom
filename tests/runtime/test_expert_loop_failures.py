@@ -90,6 +90,7 @@ class _FailingNodeAgent:
         ):
             candidate = dict(response.typed_candidate or {})
             candidate["update_disposition"] = "REVISE_NEXT_CYCLE"
+            candidate.pop("termination_reason", None)
             return _redigest(replace(response, typed_candidate=candidate))
         return response
 
@@ -256,19 +257,17 @@ def test_permanent_cycle_report_failure_closes_without_rewriting_accepted_scienc
         }
         assert [row["payload"]["outcome"] for row in scientific_facts["CanonicalOutcomeAccepted"]] == ["SUCCESS"]
         assert [row["payload"]["assessment"] for row in scientific_facts["HypothesisAssessed"]] == ["SUPPORTED"]
+        processes = host.store.list_attempts(run_id=run_id, kind="PROCESS")
         if restart:
             host.close()
             host = WorkflowHost(state_root)
             host.agent = _InvalidCycleReportAgent(fail_self=fail_self)
             host.initialize()
-        # The only remaining work is bounded local control/report closure, not
-        # another experiment or another exhausted report retry loop.
-        for _ in range(60):
-            host.tick()
-            if host.store.latest_transition(run_id)["state"] in {"COMPLETED", "FAILED"}:
-                break
-            time.sleep(0.005)
+        # Preparing role views is asynchronous. Bound the wait by elapsed time and
+        # check the actual effects so extra polls cannot hide another experiment.
+        _drive(host, run_id)
         assert host.store.latest_transition(run_id)["state"] == "COMPLETED"
+        assert host.store.list_attempts(run_id=run_id, kind="PROCESS") == processes
         for kind, rows in scientific_facts.items():
             assert host.store.list_facts(run_id, kind) == rows
         reports = [row for row in host.store.list_attempts() if row["kind"] == "AGENT"

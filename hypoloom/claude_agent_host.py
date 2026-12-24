@@ -38,6 +38,7 @@ from .agent_aci import (
     WorkspaceArtifact,
     canonical_json,
     grounding_acceptance_request,
+    threshold_examples_required,
     hypothesis_update_current_assessment,
     request_digest,
     required_output_schema,
@@ -57,18 +58,19 @@ from .execution_workspace import (
     WorkspaceIntegrityError,
 )
 from .git_authoring_workspace import (
+    AuthoringByteLimitError,
     GitAuthoringIntegrityError,
     PreparedGitAuthoringWorkspace,
 )
 from .agent_sessions import STATELESS_SESSION_COMMANDS, PreparedSessionWorkspace
-from .full_cc_runtime import FULL_CC_PROFILE, draft_check_available, full_cc_argv, full_cc_environment, full_cc_instruction, host_tool_configuration, request_network_allowed, structured_output_validation_cap
+from .full_cc_runtime import FULL_CC_PROFILE, draft_check_available, full_cc_argv, full_cc_environment, full_cc_instruction, host_tool_configuration, proposal_submission, request_network_allowed, structured_output_validation_cap
 from .host_tools_server import AgentToolServer
 from .provider_relay import ProviderRelay
 from .runtime_diagnostics import RuntimeDiagnostics, ProviderDiagnosticWriter, record_host_exception
 from .network_proxy import AttemptNetworkProxy
 from .subscription_runtime import SubscriptionNetwork, SubscriptionProtocol
 from .native_output import NativeOutputValidator, decode_output
-from .verification_contract import compact_review, probe_repair_plan, review_edits_available, structured_submission as _structured_verifier_output, verdict_scoped_review
+from .verification_contract import compact_review, dynamic_review, probe_repair_plan, review_edits_available, structured_submission as _structured_verifier_output, verdict_scoped_review
 from .expert_loop import (
     AuxiliaryRequestKind,
     AuxiliaryTask,
@@ -670,11 +672,12 @@ class ProcessAgentHost:
             host_socket = None
             tool_scope, selected_tools = host_tool_configuration(request)
             if tool_scope is not None:
+                from .full_cc_runtime import submission_options
                 if host_tool_handler is None:
                     raise AgentHostError("node requires its scoped Host tool handler")
                 endpoint = AgentToolServer(endpoint_root / "tools.sock", request.attempt_id,
                     host_tool_handler, capture_workspace=tool_workspace.capture_workspace if tool_scope == "execution" and "get_submission_receipt" not in selected_tools else None,
-                    scope=tool_scope, tools=selected_tools, diagnostics=runtime_diagnostics,
+                    scope=tool_scope, tools=selected_tools, diagnostics=runtime_diagnostics, **submission_options(request),
                     max_request_bytes=max(4 * 1024 * 1024, request.budget.max_output_bytes * 2))
                 resources.callback(endpoint.close)
                 self._tool_servers[request.attempt_id] = endpoint
@@ -698,13 +701,16 @@ class ProcessAgentHost:
                 verdict_scoped_review=verdict_scoped_review(request),
                 probe_repair_plan=probe_repair_plan(request),
                 review_edits=review_edits_available(request),
+                dynamic_review=dynamic_review(request),
                 draft_check=draft_check_available(request),
+                proposal_submission=proposal_submission(request),
                 authoring_progress=(draft_check_available(request) or
                     request.schema_version >= 44 and verdict_scoped_review(request)),
                 soft_wall_seconds=request.budget.soft_wall_seconds,
                 invocation_wall_seconds=request.budget.wall_seconds,
                 acceptance_smoke=request.command.value == "GROUNDING" and grounding_acceptance_request(request),
                 semantic_examples=request.schema_version >= 43,
+                require_threshold_examples=threshold_examples_required(request),
                 measurement_examples_required=request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION,
                 seed_files=getattr(tool_workspace, "evaluator_seed_files", None),
                 measurement_smoke=request.command.value == "EXPERIMENT_DESIGN_IMPLEMENT" and _declared_measurement_request(request),
@@ -2527,6 +2533,13 @@ def _native_design_output_check(request: AgentRequest, workspace: AgentToolWorks
             from .reference_aliases import canonical_output, reference_aliases
             output = canonical_output(output, reference_aliases(request,
                 _output_schema(request, tool_workspace=True, reference_aliases=False)))
+        if request.schema_version >= 46:
+            from .dynamic_workflow import check_local_help
+            from .stage_progress import validate_stage_scope
+            draft = output["typed_candidate"]
+            validate_stage_scope(request, draft.get("evaluation_scope"), draft.get("execution_argv"),
+                                 (draft.get("measurement") or {}).get("parser_argv"))
+            check_local_help(request, draft.get("evaluation_scope"), draft.get("execution_argv"))
         artifacts = _capture_tool_workspace(workspace, max_bytes=request.budget.max_output_bytes,
             candidate=output["typed_candidate"])
         raw_bytes = sum(len(item.content_bytes()) for item in artifacts)
@@ -2538,6 +2551,9 @@ def _native_design_output_check(request: AgentRequest, workspace: AgentToolWorks
         }, description=f"candidate and encoded workspace (raw workspace {raw_bytes} bytes)")
     except (OSError, ValueError, WorkspaceIntegrityError, GitAuthoringIntegrityError) as exc:
         message = _bounded_text(str(exc), 2048).replace(str(workspace.worktree_root), "/workspace")
+        if not (isinstance(exc, AuthoringByteLimitError)
+                or isinstance(exc, AgentACIError) and exc.code == "output_too_large"):
+            raise ValueError(f"Implementation output check: {message}") from exc
         raise ValueError(f"Implementation output check: {message}. "
             f"The {request.budget.max_output_bytes}-byte output limit covers the complete response. "
             "Reduce the submitted sources or cumulative implementation.patch, including tracked and "
@@ -2561,7 +2577,10 @@ def _native_candidate_check(request: AgentRequest, workspace: PreparedSessionWor
     if request.schema_version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION and request.command in {
             AgentCommand.PROPOSE_HYPOTHESIS, AgentCommand.HYPOTHESIS_PROPOSAL}:
         def check_proposal(output):
+            from .agent_aci import validate_staged_proposal_draft
             candidate = output["typed_candidate"]
+            if validate_staged_proposal_draft(request, candidate):
+                return
             proposals = [item["candidate"] for item in candidate["hypotheses"]] if "hypotheses" in candidate else [candidate]
             for proposal in proposals:
                 if measurement := proposal.get("measurement"):
@@ -2571,7 +2590,7 @@ def _native_candidate_check(request: AgentRequest, workspace: PreparedSessionWor
         from .verification_contract import validate_review
         from .reference_aliases import canonical_output, reference_aliases
         aliases = reference_aliases(request, _output_schema(request, tool_workspace=True, reference_aliases=False))
-        return lambda output: validate_review(request, canonical_output(output, aliases)["typed_candidate"])
+        return lambda output: validate_review(request, canonical_output(output, aliases)["typed_candidate"], draft=True)
     if request.command is AgentCommand.ADJUDICATE and request.schema_version >= EXPLICIT_MEASUREMENT_ACI_SCHEMA_VERSION:
         return lambda output: validate_adjudication_candidate(request, output["typed_candidate"])
     if request.command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT:
@@ -3027,8 +3046,12 @@ def _output_schema(
                     _HYPOTHESIS_UPDATE_DISPOSITION_DESCRIPTION.replace("Debate/Leader-designated", "Debate-designated"))
             candidate_required.append("update_disposition")
         if request.command.value == "RESULT_ANALYSIS" and request.schema_version >= MULTICHAIN_ACI_SCHEMA_VERSION:
+            from .stage_progress import request_flow
             candidate_properties["iteration_disposition"] = {"enum": ["ITERATE", "COMPLETE"],
                 "description": "ITERATE requests a new scientific experiment for the same hypothesis and must cite its exact current accepted comparable outcome; it is not an operational repair or resource grant."}
+            if request_flow(request).get("stage_transition"):
+                candidate_properties["iteration_disposition"] = {"enum": ["COMPLETE"],
+                    "description": "Close this successful local stage. Advance through adjudication and a child hypothesis."}
             candidate_required.append("iteration_disposition")
         if request.command.value == "GRAPH_EVOLVE":
             from .manager_context import admit_graph_evolution
@@ -3100,7 +3123,12 @@ def _output_schema(
         # Reject [] and duplicates while the native correction loop is open.
         from .agent_aci import RESEARCH_RECOVERY_ACI_SCHEMA_VERSION
         if request.schema_version >= RESEARCH_RECOVERY_ACI_SCHEMA_VERSION:
-            properties["declared_effects"].update(minItems=1, maxItems=1)
+            if _structured_verifier_output(request) and not tool_workspace:
+                # The direct verifier schema must also work with CLI providers
+                # that reject array bounds. This effect is entirely Host-owned.
+                properties["declared_effects"]["const"] = [{"effect": effect}]
+            else:
+                properties["declared_effects"].update(minItems=1, maxItems=1)
         if request.command.value == "GROUNDING" and request.schema_version >= 16:
             properties["declared_effects"]["description"] = "Required top-level sibling of typed_candidate, never a field inside typed_candidate."
     if (
@@ -3304,6 +3332,28 @@ def _expert_required_method_family(request: AgentRequest) -> str | None:
     return value
 
 
+def _probe_review_view(request, ctx):
+    """Use the bound files for edits or the complete current streams for a final review."""
+    from .input_views import verification_focus
+    from .verification_contract import final_dynamic_review
+    if not final_dynamic_review(request, ctx):
+        if "dynamic_workflow" in ctx and (plan := probe_repair_plan(request)) and plan == ctx.get("probe_plan"):
+            files = plan.get("files")
+            if isinstance(files, dict) and files:
+                return {"current_probe_files": files}
+        return None
+    evidence = ctx["probe_evidence"]
+    observation = evidence["observation"]
+    attempt = ctx.get("probe_attempt_id")
+    if not (attempt and attempt == evidence.get("attempt_id") == observation.get("attempt_id")
+            and verification_focus(ctx)["result_matches_probe"]):
+        return None
+    streams = {key: observation.get(key) for key in ("stdout", "stderr")}
+    if all(isinstance(v, str) and observation.get(k + "_truncated") is False for k, v in streams.items()):
+        return {"current_probe_logs": streams} if any(streams.values()) else None
+    return None
+
+
 def _prompt(
     request: AgentRequest, *, tool_workspace: bool = False, git_authoring: bool = False,
     manifest: dict[str, object] | None = None,
@@ -3330,7 +3380,15 @@ def _prompt(
             instruction += (
                 "\nThe identical output schema is readable at /runtime/output-schema.json. "
                 "Use that file directly when inspecting fields; do not extract it from conversation logs.\n")
-        if compact_review(request) and tool_workspace:
+        if tool_workspace and proposal_submission(request):
+            instruction += (
+                "\nSerialize the complete response object with Python json.dump into /tmp/proposal.json. "
+                "Use the exact schema in /runtime/output-schema.json, including declared_effects. "
+                "Run python3 /runtime/native_output.py --prepare-proposal /tmp/proposal.json in Bash. "
+                "If rejected, correct the file and prepare again within the correction budget. "
+                'On success finish with exactly {"proposal_submitted":true}. Stop revalidates the saved response. '
+                "Do not transcribe the proposal a second time or invoke StructuredOutput.\n")
+        elif compact_review(request) and tool_workspace:
             instruction += (
                 "\nUse mcp__verifier-output__submit_review with the report fields in the tool schema. "
                 "The complete Stop schema is available at /runtime/output-schema.json. "
@@ -3397,6 +3455,101 @@ def _prompt(
                     inline_indices.add(index)
                 seen_content.add(content)
                 remaining -= size
+        if (request.command.value == "EXPERIMENT_EXECUTION"
+                and request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION):
+            # A large implementation patch can hide even a short design method.
+            # Use only leftover capacity, without dropping any selected facts.
+            for index, item in enumerate(request.input_artifacts):
+                if (index in inline_indices or index in response_views or not item.ref.endswith("--response")
+                        or item.content_bytes() in seen_content):
+                    continue
+                preview = prior_response_view(request, item)
+                if not preview or preview.get("command") != "EXPERIMENT_DESIGN_IMPLEMENT":
+                    continue
+                method = preview.get("typed_candidate", {}).get("method")
+                if not isinstance(method, str) or not method.strip():
+                    continue
+                excerpt = {k: v for k, v in preview.items() if k != "typed_candidate"}
+                excerpt["method"] = method
+                cost = len(canonical_json({"response_preview": excerpt}))
+                if cost <= remaining:
+                    response_views[index] = (excerpt, 0)
+                    remaining -= cost
+                    seen_content.add(item.content_bytes())
+        if (request.command.value in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION", "FINAL_REPORT"}
+                and request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION):
+            from .input_views import goal_check_preview, report_registration_preview
+            for index, item in enumerate(request.input_artifacts):
+                if index in inline_indices:
+                    continue
+                if request.command.value == "FINAL_REPORT":
+                    view = report_registration_preview(request, item)
+                elif item.ref == request.run_id + "--fact-goal":
+                    view = goal_check_preview(request, item)
+                else:
+                    continue
+                if view:
+                    cost = len(canonical_json({"reading_view": view}))
+                    if cost <= min(remaining, INLINE_MEMORY_BYTES):
+                        reading_views[index] = view
+                        remaining -= cost
+        if request.command.value == "VERIFY_IMPLEMENTATION":
+            # Keep the exact Profile instructions together. In the paged view a
+            # multiline requirement can otherwise be five or more reads away.
+            for index, view in reading_views.items():
+                item = request.input_artifacts[index]
+                if "start_here" not in view or not item.ref.endswith("--verification-context"):
+                    continue
+                requirements = json.loads(item.content_bytes()).get("implementation_requirements")
+                if requirements:
+                    expanded = {**view, "implementation_requirements": requirements}
+                    cost = len(canonical_json(expanded)) - len(canonical_json(view))
+                    if cost <= remaining:
+                        reading_views[index] = expanded
+                        remaining -= cost
+            if request.schema_version >= EFFICIENT_AGENT_ACI_SCHEMA_VERSION:
+                from .evaluator_examples import MEASUREMENT_CASES
+                from .input_views import PAGE_BYTES
+                for index, view in reading_views.items():
+                    item = request.input_artifacts[index]
+                    if (not item.ref.endswith("--implementation-source") or index in inline_indices
+                            or item.ref not in request.immutable_context_refs):
+                        continue
+                    sources = json.loads(item.content_bytes())
+                    if not isinstance(sources, dict) or MEASUREMENT_CASES not in sources:
+                        continue
+                    examples = {k: v for k, v in sources.items()
+                                if k == MEASUREMENT_CASES or k.startswith(("smoke/", "work/cases/"))}
+                    expanded = {**view, "measurement_examples": examples}
+                    cost = len(canonical_json(expanded)) - len(canonical_json(view))
+                    if cost <= min(remaining, PAGE_BYTES):
+                        reading_views[index] = expanded
+                        remaining -= cost
+                # Reserve space for Profile rules and scoring examples first.
+                for index, view in reading_views.items():
+                    item = request.input_artifacts[index]
+                    if ("start_here" not in view or not item.ref.endswith("--verification-context")
+                            or index in inline_indices or item.ref not in request.immutable_context_refs):
+                        continue
+                    ctx = json.loads(item.content_bytes())
+                    previews = []
+                    if "probe_evidence" in view and (preview := _probe_review_view(request, ctx)):
+                        previews.append(preview)
+                    # Keep the actual call and declared outputs together. Author notes
+                    # are evidence to inspect, and must not crowd out the repair source.
+                    if "dynamic_workflow" in ctx and ctx.get("entrypoint_smoke") and ctx.get("argv"):
+                        previews.append({"argv": ctx["argv"], "entrypoint_smoke": ctx["entrypoint_smoke"]})
+                        if ctx.get("implementation_description"):
+                            previews.append({"implementation_description": ctx["implementation_description"]})
+                    for preview in previews:
+                        expanded = {**view, **preview}
+                        cost = len(canonical_json(expanded)) - len(canonical_json(view))
+                        limit = PAGE_BYTES if "current_probe_files" in preview else INLINE_MEMORY_BYTES
+                        if cost <= min(remaining, limit):
+                            reading_views[index] = view = expanded
+                            remaining -= cost
+                        elif "entrypoint_smoke" in preview:
+                            break
         if manifest is not None:
             manifest["context_policy"] = policy
             savings = sum(saved for _, saved in response_views.values())
@@ -3611,10 +3764,21 @@ def _instruction(
             "uncertainty. Pruning is a control relation, not scientific refutation. Do not edit skills or state."
         )
     if request.command.value == "FINAL_REPORT":
+        from .agent_aci import _acceptance_config
+        from .profile_language import valid_language_tag
+
+        language = _acceptance_config(request).get("language_route", {}).get("output_language")
+        if valid_language_tag(language):
+            common = f"Write the final report narrative and summary in {language}. " + common
         return (
             "Invoke Skill hypoloom-grounding:final-report, then write the final research report from "
             "the supplied --final-report-context accepted facts, actual background and expert records. "
             "Read run_outcome for actual fact counts, started expert nodes and terminal failures. "
+            "When local_measurements is supplied the Host appends that table. Keep the narrative and summary "
+            "qualitative for staged LOCAL results. Cite each outcome without transcribing scores or percentages. "
+            "Only identify a control from the same experiment's preregistration and publication. "
+            "For replicate_reviews, note identical scores. Check learning and seed evidence before generalizing "
+            "beyond the tested configuration. Equal readings alone cannot establish training collapse. "
             "Generate statistical tables programmatically from process_attempts_by_status, "
             "process_attempts_by_returncode, process_attempts_by_evidence_scope, processes_completed and "
             "processes_cancelled_before_spawn; do not recount or retype totals in narrative prose. "
@@ -3624,7 +3788,14 @@ def _instruction(
             "outcome and explicitly qualify unverified parser-error interpretations. "
             "A null or omitted diagnostic means unavailable in these inputs, not absent from the full run. "
             "Read process_attempt_details and distinguish raw Process execution from accepted canonical "
-            "scientific evidence. Report a completed Process labelled raw_diagnostic_only as an unaccepted "
+            "scientific evidence. Separate implementation probes, verification blocks and insufficient_wall_time "
+            "skips from formal execution failures. Use run_outcome.fact_counts.ExperimentPreregistered for the "
+            "run-wide registered total, including experiments blocked before launch. For an insufficient_wall_time "
+            "skip compare estimated_runtime_seconds with remaining_process_budget_seconds. For each "
+            "submission_time_limits entry, only that request was refused before registration. Compare its estimate "
+            "with remaining_training_budget_seconds after the prelaunch allowance. Neither case launched a formal "
+            "Process for that attempt. Never report these remaining budgets as elapsed time. "
+            "Report a completed Process labelled raw_diagnostic_only as an unaccepted "
             "raw execution; integrity rejection does not erase that execution. gpu_device_monitored means "
             "only device sampling. Device samples and GPU grants do not prove GPU computation by this task. "
             "Describe task memory observations from resource_usage.owned_memory, preserving complete peak "
@@ -4247,7 +4418,7 @@ def _capture_tool_workspace(
             "authoring experiment.py must be one nonempty regular single-link file"
         )
     if metadata.st_size >= max_bytes:
-        raise GitAuthoringIntegrityError(
+        raise AuthoringByteLimitError(
             "authoring experiment.py leaves no bounded patch capacity"
         )
     source = source_path.read_bytes()

@@ -200,22 +200,26 @@ def test_redirect_to_host_private_network_is_rechecked_by_real_client(tmp_path, 
             proxy.close()
 
 
+def _assert_admission_refusal(path, status, body):
+    # Admission sends the refusal before reading any request. A client write
+    # can race with close even when the complete response is already queued.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(2)
+        stream.connect(str(path))
+        with http.client.HTTPResponse(stream) as response:
+            response.begin()
+            assert response.status == status
+            assert response.read() == body
+            assert response.will_close and stream.recv(1) == b""
+
+
 def test_connection_and_byte_limits_are_shared_and_visible(tmp_path):
     with _upstream() as (port, observed):
         transport = _Transport(port)
         proxy = _proxy(tmp_path, transport, max_connections=1)
         try:
             assert _request(proxy.socket_path, "http://example.org/")[0] == 200
-            # Connection admission rejects before reading an HTTP request. Read
-            # that response directly; writing after its close can raise EPIPE.
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(2)
-                stream.connect(str(proxy.socket_path))
-                response = http.client.HTTPResponse(stream)
-                response.begin()
-                assert response.status == 429
-                assert response.read() == b"network proxy connection limit exhausted\n"
-                assert response.will_close and stream.recv(1) == b""
+            _assert_admission_refusal(proxy.socket_path, 429, b"network proxy connection limit exhausted\n")
             assert transport.connections == [("example.org", 80, (PUBLIC,))]
             assert len(observed) == 1 and proxy._connections == 1
         finally:
@@ -293,8 +297,8 @@ def test_expired_endpoint_rejects_before_connect_and_close_does_not_replace_path
     transport = _Transport(1)
     proxy = _proxy(tmp_path, transport, deadline_at=time.monotonic() - 1)
     try:
-        assert _request(proxy.socket_path, "http://example.org/")[0] == 504
-        assert not transport.connections
+        _assert_admission_refusal(proxy.socket_path, 504, b"network proxy deadline expired or endpoint closed\n")
+        assert not transport.resolutions and not transport.connections
         with pytest.raises(FileExistsError):
             _proxy(tmp_path, transport)
     finally:

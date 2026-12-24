@@ -144,6 +144,11 @@ def _public_read_roots(
     return tuple(bindings), environment
 
 
+def submitted_source_path(argv, parser_files):
+    fallback = parser_files[0] if parser_files else "experiment.py"
+    return next((word[len("/input/"):] for word in argv if word.startswith("/input/")), fallback)
+
+
 def sandbox_command(argv, source_relative_path, python_executable):
     command = [python_executable if argv[0] == "python" else argv[0], *argv[1:]]
     if len(command) > 1 and command[1] == source_relative_path:

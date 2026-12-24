@@ -71,7 +71,7 @@ class _DesignRouter:
         self.design = design
         self.design_environment = dict(design_environment)
         self.design_model = design_model
-        self.routes = []
+        self.dispatches = []
         self.owners = {}
 
     def __getattr__(self, name):
@@ -82,7 +82,7 @@ class _DesignRouter:
         assert model == (self.design_model if selected else _MODEL)
         adapter = self.design if selected else self.local
         environment = self.design_environment if selected else provider_environment
-        self.routes.append({"attempt_id": request.attempt_id, "command": request.command.value,
+        self.dispatches.append({"attempt_id": request.attempt_id, "command": request.command.value,
                             "route": "design" if selected else "local", "model": model})
         handle = adapter.start(request, model=model, provider_environment=environment, **kwargs)
         self.owners[request.attempt_id] = adapter
@@ -298,7 +298,7 @@ def _run_probe(root, *, design_adapter=None, design_model=_MODEL, node_cost=Deci
         accepted = [(row, observed) for row, observed in designs if row["terminal_reason"] == "SUCCEEDED"]
         assert len(accepted) <= 1
         evidence["design_accepted"] = bool(accepted)
-        evidence["routes"] = router.routes
+        evidence["routes"] = router.dispatches
         evidence["design_attempts"] = [{"attempt_id": row["attempt_id"], "state": row["state"],
             "terminal_reason": row["terminal_reason"], "retry_class": observed.get("retry_class"),
             "session": observed.get("session"), "diagnostics": observed.get("diagnostics")}

@@ -52,8 +52,13 @@ class AdviceAgent(_LeaderCandidateAgent):
                 "summary": "A controlled measurement is available. Adopt, adapt or reject its implementation; test the declared evaluator before generalizing.",
                 "supporting_refs": [item.ref for item in request.input_artifacts if item.ref.endswith("--leader-context")]}))
         if request.command is AgentCommand.HYPOTHESIS_UPDATE:
-            result = with_output_digest(replace(result, typed_candidate={**result.typed_candidate,
-                "update_disposition": "REVISE_NEXT_CYCLE" if _cycle(request) < 3 else "TERMINATE_LINEAGE"}))
+            candidate = dict(result.typed_candidate)
+            if _cycle(request) < 3:
+                candidate["update_disposition"] = "REVISE_NEXT_CYCLE"
+                candidate.pop("termination_reason", None)
+            else:
+                candidate["update_disposition"] = "TERMINATE_LINEAGE"
+            result = with_output_digest(replace(result, typed_candidate=candidate))
         if request.command is AgentCommand.HYPOTHESIS_PROPOSAL and _cycle(request) > 1:
             candidate = copy.deepcopy(result.typed_candidate)
             treatment = dict(zip(_ROLES, ("Adopt the control", "Adapt the control", "Reject the proposed mechanism based on the local refutation")))[request.role]

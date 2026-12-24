@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from hypoloom.domain import normalize_metric_value
-from hypoloom.evaluator_examples import CASES, fixture_path, load_seed, prepare_seed
+from hypoloom.evaluator_examples import CASES, checked_seed_spec, fixture_path, load_seed, prepare_seed
 from hypoloom.native_output import parser_smoke
 from hypoloom.shared_acceptance import (SharedAcceptance, evaluate_shared_acceptance,
     normalize_goal_evaluation_observation, normalize_shared_observation)
@@ -95,9 +95,13 @@ def smoke(root, work, *, seed=None):
         source_root=root, test_root=work, seed_files=seed, timeout_seconds=15, max_bytes=65536)
 
 
-def test_paired_smoke_and_pinned_examples_catch_a_false_gate(tmp_path):
+@pytest.mark.parametrize("inline", [False, True])
+def test_paired_smoke_and_pinned_examples_catch_a_false_gate(tmp_path, inline):
     root = tmp_path / "acceptance"
     files = package()
+    if inline:
+        files = load_seed({"protocol": "complete-v1", "files": {k: v.decode() for k, v in files.items()}},
+                          tmp_path, "unused", 65536)
     prepare_seed(root, files)
     assert smoke(root, tmp_path)["error"] is None
     wrong = PARSER.replace(b"len(r['ids']) == 2", b"len(r['ids']) == 2 and r['cache'] == r['ids']")
@@ -108,6 +112,26 @@ def test_paired_smoke_and_pinned_examples_catch_a_false_gate(tmp_path):
     prepare_seed(root, files)
     (root / CASES).unlink()
     assert "seed/cache_only" in smoke(root, tmp_path, seed=files)["error"]
+
+
+def test_profile_seed_is_exclusively_inline_bounded_and_complete(tmp_path, monkeypatch):
+    files = {k: v.decode() for k, v in package().items()}
+    files["score.py"] += "# 语义校验\n"
+    size = sum(len(v.encode()) for v in files.values())
+    spec = {"protocol": "complete-v1", "files": files}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected external read"))
+    assert load_seed(spec, tmp_path, "unused", size) == {k: v.encode() for k, v in files.items()}
+    with pytest.raises(ValueError, match="budget"):
+        load_seed(spec, tmp_path, "unused", size - 1)
+    for key in (None, 1):
+        with pytest.raises(ValueError, match="UTF-8 text"):
+            checked_seed_spec({**spec, "files": {**files, key: "not a file name"}})
+    for bad in ({"path": "other"}, {"files": None}, {"files": []}, {"files": {}}, {"protocol": "wrong"},
+                {"files": {**files, "score.py": 0}}, {"files": {**files, "../stray": "text"}},
+                {"files": {**files, "unused": "text"}}, {"files": {**files, "score.py": ""}},
+                {"files": {k: v for k, v in files.items() if k != "smoke/samples.json"}}):
+        with pytest.raises(ValueError):
+            load_seed({**spec, **bad}, tmp_path, "unused", size + 200)
 
 
 def test_seed_reads_only_reviewed_git_blobs_with_exact_protocol_and_bounded_size(tmp_path):

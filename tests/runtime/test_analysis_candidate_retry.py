@@ -48,8 +48,12 @@ def _rejected(request, candidate):
 @pytest.mark.parametrize("version", [14, 17])
 @pytest.mark.parametrize("outcome", ["EXECUTION_FAILURE", "INTEGRITY_REJECTED", "INCONCLUSIVE"])
 def test_operational_iterate_choice_is_correctable_without_rewriting_outcome(version, outcome):
+    from hypoloom.full_cc_runtime import full_cc_instruction
     request = replace(_analysis_request(outcome), schema_version=version)
     original = request.to_dict()
+    prompt = full_cc_instruction(request)
+    assert "iteration_disposition=COMPLETE" in prompt and "--current-outcome" in prompt
+    assert "SUCCESS or CLEAN_REFUTATION" in prompt
     error = _rejected(request, _candidate(request))
     assert error.code == "invalid_iteration_candidate"
     assert "not operational repair" in error.message
@@ -168,7 +172,7 @@ class _OperationalAnalysisAgent(FakeAgent):
         if request.command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT:
             response = replace(response, proposed_workspace_artifacts=tuple(
                 WorkspaceArtifact.from_bytes(item.path, item.content_bytes() + (
-                    b'\nraise RuntimeError("analysis retry operational failure")\n'
+                    b'\nfrom pathlib import Path\nPath("missing-analysis-input.csv").read_bytes()\n'
                     if item.path == "experiment.py" else b""))
                 for item in response.proposed_workspace_artifacts))
         elif request.command is AgentCommand.RESULT_ANALYSIS:

@@ -78,6 +78,115 @@ def worker(root, target, *, module=None):
         capture_output=True, text=True, timeout=30)
 
 
+@pytest.fixture
+def subscription(batch_host, tmp_path, monkeypatch, request):
+    """Use a real current Host and absent credentials. No provider can be started."""
+    from hypoloom.agent_aci import CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
+    from hypoloom.domain import AgentCommand
+    from hypoloom.expert_loop import ResearchNodeTask
+    payload = json.loads(batch_host.store.inspect(
+        "SELECT request_json FROM workflow_commands WHERE command_id='create-batch'")[0]["request_json"])["payload"]
+    monkeypatch.setattr("hypoloom.workflow_host.EXPERT_LOOP_ACI_SCHEMA_VERSION", CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION)
+    settings = payload["research_contract"]["methodology"]["controls"]["product"]
+    settings["goal"]["stop_conditions"].pop("max_rounds_per_expert")
+    root = tmp_path / "subscription"
+    prepare_runtime_bundle(root)
+    launch = recovery.launch_binding(["serve", "--state-root", str(root), "--agent-adapter", "codex",
+        "--provider", "codex", "--auth-mode", "subscription", "--agent-config", str(tmp_path / "absent"),
+        "--exit-when-terminal"])
+    host = WorkflowHost(root, local_agent=batch_host.agent, host_launch=launch)
+    host.initialize()
+    try:
+        response = host.handle(ControlRequest(1, "create", 0, "CREATE_RUN", payload))
+        assert response.status == "accepted", response
+        finish = host._finish_fake_agent
+        def hold(request, raw):
+            if request.command is not AgentCommand.LITERATURE_REVIEW or not isinstance(request.task_context, ResearchNodeTask):
+                finish(request, raw)
+        monkeypatch.setattr(host, "_finish_fake_agent", hold)
+        _drive(host, lambda: len(host.store.list_attempts(state="OPEN")) >= 2, timeout=10)
+        if getattr(request, "param", None) == "pause":
+            from dataclasses import asdict
+            from hypoloom.participant_controls import ParticipantScope
+            revision = host.store.latest_transition("batch-host")["revision"]
+            reply = host.handle(ControlRequest(1, "pause", revision, "PAUSE",
+                {"run_id": "batch-host", "scope": asdict(ParticipantScope(None)), "reason": "research"}))
+            assert reply.status == "accepted", reply
+    finally:
+        host.close()
+    return root, recovery.read_target(root, "batch-host")
+
+
+@pytest.mark.parametrize("batch_host", ["proposal-peers"], indirect=True)
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_offline_subscription_closes_multiple_agents_without_research_or_report(subscription, interrupted):
+    root, target = subscription
+    run, revision = target["run_id"], target["revision"]
+    store = StateStore(root)
+    before = store.list_attempts()
+    active = {a["attempt_id"] for a in before if a["state"] == "OPEN"}
+    assert len(active) >= 2
+    selection = [f"{run}:{revision}"]
+    with pytest.raises(ValueError, match="original_environment_auth_unavailable"):
+        recovery.recovery_launch(target)
+    assert not recovery.review(dependencies(root, target), selection)["prepare_after_cleanup"]
+    reviewed = recovery.review(dependencies(root, target), retire_values=selection)
+    assert reviewed["prepare_after_cleanup"], reviewed
+    plan = reviewed["runs"][0]
+    assert plan["closure"] == "offline" and plan["missing_final_report_state"] == "CANCELLED"
+    for language in ("en", "zh-CN"):
+        pool = {"cancellation": reviewed}
+        summary = gpu_reserve_summary({"memory_budget": {"initial_workload_mib": 1024,
+            "initial_reserve_mib": 256, "reserve_percent": 0, "reserve_floor_mib": 256}, "pool": pool}, language)
+        assert "CANCELLED" in " ".join(summary) and "FAILED" not in " ".join(summary)
+    assert store.list_attempts() == before
+    if interrupted:
+        host = WorkflowHost(root)
+        host.store.initialize()
+        try:
+            assert host._cancel_run(closure.retirement_request(run, revision)).status == "accepted"
+        finally:
+            host.store.close()
+            host._projection_executor.shutdown(wait=True)
+    result = worker(root, target)
+    assert result.returncode == 0, result.stdout + result.stderr
+    closed = store.list_attempts()
+    assert len(closed) == len(before) and not store.list_attempts(state="OPEN")
+    assert {a["attempt_id"] for a in closed if a["terminal_reason"] == "LOST"} == active
+    assert store.latest_transition(run)["state"] == "CANCELLED"
+    assert recovery.read_target(root, run, revision, retire=True)["cancel_accepted"]
+    assert not store.list_facts(run, "GoalVerdictRecorded")
+    assert not store.list_attempts(kind="PROCESS")
+    assert worker(root, target).returncode == 0 and store.list_attempts() == closed
+    assert store.latest_transition(run)["revision"] == revision + 2
+    audit = Oracle(root / "state.sqlite", root / "artifacts").audit(run)
+    assert audit.ok and not audit.pending_effect_count and not audit.owned_process_residue
+
+
+@pytest.mark.parametrize("batch_host", ["proposal-peers"], indirect=True)
+@pytest.mark.parametrize("subscription", ["pause"], indirect=True)
+def test_offline_subscription_never_takes_over_a_pause(subscription):
+    root, target = subscription
+    before = (root / "state.sqlite").read_bytes()
+    assert not recovery.review(dependencies(root, target))["runs"][0]["available"]
+    assert worker(root, target).returncode != 0
+    assert (root / "state.sqlite").read_bytes() == before
+
+
+@pytest.mark.parametrize("batch_host", ["proposal-peers"], indirect=True)
+def test_subscription_closure_rejects_environment_api_and_changed_bundle(subscription):
+    root, target = subscription
+    args = target["launch"]["arguments"]
+    args[args.index("subscription")] = "api"
+    with pytest.raises(ValueError, match="original_environment_auth_unavailable"):
+        recovery.offline_review(target, target["revision"])
+    before = (root / "state.sqlite").read_bytes()
+    (root / "bundle/hypoloom/cli.py").write_text("# changed")
+    assert not recovery.review(dependencies(root, target))["runs"][0]["available"]
+    assert worker(root, target).returncode != 0
+    assert (root / "state.sqlite").read_bytes() == before
+
+
 @pytest.mark.parametrize("language", ["en", "zh-CN"])
 def test_offline_review_is_read_only_and_carries_distinct_authorization(stopped, language):
     root, target = stopped

@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -152,8 +153,8 @@ class _GpuScenario(_FinalReportHostScenario):
         return tuple(revised)
 
 
-def _gpu_payload(root, run_id, uuids, runtime, chains):
-    payload = _payload(root, run_id)
+def _gpu_payload(root, run_id, uuids, runtime, chains, *, mount=None):
+    payload = _payload(root, run_id, mount=mount)
     contract = payload["research_contract"]
     product = contract["methodology"]["controls"]["product"]
     product["experts"]["defaults"].update(max_hypotheses_per_round=len(chains), max_forks=6)
@@ -205,7 +206,8 @@ def _archived_cuda_stdout(artifact_root, attempt_id):
     return path, records[0]
 
 
-def _assert_closure(host, run_id, scenario, uuids, chains, queue, root, host_key, implementation_probes=0):
+def _assert_closure(host, run_id, scenario, uuids, chains, queue, root, host_key, implementation_probes=0,
+                    *, pooled=False):
     expected = {(chain, 1) for chain in chains} | {(chains[0], 2)}
     assert scenario.local_tests == set(scenario.execution_results) == expected
     attempts = host.store.list_attempts()
@@ -259,11 +261,19 @@ def _assert_closure(host, run_id, scenario, uuids, chains, queue, root, host_key
     assert second["analysis_attempt_id"] and second["iteration_of_experiment_id"]
     assert second["revision_of_outcome_id"] is None
     by_experiment = {row["experiment_id"]: row for row in processes}
+    if pooled:
+        grants = _check_pool_dispatches(host, run_id, uuids, probes, processes)
     specs = host.store.list_facts(run_id, "ExperimentPreregistered")
     cuda_records = []
     for spec in specs:
         contract = spec["payload"]["execution_contract"]
-        grant = contract["resource_grant"]
+        if pooled:
+            assert "resource_grant" not in contract
+            assert contract["resource_intent"]["allowed_gpu_uuids"] == sorted(uuids)
+            assert contract["resource_intent"]["gpu_count"] == len(uuids)
+            grant = grants[by_experiment[spec["experiment_id"]]["attempt_id"]]
+        else:
+            grant = contract["resource_grant"]
         selected = grant.get("gpu_uuids", [grant.get("gpu_uuid")])
         assert grant["kind"] == "GPU" and set(selected) == set(uuids)
         assert len(selected) == len(uuids)
@@ -335,15 +345,40 @@ def _assert_closure(host, run_id, scenario, uuids, chains, queue, root, host_key
         "native_provider": "local-scripted-only", "oracle_ok": audit.ok}, indent=2))
 
 
-def _run_native_gpu(root: Path, *, plural: bool, implementation_probes=0):
+def _check_pool_dispatches(host, run_id, uuids, probes, processes):
+    """Pool grants bind at dispatch. Check both verifier and formal Processes."""
+    dispatches = [json.loads(t["payload_json"]) for t in host.store.inspect(
+        "SELECT payload_json FROM workflow_transitions WHERE run_id=? AND workflow_kind='EXPERIMENT' "
+        "AND state='EXECUTING'", (run_id,))]
+    grants = {d["attempt_id"]: d["resource_grant"] for d in dispatches}
+    assert len(grants) == len(dispatches) == len(probes) + len(processes) == 4
+    for row in probes + processes:
+        grant = grants[row["attempt_id"]]
+        assert grant["kind"] == "GPU" and sorted(grant["gpu_uuids"]) == sorted(uuids)
+        usage = json.loads(row["observation_json"])["resource_usage"]
+        assert sorted(u["gpu_uuid"] for u in usage) == sorted(uuids)
+        for device in usage:
+            owned = device["owned_memory"]
+            assert owned["sample_count"] > 0 and owned["unknown_sample_count"] == 0
+            assert 0 < owned["peak"]["resident_bytes"] <= 1024**3
+    for process in processes:
+        probe, = (p for p in probes if p["experiment_id"] == process["experiment_id"])
+        assert probe["ended_at"] <= process["started_at"]
+    return grants
+
+
+def _run_native_gpu(root: Path, *, plural: bool, implementation_probes=0, pool_socket=None):
     first, runtime = _configured_gpu()
     uuids = (first,)
     if plural:
         second = os.environ.get("HYPOLOOM_REAL_GPU_SECOND_UUID")
         assert second and second == second.strip() and second.startswith("GPU-") and second != first
         uuids += (second,)
-    for uuid in uuids:
-        _assert_gpu_idle(uuid)
+    if pool_socket is None:
+        for uuid in uuids:
+            _assert_gpu_idle(uuid)
+    else:
+        assert plural and implementation_probes == 2
     executable = _installed_claude()
     chains = ("chain-a",) if plural else ("chain-a", "chain-b", "chain-c")
     scenario = _GpuScenario(root, chains, uuids)
@@ -357,9 +392,14 @@ def _run_native_gpu(root: Path, *, plural: bool, implementation_probes=0):
     host = None
     queue = []
     run_id = "native-g4-plural" if plural else "native-g4-queue"
+    target = tempfile.TemporaryDirectory(prefix="hypoloom-native-batch-target-", dir="/var/tmp")
     try:
-        host = _gpu_host(root, executable, f"http://127.0.0.1:{provider.server_port}", key, resources)
-        payload = _gpu_payload(root, run_id, uuids, runtime, chains)
+        if pool_socket is None:
+            host = _gpu_host(root, executable, f"http://127.0.0.1:{provider.server_port}", key, resources)
+        else:
+            from test_shared_gpu_native_g4 import _new_shared_host
+            host = _new_shared_host(root, executable, provider, key, resources, pool_socket, "verifier")
+        payload = _gpu_payload(root, run_id, uuids, runtime, chains, mount=Path(target.name))
         if implementation_probes:
             payload["research_contract"]["methodology"]["controls"]["product"]["experts"]["verifier"] = {"model": _MODEL}
         host.initialize()
@@ -380,7 +420,8 @@ def _run_native_gpu(root: Path, *, plural: bool, implementation_probes=0):
                 break
             time.sleep(0.02)
         assert host.store.latest_transition(run_id)["state"] == "COMPLETED", host.store.list_attempts()
-        _assert_closure(host, run_id, scenario, uuids, chains, queue, root, key, implementation_probes)
+        _assert_closure(host, run_id, scenario, uuids, chains, queue, root, key, implementation_probes,
+                        pooled=pool_socket is not None)
     finally:
         (root / "queue-observations.json").write_text(json.dumps(queue, indent=2))
         (root / "provider-requests.json").write_text(json.dumps(scenario.requests, indent=2))
@@ -390,8 +431,10 @@ def _run_native_gpu(root: Path, *, plural: bool, implementation_probes=0):
         provider.shutdown()
         provider.server_close()
         thread.join(timeout=5)
-    for uuid in uuids:
-        _assert_gpu_idle(uuid)
+        target.cleanup()
+    if pool_socket is None:
+        for uuid in uuids:
+            _assert_gpu_idle(uuid)
 
 
 @_NATIVE_GPU

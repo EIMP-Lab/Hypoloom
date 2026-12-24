@@ -332,6 +332,24 @@ def test_report_device_monitoring_does_not_invent_task_gpu_usage():
     assert detail["resource_usage"]["gpu_minimum_free_memory_mib"] == 50_901
 
 
+def test_report_distinguishes_probe_verification_and_time_skip():
+    from hypoloom.final_report import run_outcome_context
+    observations = [{"implementation_probe": True, "returncode": 0},
+                    {"synthetic_before_spawn": True, "failure_class": "implementation_not_verified",
+                     "implementation_verification": {"report": {"verdict": "inconclusive"}}},
+                    {"synthetic_before_spawn": True, "failure_class": "insufficient_wall_time",
+                     "estimated_runtime_seconds": 2700, "process_seconds": 2666}]
+    rows = [{"attempt_id": str(i), "kind": "PROCESS", "state": "CLOSED", "execution_id": str(i),
+             "terminal_reason": reason, "observation_json": json.dumps(data)}
+            for i, (reason, data) in enumerate(zip(("SUCCEEDED", "FAILED", "CANCELLED"), observations))]
+    probe, verification, skip = run_outcome_context([], rows, [])["process_attempt_details"]
+    assert probe["implementation_probe"] and probe["evidence_scope"] == "raw_diagnostic_only"
+    assert verification["verification_verdict"] == "inconclusive"
+    assert skip["failure_class"] == "insufficient_wall_time"
+    assert skip["estimated_runtime_seconds"] - skip["remaining_process_budget_seconds"] == 34
+    assert "process_seconds" not in skip
+
+
 @pytest.mark.parametrize("outcome_kind", ["SUCCESS", "CLEAN_REFUTATION"])
 def test_report_evidence_belongs_to_published_attempt_not_every_execution_retry(outcome_kind):
     from hypoloom.final_report import run_outcome_context

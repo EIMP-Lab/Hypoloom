@@ -29,6 +29,23 @@ def test_any_never_bypasses_mandatory_validity():
     assert not evaluate_shared_acceptance(declaration, {**raw, "checks": {"causal": False}})
 
 
+def test_required_threshold_examples_any_and_validity_reuse_existing_comparison():
+    from hypoloom.shared_acceptance import check_threshold_examples
+
+    declaration = SharedAcceptance.from_dict({**acceptance_dict(), "rule": "ANY"})
+    raw = {"measurements": {"alpha": "0.6674", "beta": "0.7305"}, "checks": {"causal": True}}
+    cases = {"positive": ({"measurements": {"alpha": "1", "beta": "0"}, "checks": {"causal": True}}, True),
+             "invalid": ({**raw, "checks": {"causal": False}}, False)}
+    with pytest.raises(SharedAcceptanceError, match="alpha.*beta"):
+        check_threshold_examples(declaration, cases)
+    check_threshold_examples(declaration, {**cases, "tied": (raw, False)})
+    assert not evaluate_shared_acceptance(declaration, raw)
+    inclusive = SharedAcceptance.from_dict({**acceptance_dict(),
+        "criteria": [{"name": "alpha", "operator": "GE", "target": "0.2"}]})
+    with pytest.raises(SharedAcceptanceError, match="strict"):
+        check_threshold_examples(inclusive, cases)
+
+
 def test_artifact_only_needs_no_invented_metric():
     declaration = SharedAcceptance.from_dict({**acceptance_dict(), "criteria": [{"name": "package_valid", "operator": "IS_TRUE"}], "validity_checks": []})
     assert evaluate_shared_acceptance(declaration, {"measurements": {}, "checks": {"package_valid": True}})

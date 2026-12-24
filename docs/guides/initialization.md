@@ -97,11 +97,12 @@ cancellation recovery and all pool requests are released. The exact
 `--pool-cancel-run RUN_ID:REVISION` choices appear in final review. Only Start now
 executes them: CANCEL is committed before Attempt recovery, followed by normal
 closure and, when required, the final report under the original API budget.
-For supported legacy runs without normal cancellation recovery, init instead
+For supported runs without normal cancellation recovery, init
 offers **Review offline closure** (`--pool-retire-run RUN_ID:REVISION`). This uses
 the original frozen lifecycle, preserves history and makes no model or GPU calls.
-An unavailable final report is recorded as a failure; the old run may end FAILED.
-This separate choice and its report limitation appear in the final review.
+The review shows the expected state for each run. Legacy ACI 29 runs can end
+FAILED when the final report is unavailable. Eligible ACI 51 subscription runs
+end CANCELLED without a final report. See [offline cancellation](runtime-recovery.md#offline-cancellation).
 
 After Start now, init waits up to five minutes for closure, rechecks ownership,
 prepares the pool and starts the same reviewed new run automatically. A remaining

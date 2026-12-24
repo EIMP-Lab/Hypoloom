@@ -149,7 +149,7 @@ def assert_candidate_patch_compiles(workspace: ExecutionWorkspace,
                     f"{exc.msg} (line {exc.lineno})"
                 ) from exc
 
-def check_submitted_measurement(declaration, files, *, max_bytes):
+def check_submitted_measurement(declaration, files, *, max_bytes, required_negative_case=None, local_negative_unit=None):
     """Exercise the actual captured parser and fixtures before its first durable submission."""
     import tempfile
     from .native_output import parser_smoke
@@ -157,7 +157,8 @@ def check_submitted_measurement(declaration, files, *, max_bytes):
     root = Path(tempfile.gettempdir())
     result = parser_smoke(json.dumps({"typed_candidate": {"measurement": declaration.to_dict()}}),
         source_root=root, test_root=root, declaration_key="measurement", captured_files=files,
-        timeout_seconds=15, max_bytes=max_bytes, measurement_examples_required=True)
+        timeout_seconds=15, max_bytes=max_bytes, measurement_examples_required=True,
+        required_negative_case=required_negative_case, local_negative_unit=local_negative_unit)
     if result["error"]:
         raise AgentACIError("invalid_candidate", "local measurement examples: " + result["error"])
 

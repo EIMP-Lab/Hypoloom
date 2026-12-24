@@ -70,7 +70,7 @@ class _ExecutionRouter(_DesignRouter):
         assert model == (self.design_model if selected else _MODEL)
         adapter = self.design if selected else self.local
         environment = self.design_environment if selected else provider_environment
-        self.routes.append({"attempt_id": request.attempt_id, "command": request.command.value,
+        self.dispatches.append({"attempt_id": request.attempt_id, "command": request.command.value,
                             "route": "execution" if selected else "local", "model": model})
         handle = adapter.start(request, model=model, provider_environment=environment, **kwargs)
         self.owners[request.attempt_id] = adapter
@@ -384,7 +384,7 @@ def _run_probe(root, *, execution_adapter=None, execution_model=_MODEL, node_cos
         assert payload == unchanged, "admitted configuration changed during execution repair"
         attempts = host.store.list_attempts()
         agents = [(row, json.loads(row["observation_json"])) for row in attempts if row["kind"] == "AGENT"]
-        evidence["routes"] = router.routes
+        evidence["routes"] = router.dispatches
         evidence["agent_count"] = len(agents)
         evidence["head"] = dict(host.store.latest_transition(run_id))
         evidence["open_attempt_ids"] = [row["attempt_id"] for row in attempts if row["state"] == "OPEN"]

@@ -7,6 +7,7 @@ tools. Read views are disposable; accepted commits and update worktrees persist.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -273,11 +274,13 @@ class ExpertPluginStore:
         if self.git is None:
             raise ValueError("native expert plugins require Git")
 
-    def _git(self, root: Path, *args: str, max_bytes: int = 4 * 1024 * 1024) -> bytes:
+    def _git(self, root: Path, *args: str, max_bytes: int = 4 * 1024 * 1024,
+             input_bytes: bytes | None = None) -> bytes:
         return _run_git(
             self.git,
             ("-C", str(root), *args),
             timeout_seconds=15,
+            input_bytes=input_bytes,
             max_output_bytes=max_bytes,
         )
 
@@ -386,22 +389,34 @@ class ExpertPluginStore:
         )
         files: dict[str, bytes] = {}
         executable_paths: set[str] = set()
-        remaining = max_bytes
+        blobs = []
         for record in filter(None, records):
             header, raw_name = record.split(b"\t", 1)
-            mode, kind, _identity = header.split()
+            mode, kind, identity = header.split()
             if kind != b"blob" or mode not in {b"100644", b"100755"}:
                 raise ValueError("plugin commit must contain only regular files")
             name = raw_name.decode("utf-8")
             if mode == b"100755":
                 executable_paths.add(name)
-            content = self._git(
-                root, "show", f"{commit}:{name}", max_bytes=max(1, remaining + 1)
-            )
-            remaining -= len(content)
+            blobs.append((name, identity))
+        # Use the tree's blob IDs, never worktree paths. Bound the batch including
+        # Git's per-object header and newline, then charge only content bytes.
+        framing = sum(len(oid) + len(b" blob \n\n") + len(str(max_bytes)) for _, oid in blobs)
+        data = io.BytesIO(self._git(root, "cat-file", "--batch", max_bytes=max_bytes + framing,
+                                   input_bytes=b"".join(oid + b"\n" for _, oid in blobs)))
+        remaining = max_bytes
+        for name, oid in blobs:
+            actual, kind, size = data.readline().split()
+            if actual != oid or kind != b"blob" or not size.isdigit():
+                raise ValueError("plugin object differs from its commit tree")
+            remaining -= int(size)
             if remaining < 0:
                 raise ValueError("plugin exceeds its admitted byte budget")
-            files[name] = content
+            files[name] = data.read(int(size))
+            if len(files[name]) != int(size) or data.read(1) != b"\n":
+                raise ValueError("truncated plugin object")
+        if data.read(1):
+            raise ValueError("unexpected plugin object")
         _validate(files, role, self.owner_kind)
         return files, executable_paths
 

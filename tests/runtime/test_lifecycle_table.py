@@ -111,22 +111,30 @@ def test_exact_workflow_core_stays_within_the_accepted_physical_loc_budget() -> 
     # budget fold (50) and evaluator case-format diagnostics (25).
     # ACI 45 uses 125 spare measurement-contract lines for Host admission (25),
     # verifier requirements and repair routing (50), and local examples (50).
-    allocations = {"domain": 950, "lifecycle": 400, "ports": 100,
-        "state_store": 450, "research_kernel": 750, "workflow_host": 5050, "institutional_controls": 100,
-        "verification": 400, "verification_contract": 550, "verification_probe": 400,
-        "engineering_memory": 100, "engineering_budget": 75, "input_views": 125,
+    # Transfer spare capacity within the same 27,200 Python lines. Include
+    # dynamic scheduling, stage/pause/quota control and report measurements
+    # (1,600 lines) alongside Host admission and independent verification.
+    # Keep every prior module and the 350-line SQL limit.
+    # Transfer 75 spare Host lines to the existing verifier and its runner
+    # for public call binding and draft guidance. Preserve the total.
+    allocations = {"domain": 950, "lifecycle": 400, "ports": 75,
+        "state_store": 475, "research_kernel": 575, "workflow_host": 5625, "institutional_controls": 100,
+        "verification": 550, "verification_contract": 1050, "verification_probe": 775,
+        "engineering_memory": 100, "engineering_budget": 75, "input_views": 250,
         "resource_controls": 225,
         "execution_reuse": 125,
-        "control_protocol": 300, "control_server": 250, "recovery": 100, "policy": 650,
-        "outcome_adapter": 850, "expert_loop": 1100,
-        "expert_batch": 700, "agent_sessions": 1125,
-        "expert_plugin": 700, "expert_memory": 275, "measurement_contract": 475, "profile_v4": 650,
-        "agent_budget": 700, "participant_controls": 250, "expert_interaction": 650,
-        "manager_context": 400, "interaction_host": 1200, "debate_host": 650, "evaluator_examples": 275, "profile_permissions": 150,
-        "session_archive": 400, "grounding_dialogue": 500,
-        "shared_acceptance": 325, "shared_acceptance_host": 125,
-        "compute_resources": 1200, "gpu_pool": 850, "shared_gpu_host": 500, "resource_recovery": 125,
-        "gpu_attribution": 800, "resource_experience": 625, "host_settings": 350, "provider_recovery": 150}
+        "control_protocol": 200, "control_server": 250, "recovery": 50, "policy": 475,
+        "outcome_adapter": 550, "expert_loop": 1100,
+        "expert_batch": 500, "agent_sessions": 1175,
+        "expert_plugin": 600, "expert_memory": 275, "measurement_contract": 325, "profile_v4": 625,
+        "agent_budget": 800, "participant_controls": 150, "expert_interaction": 650,
+        "manager_context": 75, "interaction_host": 675, "debate_host": 500, "evaluator_examples": 275, "profile_permissions": 75,
+        "session_archive": 275, "grounding_dialogue": 200,
+        "shared_acceptance": 250, "shared_acceptance_host": 150,
+        "compute_resources": 1250, "gpu_pool": 600, "shared_gpu_host": 450, "resource_recovery": 125,
+        "gpu_attribution": 575, "resource_experience": 525, "host_settings": 325, "provider_recovery": 200,
+        "dynamic_workflow": 550, "stage_progress": 425, "research_pause": 175,
+        "quota_control": 300, "report_measurements": 150}
     paths = tuple(f"hypoloom/{name}.py" for name in allocations
         if name not in {"expert_batch", "expert_plugin", "expert_memory", "measurement_contract", "expert_interaction", "interaction_host", "debate_host", "profile_permissions"}
         or (root / f"hypoloom/{name}.py").exists())

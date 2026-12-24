@@ -216,12 +216,15 @@ def test_image_transport_failure_waits_and_never_sends_second_text_message(tmp_p
 @pytest.mark.parametrize("language", ["zh-CN", "en"])
 def test_briefing_caption_accounts_separately_and_fits_photo_limit(language):
     view = observation(language=language)
+    view["events"] = [{"type": "experiment_failed", "payload": {"failure_stage": reason}}
+                      for reason in ("insufficient_wall_time", "implementation_verification", "formal_execution")]
     view["run_id"] = "run-" + "x" * 150
     event = due_briefing(view)
     text = briefing_text(event, chart_available=True)
     assert "123,456" in text and "2,000" in text and "9,000" in text
     assert "1,000" not in text and "125,456" not in text
     assert "1/3" in text
+    assert ("时间不足跳过 1" if language == "zh-CN" else "Skipped for lack of time 1") in text
     for label in (("支持 1", "已剪枝 1", "执行中 2") if language == "zh-CN" else ("SUPPORTED 1", "PRUNED 1", "EXECUTING 2")):
         assert label in text
     assert ("尚无判定" if language == "zh-CN" else "not assessed") in text

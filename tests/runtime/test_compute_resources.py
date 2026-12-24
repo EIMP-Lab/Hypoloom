@@ -164,7 +164,7 @@ def test_cpu_only_never_calls_inventory_and_auto_falls_back_to_cpu() -> None:
         "fixed_environment": {"CUDA_VISIBLE_DEVICES": ""},
     }
     assert resources.configuration == {
-        "compute_resources": "local-compute/8",
+        "compute_resources": "local-compute/9",
         "gpu_device_uuids": [],
         "gpu_runtime_prefix": None,
     }
@@ -512,6 +512,11 @@ def test_pressure_tracker_reports_only_a_sustained_breach() -> None:
         "gpu_latest_free_memory_mib": 2_500,
         "gpu_latest_used_memory_mib": GPU_A.total_memory_mib - 2_500,
         "gpu_latest_utilization_percent": 88,
+        "gpu_activity": {
+            "scope": "whole_device", "sample_span_seconds": 2.5, "max_poll_gap_seconds": pytest.approx(2.4),
+            "unavailable_samples": 0, "utilization_covered_seconds": 0.0, "mean_utilization_percent": None,
+            "power_covered_seconds": 0.0, "mean_power_mw": None,
+        },
         "sample_count": 3,
         "pressure_exceeded": True,
     }
@@ -603,7 +608,7 @@ def test_workspace_kwargs_freeze_uuid_index_runtime_and_exact_devices(tmp_path: 
         },
     }
     assert resources.configuration == {
-        "compute_resources": "local-compute/8",
+        "compute_resources": "local-compute/9",
         "gpu_device_uuids": [GPU_A.uuid],
         "gpu_runtime_prefix": str(runtime.resolve()),
     }

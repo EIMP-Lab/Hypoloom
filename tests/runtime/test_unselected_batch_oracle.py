@@ -103,6 +103,37 @@ def test_aci17_unselected_batch_revises_each_member_without_inventing_a_selectio
     assert vars(data) == before
 
 
+@pytest.mark.parametrize("extra", [
+    {"submission_time_limits": {"chain-1": {"estimated_runtime_seconds": 4500}}},
+    {"design_repairs": [{"chain": "chain-2", "attempt_id": "foreign", "check": {"check": "fake"}}]},
+])
+def test_equal_but_invented_batch_diagnostics_are_not_evidence(extra):
+    data = _successor()
+    for name in ("adjudicate", "next-synthesis"):
+        _replace_input(data.attempt_payloads[name]["request"], "--batch-context", lambda ctx: ctx.update(extra))
+    assert any(issue[0] == "batch_source_invalid" for issue in data.audit())
+
+
+def test_revision_and_update_accept_only_typed_own_batch_diagnostics():
+    from hypoloom.agent_aci import AgentACIError, _check_batch_context
+    _, context = _prior_cycle()
+    limit = dict(observed_at=1000, estimated_runtime_seconds=4500, process_seconds=4402,
+                 training_seconds=4231, prelaunch_seconds=171, submit_seconds=3802)
+    repair = dict(chain="chain-2", attempt_id="attempt", check={"check": "invalid_schema"})
+    _check_batch_context(dict(context, submission_time_limits={"chain-1": limit},
+                              design_repairs=[repair]), "prior batch context")
+    for extra in ({"unknown": True}, {"submission_time_limits": {}},
+                  {"submission_time_limits": {"peer": limit}},
+                  {"submission_time_limits": {"chain-1": dict(limit, observed_at=False)}},
+                  {"submission_time_limits": {"chain-1": dict(limit, training_seconds=4402)}},
+                  {"submission_time_limits": {"chain-1": dict(limit, estimated_runtime_seconds=4231)}},
+                  {"submission_time_limits": {"chain-1": dict(limit, additional=0)}},
+                  {"design_repairs": [dict(repair, chain="peer")]},
+                  {"design_repairs": [dict(repair, check={})]}):
+        with pytest.raises(AgentACIError):
+            _check_batch_context(dict(context, **extra), "prior batch context")
+
+
 @pytest.mark.parametrize('version', [14, 15, 16])
 def test_older_aci_does_not_admit_unselected_successor(version):
     assert any(issue[0] == 'batch_source_invalid' for issue in _successor(version).audit())

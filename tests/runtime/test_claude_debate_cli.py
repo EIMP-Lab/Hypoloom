@@ -38,7 +38,7 @@ def _research_request(participant, stage, *, synthesis=False, cycle=1, inputs=()
         expert_slot=scope.role, component_id=scope.component_id, cycle=cycle,
         chain=None if synthesis else scope.chain))
     if not synthesis:
-        inputs = (*inputs, _json_input(stage + "--batch-context", {
+        inputs = (*inputs, _json_input(task.command_id + "--batch-context", {
             "chains": {scope.chain: participant.hypothesis_id}}))
     request = replace(base, schema_version=version, run_id="run-1", role=scope.role, max_input_bytes=4 * 1024 * 1024,
         component_id=scope.component_id, task_context=task, command_id=task.command_id,

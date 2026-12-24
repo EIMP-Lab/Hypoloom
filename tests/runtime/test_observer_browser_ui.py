@@ -753,6 +753,9 @@ def test_browser_host_absence_dispatch_pause_and_terminal_labels(browser):
     page.wait("document.querySelector('#run-state').textContent.includes('HOST ABSENT (orphaned)')")
     page.evaluate("fixture.snapshot.overview.host_observation.availability='responded'; fixture.snapshot.status.dispatch_error={exception_type:'ValueError'}")
     page.wait("document.querySelector('#run-state').textContent.includes('DISPATCH PAUSED') && !document.querySelector('#run-state').textContent.includes('HOST ABSENT')")
+    page.evaluate("fixture.snapshot.status.dispatch_error=null; fixture.snapshot.status.request_errors=[{role:'expert-a',node_kind:'HYPOTHESIS_PROPOSAL',error_code:'invalid_schema'}]")
+    page.wait("document.querySelector('#run-state').textContent.includes('Blocked expert tasks 1') && !document.querySelector('#run-state').textContent.includes('DISPATCH PAUSED')")
+    page.wait("document.querySelector('#resource-wait-list').textContent.includes('expert-a · HYPOTHESIS_PROPOSAL · invalid_schema')")
     page.evaluate("fixture.snapshot.status.run_state='CANCELLED'")
     page.wait("document.querySelector('#run-state').textContent === 'CANCELLED'")
 
@@ -818,6 +821,36 @@ def test_stage_tokens_separate_inspection_review_and_pending_usage(browser, lang
               else ["Reported", "Reserved", "pre-model 7", "over target 2"])
     assert all(label in text for label in (*labels, "1M", "2M"))
     assert page.evaluate("document.querySelector('.stage-token-table td[colspan]').colSpan") == 6
+
+
+def test_browser_dynamic_budget_distinguishes_blocks_and_closeout(browser):
+    page = browser
+    page.evaluate("""fixture.snapshot.status.run_state='ACTIVE';
+        fixture.snapshot.components[0].research_progress={
+          results:{measured:0, verification:1, formal_failed:0, cancelled:0, time_limited:1},
+          last_skip:{experiment_id:"late-sample", estimated_runtime_seconds:2700, process_seconds:2666},
+          last_failure:{experiment_id:"blocked-sample", stage:"implementation_verification"}};
+        fixture.snapshot.status.workflow_budget={formal:0,max_experiments:2,submissions:7,max_submissions:12,
+          reserved:0,blocked:7,changes_required:3,unverified:4,time_limited:1,closeout_seconds:900,report_seconds:300};
+        fixture.snapshot.overview.remaining_seconds=900; fixture.snapshot.status.run_revision+=1""")
+    page.click("#refresh-workbench")
+    page.wait("document.querySelector('#total-experiments').textContent.includes('Finishing admitted work')")
+    assert "Changes required 3 · insufficient evidence 4" in page.text("#total-experiments")
+    assert page.text("#total-experiments strong") == "0 / 2"
+    assert "late-sample · estimated 2700s · available 2666s" in page.text("body")
+    assert "Last verification block · blocked-sample" in page.text("body")
+    page.click("#language-toggle")
+    page.wait("document.querySelector('#total-experiments').textContent.includes('正在收尾')")
+    assert "需修改实现 3 · 证据不足 4" in page.text("#total-experiments")
+    assert "时间不足，启动前跳过 1" in page.text("#total-experiments")
+    assert "late-sample · 预计 2700 秒 · 可用 2666 秒" in page.text("body")
+    page.evaluate("fixture.snapshot.overview.remaining_seconds=300; fixture.snapshot.status.run_revision+=1")
+    page.click("#refresh-workbench")
+    page.wait("document.querySelector('#total-experiments').textContent.includes('已进入最终报告预留时段')")
+    page.evaluate("fixture.snapshot.status.run_state='COMPLETED'; fixture.snapshot.status.run_revision+=1")
+    page.click("#refresh-workbench")
+    page.wait("!document.querySelector('#total-experiments').textContent.includes('已进入最终报告预留时段')")
+    assert "需修改实现 3 · 证据不足 4" in page.text("#total-experiments")
 
 
 def test_browser_run_hud_uses_observed_totals_without_reserves_or_filtering(browser, tmp_path):

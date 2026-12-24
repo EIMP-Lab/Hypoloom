@@ -65,12 +65,16 @@ def test_native_stop_rejects_unfinished_work_then_accepts_terminal_experiment(ex
 @pytest.mark.parametrize("cap", [1, 3])
 def test_latest_replacement_and_dispatch_pause_do_not_look_completed(execution, tmp_path, cap):
     host, request, arguments = execution
-    failing = [WorkspaceArtifact.from_bytes(item["path"], b"raise RuntimeError('repair-me')\n# result.json\n"
+    # Missing input fails in the admitted Process. An unconditional raise stops at preflight.
+    program = b"from pathlib import Path\nPath('result.json').write_bytes(Path('repair-me.json').read_bytes())\n"
+    failing = [WorkspaceArtifact.from_bytes(item["path"], program
         if item["path"] == "experiment.py" else WorkspaceArtifact.from_dict(item).content_bytes()).to_dict()
         for item in arguments["workspace_files"]]
     first = host.handle_agent_tool(request.attempt_id, "submit_experiment", {**arguments, "workspace_files": failing})
     _until(host, lambda: host.store.latest_transition(first["exp_id"])["state"] == "TERMINAL"
            and bool(host.store.list_facts(request.run_id, "EvidenceLinked")))
+    result = host.handle_agent_tool(request.attempt_id, "wait_experiment", {"exp_id": first["exp_id"]})
+    assert result["outcome"]["outcome"] == "EXECUTION_FAILURE" and "repair-me.json" in result["tail_log"]
     second = host.handle_agent_tool(request.attempt_id, "submit_experiment",
         {**arguments, "replaces_experiment_id": first["exp_id"]})
     host.dispatch_errors[request.run_id] = {"code": "test_dispatch_pause"}

@@ -25,6 +25,8 @@ def test_final_report_names_native_skill_and_exact_input_files_without_losing_so
     assert "process_attempts_by_status" in prompt["instruction"]
     assert "omitted_by_outcome" in prompt["instruction"]
     assert "numeric sentinel alone" in prompt["instruction"]
+    assert "remaining_process_budget_seconds" in prompt["instruction"]
+    assert "remaining_training_budget_seconds" in prompt["instruction"]
     assert "reserved_tokens" in prompt["instruction"]
     assert "Reservations are not measured usage" in prompt["instruction"]
     assert "Read/Write/Edit/Glob/Grep/Bash/Skill" in prompt["instruction"]

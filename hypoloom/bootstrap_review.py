@@ -77,6 +77,11 @@ def gpu_reserve_summary(gpu, language="en"):
         for run in pool.get("cancellation", {}).get("runs", []):
             if run["selected"]:
                 if run.get("closure") == "offline":
+                    if run.get("missing_final_report_state") == "CANCELLED":
+                        identity = f"{run['run_id']}:{run['revision']}"
+                        lines.append((f"启动前使用原冻结 Host 离线取消 {identity}，预计结束于 CANCELLED。保留已有证据，不补写最终报告，不调用模型或 GPU。确认收尾后再准备共享池。" if zh else
+                                      f"Cancel {identity} offline through its frozen Host before startup. Expect CANCELLED. Keep existing evidence without generating a final report or using a model or GPU. Pool preparation waits for closure."))
+                        continue
                     lines.append((f"启动前离线收尾旧运行：{run['run_id']}，审阅版本 {run.get('revision')}；状态 {run.get('status', run.get('reason'))}。使用原冻结生命周期保留证据，不发起模型或 GPU 工作；缺少最终报告如实记为失败，运行可能以 FAILED 结束。init 等待收尾并自动继续池准备。" if zh else
                                   f"Offline closure before startup: {run['run_id']}, reviewed revision {run.get('revision')}; {run.get('status', run.get('reason'))}. Use its original frozen lifecycle and preserve evidence, without model or GPU work. An unavailable final report is recorded as a failure; the run may end FAILED. Init waits for closure, then continues pool preparation automatically."))
                     continue

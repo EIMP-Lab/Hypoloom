@@ -724,6 +724,8 @@ def result_analysis_inputs(
     publisher: Any,
     run_id: str,
     task: ResearchNodeTask,
+    *,
+    dynamic_workflow=None,
 ) -> tuple[EmbeddedInput, ...]:
     """Project the exact evaluated experiment named by one Result Analysis key."""
     key = task.key
@@ -799,6 +801,17 @@ def result_analysis_inputs(
     measurement = spec["payload"].get("measurement")
     if measurement is not None:
         result_paths.update("raw/" + path for path in measurement["raw_artifacts"])
+        if (dynamic_workflow is not None and measurement.get("evidence")
+                and (binding or {}).get("scope", "LOCAL") == "LOCAL"
+                and outcome["payload"]["outcome"] in {"SUCCESS", "CLEAN_REFUTATION"}):
+            from .report_measurements import staged_readings
+            _, _, _, review = staged_readings(spec["payload"], outcome["payload"], root)
+            if review:
+                dynamic_workflow["replicate_review"] = review
+                dynamic_workflow["review_guidance"] = (
+                    "Identical readings can arise from rounding or deterministic behavior. Inspect learning curves, "
+                    "prediction diversity, seed handling and actual sample versus formal settings. Preserve the "
+                    "recorded result. Limit conclusions to the tested configuration if learning is uncertain.")
     source_attempt_id = spec.get("payload", {}).get(
         "execution_contract", {}
     ).get("source_agent_attempt_id")
@@ -1140,8 +1153,8 @@ __all__ = [
 
 
 def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
-                   component_id: str, role: str, method_family_id: str | None) -> tuple[EmbeddedInput, ...]:
-    """Build expert inputs from the Host's existing accepted facts and bindings."""
+                   component_id: str, role: str, method_family_id: str | None) -> tuple[EmbeddedInput, ...] | None:
+    """Return no inputs if an optional successor closed while waiting for dispatch."""
     import uuid
     from .candidate_validation import component_result_contract
     from .compute_resources import ComputeCapabilities
@@ -1176,9 +1189,10 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
             "protocol_catalog": contract_document["protocols"],
             "delivery_contracts": contract_document.get("delivery_contracts", {}),
             "goal": contract_document["goal"], "grounding_scope": "role-neutral"}
-        seed = contract_document["methodology"].get("controls", {}).get("product", {}).get("goal", {}).get("evaluator_seed")
-        if seed:
-            config["evaluator_seed"] = seed
+        goal_controls = contract_document["methodology"].get("controls", {}).get("product", {}).get("goal", {})
+        for name in ("evaluator_seed", "require_threshold_examples"):
+            if goal_controls.get(name):
+                config[name] = goal_controls[name]
         config_ref = f"{run_id}--grounding-config"
     else:
         config = {"execution": dict(host._run_config(run_id))["execution"],
@@ -1200,11 +1214,19 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
         if version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION and task.key.node_kind is ResearchNodeKind.HYPOTHESIS_UPDATE:
             config["remaining_experiments"] = host._experiment_allowances(run_id, role)
         if host._batch_enabled(run_id):
+            from .dynamic_workflow import decision_context, settings
+            if settings(contract_document) is not None and (task.key.node_kind in {
+                    ResearchNodeKind.HYPOTHESIS_PROPOSAL, ResearchNodeKind.EXPERIMENT_DESIGN_IMPLEMENT,
+                    ResearchNodeKind.EXPERIMENT_EXECUTION, ResearchNodeKind.RESULT_ANALYSIS, ResearchNodeKind.HYPOTHESIS_UPDATE}
+                    or task.key.node_kind is ResearchNodeKind.LITERATURE_REVIEW and task.key.cycle > 1):
+                config["dynamic_workflow"] = decision_context(host, contract_document, task)
             config["inner_loop_limits"] = batch_limits(contract_document, role, schema_version=version)
             if version >= 30:
                 from .execution_budget import research_round_budget
                 config["research_budget"] = research_round_budget(task, config["inner_loop_limits"])
             config["effective_max_forks"] = host._effective_batch_forks(run_id, role)
+            if config.get("dynamic_workflow", {}).get("stage_transition", {}).get("literature_attempt_id"):
+                config["effective_max_forks"] = min(config["effective_max_forks"], 1)
             if task.key.node_kind is ResearchNodeKind.HYPOTHESIS_PROPOSAL:
                 history = host._batch_history(run_id, component_id, role)
                 config["exploration_progress"] = history.exploration_progress(host._active_expert_chains(run_id, role))
@@ -1263,7 +1285,8 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
                 if lineage.chain is not None:
                     parent_hypothesis_id = history.hypothesis(lineage.cycle, lineage.chain)["payload"]["parent_hypothesis_id"]
                 elif len(history.batches) < lineage.cycle and selected is None and directed is None:
-                    if not host._unselected_batch_revision_ready(run_id, component_id, role): raise OperationalHalt("unselected revision controls are not closed")
+                    if not host._unselected_batch_revision_recorded(run_id, component_id, role): raise OperationalHalt("unselected revision controls are not closed")
+                    if host._batch_control_closed(run_id, component_id, role): return None
                     context, _, _ = host._batch_context(run_id, component_id, role, lineage.cycle - 1)
                     inputs.append(EmbeddedInput.from_bytes(f"{task.command_id}--batch-context", "application/json", canonical_json(context)))
             else:
@@ -1301,8 +1324,9 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
                         raise OperationalHalt("Debate restart literature source differs from its authorized original cycle")
                     inputs.append(EmbeddedInput.from_bytes(source["attempt_id"] + "--response", "application/json", canonical_json(observation["response"])))
                 else:
+                    reused = config.get("dynamic_workflow", {}).get("stage_transition", {}).get("literature_attempt_id")
                     prior_keys.append(ResearchNodeKey(run_id=run_id, component_id=component_id,
-                        expert_slot=role, cycle=lineage.cycle,
+                        expert_slot=role, cycle=lineage.cycle - 1 if reused else lineage.cycle,
                         node_kind=ResearchNodeKind.LITERATURE_REVIEW))
             elif lineage.subkind is ResearchNodeSubkind.SYNTHESIS:
                 prior_keys.extend((ResearchNodeKey(run_id=run_id, component_id=component_id,
@@ -1338,8 +1362,11 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
                     canonical_json({"iteration_of_experiment_id": outcome["experiment_id"], "analysis_attempt_id": accepted["attempt_id"]}))))
     result_analysis = isinstance(task, ResearchNodeTask) and task.key.node_kind is ResearchNodeKind.RESULT_ANALYSIS
     if result_analysis:
-        try: inputs.extend(result_analysis_inputs(host.store, host.publisher, run_id, task))
+        flow = config.get("dynamic_workflow")
+        try: inputs.extend(result_analysis_inputs(host.store, host.publisher, run_id, task, dynamic_workflow=flow))
         except ValueError as exc: raise OperationalHalt(str(exc)) from exc
+        if flow and "replicate_review" in flow:
+            inputs[1] = EmbeddedInput.from_bytes(config_ref, "application/json", canonical_json(config))
     relevant = ({component_id} if result_analysis else {component_id, *(str(value) for value in component.dependencies)}); fact_inputs = [EmbeddedInput.from_bytes(str(row["fact_id"]), "application/json",
         canonical_json({"fact_id": row["fact_id"], "fact_type": row["fact_type"], "payload": row["payload"]}))
         for row in host.store.list_facts(run_id)
@@ -1422,6 +1449,9 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
             "method_family_id": method_family_id}
         if component.deferred_measurement:
             measure = host._hypothesis_measurement(run_id, component_id, role, task.key.cycle, chain=task.key.chain)
+            if measure and measure.evidence:
+                from .dynamic_workflow import plan_observations
+                plan_observations(config.get("dynamic_workflow"), measure.evidence)
             config["required_experiment_spec"].update({"measurement": None if measure is None else measure.to_dict(),
                 "metric": None if measure is None else measure.to_dict()["metric"], "workspace_artifacts": ["implementation.patch", *(() if measure is None else measure.parser_files)],
                 "deferred_measurement": True})
@@ -1480,8 +1510,13 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
             update = ResearchNodeTask(key=replace(task.key, node_kind=ResearchNodeKind.HYPOTHESIS_UPDATE))
             failure_input = host._expert_failure_input(run_id, update) if host._batch_enabled(run_id) else None
             inputs.append(host._expert_response_input(update) if failure_input is None else failure_input)
-    return tuple(inputs) + (leader_inputs + host.interaction.guidance_inputs(run_id, task) + host.interaction.debate.promotion_inputs(run_id, task) + host.interaction.debate.planning_inputs(run_id, task)
+    package = tuple(inputs) + (leader_inputs + host.interaction.guidance_inputs(run_id, task) + host.interaction.debate.promotion_inputs(run_id, task) + host.interaction.debate.planning_inputs(run_id, task)
         if isinstance(task, ResearchNodeTask) and host._batch_enabled(run_id) else ())
+    if (isinstance(task, ResearchNodeTask) and task.key.node_kind is ResearchNodeKind.EXPERIMENT_DESIGN_IMPLEMENT
+            and (progress := config.get("dynamic_workflow", {}).get("stage_transition"))):
+        from .stage_progress import parent_sources
+        package += parent_sources(host, task, progress, package)
+    return package
 
 
 def select_interaction_facts(rows: Iterable[Mapping[str, Any]], *, hypothesis_ids: Iterable[str],

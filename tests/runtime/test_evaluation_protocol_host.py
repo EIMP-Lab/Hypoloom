@@ -39,17 +39,23 @@ class ScopedAgent(SharedAcceptanceAgent):
             assert "evaluation_only_roots" not in config["execution"]
             assert config["execution"]["formal_goal_inputs"] == ["/hypoloom-evaluation/1"]
             files = {f.path: f.content_bytes() for f in response.proposed_workspace_artifacts}
-            files["experiment.sh"] += (b'cat /hypoloom-evaluation/1 > raw.json || exit 14\n'
+            files["experiment.sh"] += (b'if [ "$1" != "--probe" ]; then cat /hypoloom-evaluation/1 > raw.json || exit 14; fi\n'
                 if self.scope == "GOAL" else b'test ! -e /hypoloom-evaluation/1 || exit 15\n')
             return with_output_digest(replace(response, proposed_workspace_artifacts=tuple(
                 WorkspaceArtifact.from_bytes(k, v) for k, v in sorted(files.items()))))
         if request.command is AgentCommand.VERIFY_IMPLEMENTATION and response.typed_candidate["probe"]:
             report = dict(response.typed_candidate)
             probe = report["probe"]
+            probe["checks"].append({"id": "paired_control", "kind": "assertion", "required": True,
+                "purpose": "Compare both timing arms without evaluation inputs",
+                "basis": "The fixture runs three paired trials with a fixed control."})
             probe["files"]["verification/probe.py"] = ("from hypoloom_probe import check\n"
                 "from pathlib import Path\nimport os\nwith check('fixture') as c:\n"
                 " c.true(not Path('/hypoloom-evaluation/1').exists())\n"
-                " c.true('hypoloom-evaluation' not in os.environ['HYPOLOOM_READ_ROOTS'])\n")
+                " c.true('hypoloom-evaluation' not in os.environ['HYPOLOOM_READ_ROOTS'])\n"
+                "import subprocess\nwith check('paired_control') as c:\n"
+                " subprocess.run(['/bin/sh', '/input/experiment.sh', '--probe'], check=True)\n"
+                " c.equal(Path('timings.csv').read_text().splitlines(), ['10,8', '10,9', '10,100'])\n")
             return with_output_digest(replace(response, typed_candidate=report))
         return response
 
@@ -112,7 +118,8 @@ def test_prior_to_and_after_preregistration_with_actual_processes(tmp_path, scop
         assert not (output / "held.json").exists()
 
 
-def test_profile_admission_checks_new_scope_and_pinned_seed(tmp_path):
+@pytest.mark.parametrize("inline", [False, True])
+def test_profile_admission_checks_new_scope_and_pinned_seed(tmp_path, inline):
     from tests.test_evaluation_protocol import package
     from hypoloom.evaluator_examples import prepare_seed
     profile, target, data = _materialize_expert_loop_pilot_v3(tmp_path)
@@ -124,6 +131,8 @@ def test_profile_admission_checks_new_scope_and_pinned_seed(tmp_path):
                     "user.email=test@example.invalid", "commit", "-qm", "examples"], check=True)
     settings = documents()
     spec = {"path": "reference", "protocol": "complete-v1"}
+    if inline:
+        spec = {"protocol": "complete-v1", "files": {k: v.decode() for k, v in package().items()}}
     settings["goal"].update(evaluation="grounding", evaluator_seed=spec)
     settings["methodology"]["runtime"]["target_repo"] = str(target)
     settings["safety"].update(allow_read_paths=[str(data)], evaluation_only_read_paths=[str(held)])
@@ -134,6 +143,7 @@ def test_profile_admission_checks_new_scope_and_pinned_seed(tmp_path):
     result = admit()
     assert result.admitted, result.to_dict()
     payload = result.create_run_payload
+    assert payload["research_contract"]["methodology"]["controls"]["product"]["goal"]["evaluator_seed"] == spec
     assert payload["execution"]["read_roots"] == [str(data)]
     assert result.to_dict()["resource_visibility"]["formal_goal_only"] == [{"host": str(held), "sandbox": "/hypoloom-evaluation/1"}]
     assert load_seed(spec, **payload["execution"]["target"], max_bytes=65536) == package()
@@ -146,6 +156,10 @@ def test_profile_admission_checks_new_scope_and_pinned_seed(tmp_path):
         "goal": {"evaluation": {"mode": "grounding"}}, "evaluator_seed": spec}).encode())
         if item.ref.endswith("--grounding-config") else item for item in request.input_artifacts)
     request = replace(request, schema_version=43, input_artifacts=inputs)
+    from hypoloom.full_cc_runtime import full_cc_instruction
+    guidance = full_cc_instruction(request)
+    assert "/acceptance/acceptance.json" in guidance and "predictions.json" not in guidance
+    assert "preserve the supplied raw_artifacts" in guidance
     workspace = _manager(tmp_path).prepare(request, bind_clean_git_target(target))
     try:
         assert workspace.evaluator_seed_files == package()

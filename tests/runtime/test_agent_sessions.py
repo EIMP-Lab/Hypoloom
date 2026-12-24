@@ -34,6 +34,38 @@ def _request(command: AgentCommand, attempt: str) -> AgentRequest:
     return replace(default_request(command), attempt_id=attempt)
 
 
+@pytest.mark.parametrize("damage", ["extra", "changed", "link", "undeclared"])
+def test_recovery_revalidates_only_the_admitted_shared_evaluator(tmp_path, damage):
+    from tests.runtime.test_shared_acceptance import acceptance_dict
+
+    manager = _manager(tmp_path)
+    source = WorkspaceArtifact.from_bytes("parse_goal.py", b"print(1)")
+    inputs = (EmbeddedInput.from_bytes("run--expert-config", "application/json",
+                    b'{"goal":{"evaluation":{"mode":"grounding"}}}'),
+              EmbeddedInput.from_bytes("run--shared-acceptance", "application/json",
+                    json.dumps({"acceptance": acceptance_dict(), "files": [source.to_dict()]}).encode()))
+    request = replace(_request(AgentCommand.LITERATURE_REVIEW, "shared"), schema_version=51,
+                      input_artifacts=inputs)
+    workspace = manager.prepare(request, None)
+    directory = workspace.acceptance_root
+    assert directory == workspace.input_root / "shared-acceptance"
+    _transcript(workspace, "in flight")
+    workspace.cleanup()
+    recovered = manager.prepare(request, None, recovering=True, admitted_binding=workspace.binding)
+    assert recovered.finish_node()["transcript"]
+    recovered.cleanup()
+    if damage == "extra":
+        (directory / "extra.py").write_bytes(b"extra")
+    elif damage == "changed":
+        (directory / source.path).write_bytes(b"print(2)")
+    elif damage == "link":
+        (directory / "nested").symlink_to(tmp_path, target_is_directory=True)
+    else:
+        request = replace(request, input_artifacts=())
+    with pytest.raises(GitAuthoringIntegrityError, match="inventory|evaluator"):
+        manager.prepare(request, None, recovering=True, admitted_binding=workspace.binding)
+
+
 def test_reading_pages_are_materialized_and_checked_on_retry(tmp_path):
     from hypoloom.input_views import input_views
     request = replace(_request(AgentCommand.VERIFY_IMPLEMENTATION, "readable"), schema_version=38,
@@ -359,6 +391,22 @@ def test_stateless_judge_retry_starts_fresh_and_preserves_failed_transcript(tmp_
         assert archive.read_bytes() == prior
     finally:
         retry.cleanup()
+
+
+def test_bound_session_evidence_keeps_failed_archive_and_requires_transcript_on_success(tmp_path):
+    from hypoloom.agent_sessions import finish_session_evidence
+
+    request = _request(AgentCommand.GROUNDING, "attempt-grounding")
+    workspace = _manager(tmp_path).prepare(request, None)
+    missing = finish_session_evidence(request, workspace, successful=True)
+    assert "complete archived transcript" in missing["session_error"]
+    assert missing["session"]["transcript_missing"] is True
+    path = workspace.session_root / f"{workspace.binding['session_id']}.jsonl"
+    path.write_text('{"sessionId":"foreign-chain","message":"foreign"}\n')
+    failed = finish_session_evidence(request, workspace)
+    assert "another chain" in failed["session_error"]
+    assert failed["session"]["commit"] == missing["session"]["commit"]
+    assert failed["session"]["transcript"] is None
 
 
 def test_session_archive_rejects_foreign_identity_and_preserves_partial_tail(

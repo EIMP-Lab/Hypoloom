@@ -265,11 +265,14 @@ class _InteractionAudit:
                 effect, event = prior[-1]
                 interval = settings.get("min_interval_seconds", 0)
                 available = not interval or report["ended_at"] >= _time(effect["created_at"]) + interval
-                minimum = settings.get("min_new_outcomes", 0)
-                if minimum:
-                    new = {item["fact_id"] for item in self.fact_rows if item["fact_type"] == "CanonicalOutcomeAccepted"
-                        and _time(effect["created_at"]) < _time(item["created_at"]) <= report["ended_at"]}
-                    available = available and len(new) >= minimum
+            dynamic = "dynamic_workflow" in self.product.get("methodology", {})
+            minimum = max(int(dynamic), settings.get("min_new_outcomes", 0))
+            if minimum and (prior or dynamic):
+                new = {item["fact_id"] for item in self.fact_rows if item["fact_type"] == "CanonicalOutcomeAccepted"
+                    and (not dynamic or self.facts[str(item["fact_id"])]["outcome"] in {"SUCCESS", "CLEAN_REFUTATION"})
+                    and _time(item["created_at"]) <= report["ended_at"]
+                    and (not prior or _time(prior[-1][0]["created_at"]) < _time(item["created_at"]))}
+                available = available and len(new) >= minimum
             if available:
                 expected.append("debate")
         _need(context["allowed_actions"] == expected, "Observer enabled/closing actions differ from its actual controls")

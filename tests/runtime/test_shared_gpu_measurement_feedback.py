@@ -114,6 +114,14 @@ def _running(host, submitted):
     return spec, host.running[process["attempt_id"]]
 
 
+def _sample(host, handle):
+    # A tick can finish dispatch's control slice before it gets to another Process poll.
+    attempt_id = handle.request.attempt_id
+    previous = host.shared_gpu.sampled_at.get(attempt_id)
+    _until(host, lambda: host.shared_gpu.sampled_at.get(attempt_id) != previous
+           and bool(host.shared_gpu.owned_samples.get(attempt_id)))
+
+
 def _close(host, submitted, handle, *, success=False, arguments=None, malformed_result=False):
     if success:
         # Decode literal fixture output; do not execute its GPU-shaped source.
@@ -181,7 +189,7 @@ def test_measured_success_releases_initial_budget_and_dispatches_in_previously_i
     first = host.handle_agent_tool(request.attempt_id, "submit_experiment", arguments)
     original, handle = _running(host, first)
     assert original["payload"]["execution_contract"]["resource_intent"]["workload_memory_mib"] == 8192
-    host.tick()
+    _sample(host, handle)
     # The synthetic workload exits successfully and has complete owned samples.
     # A malformed result permits a packaging repair of that same workload.
     process, observation = _close(host, first, handle, success=True, arguments=arguments, malformed_result=True)
@@ -198,7 +206,7 @@ def test_measured_success_releases_initial_budget_and_dispatches_in_previously_i
     assert intent["reserve_memory_mib"] == 4096
     _, _, source, _ = host._submission_source(frozen["payload"]["execution_contract"]["source_submit_command_id"])
     assert source["arguments"]["resource_estimate"]["measurement_attempt_ids"] == [process["attempt_id"]]
-    host.tick()
+    _sample(host, handle)
     _, completed = _close(host, repair, handle, success=True, arguments=arguments)
     assert completed["resource_usage"]["gpu_uuid"] == GPU_A.uuid
     with monkeypatch.context() as scoped:
@@ -219,7 +227,7 @@ def _first_failure(execution, shared_pool, monkeypatch, *, complete=True):
     first = host.handle_agent_tool(request.attempt_id, "submit_experiment", arguments)
     spec, handle = _running(host, first)
     free[GPU_A.uuid] = 5000  # Own16GiB now fits within the sampled device-used amount.
-    host.tick()
+    _sample(host, handle)
     assert handle.request.attempt_id in host.shared_gpu.owned_samples
     process, observation = _close(host, first, handle)
     assert observation["resource_usage"]["gpu_uuid"] == GPU_A.uuid
@@ -291,7 +299,7 @@ def test_measured_failure_changes_repair_budget_and_device_but_not_exact_replay(
     free.update({GPU_A.uuid: 12000, GPU_B.uuid: 22000, GPU_C.uuid: 1000})
     measurement["mib"] = 17000
     _, handle = _running(host, repair)
-    host.tick()
+    _sample(host, handle)
     repaired, repaired_observation = _close(
         host, repair, handle, success=True, arguments=arguments
     )
@@ -422,10 +430,10 @@ def test_partial_process_peak_guides_next_estimate_without_becoming_calibration(
     first = host.handle_agent_tool(request.attempt_id, "submit_experiment", arguments)
     original, handle = _running(host, first)
     free[GPU_A.uuid] = 5000
-    host.tick()
+    _sample(host, handle)
     measurement["complete"] = False
     host.shared_gpu.sampled_at.clear()
-    host.tick()
+    _sample(host, handle)
     process, _ = _close(host, first, handle)
     _until(host, lambda: bool(host.store.list_facts(request.run_id, "EvidenceLinked")))
     before = host.store.inspect("SELECT * FROM workflow_commands")
@@ -461,7 +469,7 @@ def test_partial_process_peak_guides_next_estimate_without_becoming_calibration(
     assert repaired_spec["payload"]["execution_contract"]["resource_intent"]["workload_memory_mib"] == 20032
     measurement["complete"] = True
     host.shared_gpu.sampled_at.clear()
-    host.tick()
+    _sample(host, repaired_handle)
     _close(host, repair, repaired_handle, success=True, arguments=proposal)
     with monkeypatch.context() as replay:
         replay.setattr(host.shared_gpu, "resolve_arguments", lambda *a: pytest.fail("replay reselected memory history"))
@@ -473,9 +481,19 @@ def test_partial_process_peak_guides_next_estimate_without_becoming_calibration(
     assert report.ok, report.to_dict()
 
 
+@pytest.mark.parametrize("sliced", [False, True])
 def test_wrong_workload_and_owner_scope_cannot_reuse_measurement(
-    execution, shared_pool, monkeypatch
+    execution, shared_pool, monkeypatch, sliced
 ):
+    if sliced:
+        start = _MeasuredRunner.start
+
+        def dispatch(self, *args, **kwargs):
+            handle = start(self, *args, **kwargs)
+            execution[0]._tick_deadline = 0
+            return handle
+
+        monkeypatch.setattr(_MeasuredRunner, "start", dispatch)
     host, request, arguments, _, _, first, _, process, _ = _first_failure(
         execution, shared_pool, monkeypatch
     )

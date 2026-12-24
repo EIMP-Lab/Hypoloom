@@ -16,6 +16,7 @@ import test_multigpu_mcp_host as multigpu
 from test_host_experiment_tools import _until
 from test_multigpu_resources import GPU_A, GPU_B, GPU_C
 from test_gpu_host_recovery import _DeterministicRunner
+from test_dynamic_workflow import block_first_review, dynamic_execution as dynamic_execution
 
 execution = host_tools.execution
 configured_gpu_host = multigpu.configured_gpu_host
@@ -46,6 +47,40 @@ def shared_pool(configured_gpu_host, tmp_path, monkeypatch):
         yield free, observe
     finally:
         server.close()
+
+
+def test_blocked_revision_needs_a_different_resource_plan_to_reuse_identical_code(
+    request, shared_pool, monkeypatch
+):
+    from hypoloom.agent_aci import AgentACIError, CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
+    from test_execution_handoff import handoff
+
+    monkeypatch.setattr("hypoloom.workflow_host.EXPERT_LOOP_ACI_SCHEMA_VERSION",
+                        CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION)
+    host, author, arguments = request.getfixturevalue("dynamic_execution")
+    monkeypatch.setattr(host.compute_resources, "_observation_provider", shared_pool[1])
+    block_first_review(host, monkeypatch)
+    arguments = {**arguments, "candidate": {**arguments["candidate"], "resource_preference": "GPU_REQUIRED"}, "gpus": 1}
+    first = host.handle_agent_tool(author.attempt_id, "submit_experiment", arguments)["exp_id"]
+    host._finish_fake_agent(author, handoff(author, first))
+    _until(host, lambda: bool(host.local_execution_agents))
+    resumed, = host.local_execution_agents.values()
+    host.local_execution_agents.clear()
+    before = host._workflow_budget(author.run_id)
+    assert before["blocked"] == before["submissions"] == 1 and before["reserved"] == 0
+
+    revision = {**arguments, "replaces_experiment_id": first, "description": "Revised estimate.",
+                "resource_estimate": {"workload": {"phase": "screen"}, "peak_memory_mib": 8000,
+                                      "basis": "Same as the initial floor."}}
+    with pytest.raises(AgentACIError, match="already stopped"):
+        host.handle_agent_tool(resumed.attempt_id, "submit_experiment", revision)
+    assert host._workflow_budget(author.run_id) == before
+
+    revision["resource_estimate"].update(peak_memory_mib=12000, basis="Revised capacity requirement.")
+    second = host.handle_agent_tool(resumed.attempt_id, "submit_experiment", revision)
+    assert host.handle_agent_tool(resumed.attempt_id, "submit_experiment", revision) == second
+    assert host._workflow_budget(author.run_id)["revisions"] == 1
+    assert Oracle(host.store.database_path, host.publisher.root).audit(author.run_id).ok
 
 
 @pytest.mark.parametrize("prestart_failure", [False, True])

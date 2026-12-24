@@ -181,6 +181,23 @@ def test_resolved_node_settings_are_actual_frozen_config_not_live_profile():
     assert request_node_runtime(()) == {}
 
 
+def test_threshold_examples_only_for_explicit_grounding_controls():
+    from hypoloom.profile_v4 import validate_product_settings
+
+    source = documents()
+    assert "require_threshold_examples" not in project_profile_v4(**source).settings["goal"]
+    source["goal"]["require_threshold_examples"] = True
+    assert project_profile_v4(**source).issues
+    source["goal"]["evaluation"] = "grounding"
+    projected = project_profile_v4(**source)
+    assert not projected.issues
+    assert validate_product_settings(projected.settings)["goal"]["require_threshold_examples"] is True
+    corrupted = copy.deepcopy(projected.settings)
+    corrupted["goal"]["require_threshold_examples"] = 1
+    with pytest.raises(ValueError, match="require_threshold_examples"):
+        validate_product_settings(corrupted)
+
+
 def test_design_vocabulary_is_preserved_and_null_metric_is_explicitly_deferred():
     source = documents()
     before = copy.deepcopy(source)

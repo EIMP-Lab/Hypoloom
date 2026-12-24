@@ -1,5 +1,213 @@
 # Current Hypoloom development state
 
+- December 22, [dynamic research reporting](../guides/dynamic-workflow.md).
+  Check `synthetic_before_spawn` in result analysis. A later hypothesis
+  update cannot infer formal launch from `EXECUTION_FAILURE` alone. Keep
+  the run-wide preregistration count separate from a refused submission.
+
+- December 22, [construction checks](../guides/implementation-verification.md#compare-every-trained-arm).
+  Profiles can opt into `hypoloom_probe.observe_configurations` to compare
+  each replayed call with a separate stopped construction. Verify the
+  selected paths and fields independently. An arm-to-arm comparison alone
+  misses a change confined to the formal settings.
+
+- December 22, [dev trial quota](../guides/dynamic-workflow.md#run-an-authorized-dev-trial).
+  The weekly minimum defaults to 30%. An explicitly approved percentage is
+  local to the invocation. Probe again at launch and reject missing weekly
+  data, empty windows and expired readings independently of the percentage.
+
+- December 22, [shared CUDA qualification](../qualification.md#g4-shared-cuda-loops).
+  Use a range of live free-memory readings for the cold queue fixture.
+  For a departing external client, require a stable pair and revalidate all
+  original process metadata in the same time budget. Preserve failed pool
+  records before releasing abandoned private fixture reservations.
+
+- December 21, [staged scoring](../guides/dynamic-workflow.md).
+  Before freezing a LOCAL hypothesis, check its development metric against
+  the reserved test criterion. Repeat the guard on active submissions before
+  probes. Keep historical exchanges readable. Verify both scoring paths.
+  Public refreshes and private views can overlap on two projection workers.
+  Each retains its per-run guard. See the [blocked refresh test](../../tests/runtime/test_observer_projection_performance.py).
+  For proxy admission refusals, [read the full response](../../tests/runtime/test_network_proxy.py)
+  before assuming any client write can succeed.
+
+- December 21, [timeouts during provider backoff](../guides/dynamic-workflow.md).
+  A pending verifier can outlast the reserved report window. Once research
+  time expires, close idle submissions through the existing prelaunch timeout.
+  Record expired follow-up tasks locally. Keep the final report on its own
+  deadline and honor the provider wait for any live call. See the scoped and
+  global recovery cases in [dynamic recovery](../../tests/runtime/test_dynamic_recovery.py).
+
+- December 21, [verifier sample inputs](../guides/implementation-verification.md).
+  Show the admitted command and smoke declaration together when they fit
+  after repair material. Look up file names in the declaration. Distinguish
+  the Host output file from the replay directory and the real call arguments.
+  An undeclared literal in a direct assignment gets native draft feedback.
+  Keep real sample fits. For each trained arm, `observe_calls` with
+  `stop_before=True` exposes bound inputs at the first fit on the separate
+  construction path. Interrupted calls cannot satisfy a required return.
+  Keep the offline review of captured reports unchanged.
+
+- December 21, [workflow transition timing](../../tests/runtime/test_state_transactions.py).
+  The writer records UTC microseconds on new transitions after checking
+  for replay. SQLite's default milliseconds could place a failure before
+  the source Attempt ended. Keep the exact Oracle comparisons and retain
+  the original time on replay.
+
+- December 22, [verifier examples](../guides/implementation-verification.md).
+  Profile v4 bound public calls support plain `probe_example` text with a
+  4,096 byte total. Keep it in the existing requirements. Only the
+  verifier's submitted probe can produce observations. A check can list
+  `exclude_probe_symbols` to reject direct reuse of model helpers in the
+  reference calculation across all Python probe files. Review indirect uses.
+
+- December 22, [blocked revisions](../guides/dynamic-workflow.md). When
+  only the resource estimate changes, compare the planned grant or intent
+  with the admitted predecessor before spending another submission.
+
+- December 21, [LOCAL examples and independent checks](../guides/implementation-verification.md).
+  Live readings can legitimately miss the target. Keep predeclared answers
+  separate from experiment outputs. Staged authoring catches conflicting
+  paths and help-only scripts. Bound verifier drafts flag self-comparisons,
+  empty loss checks and explicit empty public inputs. Verify frozen inference
+  through real reloads, zero fits and scored batches. Check each training
+  history on trained arms. Corrections preserve independent coverage diagnostics.
+  Repair reviews include the current source when it fits, retain the approved
+  plan and flag missing fields and conflicting findings alongside edit errors.
+  Inspections link a previous probe to the verdict on that same experiment
+  when available. Final reviews omit probe authoring when the Host disallows
+  another run.
+  Capture data needed for replay before sample cleanup. Shared GPU feedback tests
+  wait for the stored sample before checking ownership across dispatch ticks.
+  The Oracle checks any staged arithmetic supplied
+  to the verifier against the declaration. Older requests remain readable.
+
+- December 21, [authoring and review](../guides/dynamic-workflow.md).
+  Use leftover prompt capacity for the first line of each active Profile
+  check. A review amendment cannot delete an extra top-level field. Request
+  complete resubmission for that case and preserve existing correction caps.
+
+- December 21, [mandatory local conditions](../guides/dynamic-workflow.md).
+  A proposal can describe a secondary condition while scoring only the
+  primary. Dynamic Grounding Profiles can require named units with WORST
+  before freezing. For single-unit counterexamples, `local_negative_unit`
+  keeps other units and paired controls fixed. Verify raw inputs separately.
+  For staged studies, require the selected confirmation before GOAL and
+  check for a misplaced GOAL script or parser in a LOCAL command.
+
+- December 21, [evaluation examples](../guides/shared-evaluation.md).
+  Author-selected ties missed a mixed decimal tie and absent audit data.
+  A Profile with a read-only Git target can supply reviewed UTF-8 files
+  to the existing seed loader. Both sources use the same replay and budget.
+
+- December 21, [strict thresholds](../guides/shared-evaluation.md).
+  A mean of varied decimal inputs can cross a strict threshold under
+  floating-point summation. A Grounding Profile can opt into replay of
+  known passing and decisive equality examples before publishing the parser.
+  Keep formal criteria and the existing fixture budget unchanged.
+
+- December 21, [control service startup](../../tests/runtime/test_host_services_lifecycle.py).
+  The first tick follows a nonblocking accept and read of queued control
+  frames. Partial frames never hold the scheduler. For common evaluator
+  repairs check the path and remaining bytes under the cumulative
+  [parser budget](../../tests/runtime/test_grounding_parser_smoke.py).
+
+- December 21, [GPU attribution](../../hypoloom/gpu_attribution.py).
+  Keep NVML open for both process snapshots and the ancestry recheck on
+  one UUID. Release the handle before the next sample. Disappearing
+  processes still produce unknown measurements.
+
+- December 21, Agent startup. Process binding can precede a timeout or a
+  failed provider release. Close bound sessions with the same workspace
+  evidence used for collection. A successful response still needs a complete
+  transcript. Check the recorded budget source when the whole-second deadline
+  precedes the run clock. See the [Host regressions](../../tests/runtime/test_full_cc_host_g3.py).
+
+- December 21, [Profile public calls](../guides/implementation-verification.md#project-specific-engineering-requirements).
+  A probe used missing symbols to claim it had observed a reload. The existing
+  check can now require the public reader to return before a separate assertion.
+  Keep ordinary text requirements and retained reports compatible.
+  For paired comparisons scored through a custom `VALUE`, declare
+  `paired_control` separately from the behavior of upstream components.
+  This preserves the parser contract and requests independent control checks.
+  For direct evidence of the Python sample use the existing public call
+  binding with `hypoloom_probe.observe_sample`. Reuse its observed calls
+  and fresh output across checks within the probe budget.
+
+- December 21, independent probe follow-up. See [Python sample replay](../guides/dynamic-workflow.md#compare-the-sample-and-formal-model).
+  A successful sample can be repeated under instrumentation inside the
+  original probe allowance. Keep direct check diagnostics in draft validation.
+
+- December 21, dev trial follow-up. Separate run admission from draft retry
+  exhaustion. Keep the one-second active projection cadence during collection
+  and publish terminal views immediately. A scoped SQLite reader uses committed
+  state on the Host thread. For dynamic probes check [observed public calls](../guides/dynamic-workflow.md#compare-the-sample-and-formal-model)
+  and separate Profile coverage in live drafts. Retain the original replay rules.
+
+- December 21 on dev. [Serial trials](../guides/dynamic-workflow.md#run-an-authorized-dev-trial)
+  can check an approved submission cap against the admitted Profile. LOCAL
+  authors see the independent checks and can pass reproduction instructions
+  through the existing submission description. Keep independent observations
+  separate from author guidance.
+
+- December 20, late on dev. [Offline cancellation](../guides/runtime-recovery.md#offline-cancellation)
+  uses the ACI 51/v13 frozen Host for explicitly reviewed stopped subscription
+  runs. Preserve LOST evidence and distinguish CANCELLED from a stable trial.
+  Current session recovery validates the shared evaluator tree against its request.
+
+- December 20, evening on dev. A planning cutoff during proposal dispatch or
+  input construction can close optional work even with a valid revision.
+  Check recorded evidence separately and keep the acceptance budget check.
+  [Guide](../guides/dynamic-workflow.md#when-planning-ends-during-dispatch)
+
+- December 20 on dev. [Small subscription trials](../guides/dynamic-workflow.md#run-an-authorized-dev-trial)
+  use explicit serial rounds, a live quota check and ordinary managed launch.
+  A named negative case exercises valid declines before submission. Distinguish
+  a verifier unpack error from loader failures. Report remaining time separately
+  from measured duration. Leave retained runs and main unchanged.
+
+- December 19, evening on dev. Preserve time refusals and design repairs
+  across unselected revisions. Isolate typed failures before a new batch
+  request opens and use failed cleanup at report time for blocked active
+  runs. Check effective sample settings and flag constant replicated readings
+  without changing accepted outcomes. [Guide](../guides/dynamic-workflow.md#continue-after-a-time-refusal)
+
+- December 19, morning on dev. Timed confirmations reuse the same expert's
+  preceding review and scale measured parent time. A writer-observed timing
+  refusal permits an empty execution summary for that attempt. LOCAL smoke
+  inputs and public loader calls receive earlier checks.
+  [Scope](../guides/dynamic-workflow.md#confirm-a-selected-screening-result)
+
+- December 19 on dev. Timed dynamic submissions budget the recent median
+  pre-launch delay once. An unselected optional cycle needs time to repeat
+  its prior planning path. Show skipped launches separately. Dynamic probe
+  plans include applicable parser checks and distinguish setup errors from
+  candidate failures. [Scope and limits](../guides/dynamic-workflow.md#plan-for-verification-and-queue-time)
+
+- December 18, afternoon trial on dev. Dynamic verification can spend one
+  final repair on a new fixture failure only. Keep the inspection's allowance
+  and declarations. Native synthesis can prepare a file for Stop validation.
+  Reuse prior review gaps on unverified cycles and prefer ready proposals
+  at equal stage for the last place. [Guide](../guides/dynamic-workflow.md#recover-a-verifier-fixture-on-the-same-candidate)
+
+- December 18 follow-up on dev. Delay competing new cycles while a staged
+  route needs confirmation or shared evaluation. Keep actual allowances
+  journal-derived. New staged reports append measurement tables from the
+  accepted publications. Historical reports remain unchanged.
+  [Scope and limits](../guides/dynamic-workflow.md#leave-room-for-the-selected-method)
+
+- December 18. On dev, a staged LOCAL success under shared acceptance closes
+  its frozen iteration. Continue from the selected tip through a child with
+  new confirmation evidence, then use shared evaluation when qualified.
+  Dynamic runs validate paired fixtures, page selected sources and check
+  optional time estimates before admission and launch. [Guide](../guides/dynamic-workflow.md)
+
+- December 17. The opt-in dev workflow separates sourced implementation
+  defects from inconclusive verification. It rechecks revised samples,
+  repairs bounded fixtures in place and protects time for closure under the
+  existing pause-adjusted run budget. Keep main and retained runs unchanged
+  during the trial. [Guide](../guides/dynamic-workflow.md)
+
 - November 22. ACI 45 and native adapter 102 bind optional Profile engineering
   requirements to independent assertions. Local submissions exercise known
   numeric answers before preregistration. Recorded check failures route
@@ -26,6 +234,24 @@
   paired scores before the declared reduction. Native Verifier submissions use
   report fields and Host-bound constants. See the [design](../design/stage-evidence-and-review.md)
   and [qualification](../qualification.md#stage-evidence-and-compact-verifier-reports-2026-11-18).
+
+- November 16 private MERC foundation: the user selects fixed data/training/
+  acceptance infrastructure with open model/loss design and bounded search.
+  The private `MERC-causal-unified` Profile now targets the clean detached
+  `ERC-foundation-8ca7bc0` checkout at existing ERC commit `8ca7bc0`, rather than
+  merely recommending its patch. Existing `protected_paths` mounts protect the
+  dataset/reader, Trainer/metrics, seed, base-model and shared-loss files; model,
+  recipe and lineage registration remain editable. Goal permits at most four
+  candidate configurations per study, plus a shared baseline, and requires one
+  Grounding-owned full-checkpoint audit/acceptance path. This does not claim the
+  future Grounding implementation is already supplied or verified. No Hypoloom
+  runtime/schema change or new source commit; retained runs and original ERC
+  remain unchanged. Checks: 70 ERC passes / one missing raw-data-fixture skip,
+  11 protected-path passes, and real bubblewrap checks of all ten protected
+  paths, editable model extension, default caching on both real feature sets,
+  and fixed-Trainer CPU steps. Private workspace cleaned; no GPU or paid call.
+  Evidence: main checkout `.local/profile-updates/MERC-fixed-foundation-20261116/`;
+  reading guide: `.local/research-inputs/MERC-fixed-foundation-20261116/README.txt`.
 
 - November 15 structured Verifier output: the user requests continuing the
   diagnosed output/adoption optimization. ACI 39 / adapter 96 adds a Verifier-only

@@ -136,6 +136,94 @@ def test_smoke_requires_actual_bounded_execution_not_a_stale_result(tmp_path, da
     assert result.get("observation") is None
 
 
+def test_common_smoke_locates_mismatch_then_cumulative_limit_without_leaking_content(tmp_path):
+    from hypoloom.native_output import parser_smoke
+
+    root, output = _case(tmp_path)
+    variant = root / "work/cases/changed/raw.json"
+    variant.parent.mkdir(parents=True)
+    manifest = root / "work/acceptance-cases.json"
+    cases = {"baseline": {"observation": {"measurements": {"alpha": 0.2, "beta": 0.1},
+                                         "checks": {"causal": True}}, "goal_met": False},
+             "changed": {"observation": {"measurements": {"alpha": 1, "beta": 1},
+                                        "checks": {"causal": True}}, "goal_met": True}}
+    manifest.write_text(json.dumps(cases))
+    variant.write_text(json.dumps({"value": 1, "private": "secret" * 13000}))
+
+    def check():
+        return parser_smoke(json.dumps(output), source_root=root, test_root=tmp_path / "check",
+                            max_bytes=65536, timeout_seconds=5)
+
+    error = check()["error"]
+    assert "baseline" in error and "measurements.alpha" in error and "measurements.beta" not in error
+    cases["baseline"]["observation"]["measurements"]["alpha"] = 0.1
+    manifest.write_text(json.dumps(cases))
+    remaining = 65536 - sum(p.stat().st_size for p in [root / "evaluate.py", root / "smoke/raw.json", manifest])
+    error = check()["error"]
+    assert "work/cases/changed/raw.json" in error and f"{remaining} of 65536" in error
+    assert "secret" not in error
+    variant.write_text(json.dumps({"value": 1}))
+    assert check()["error"] is None
+
+
+def test_threshold_examples_replay_mixed_scores_and_reject_a_rounded_tie(tmp_path):
+    from hypoloom.native_output import parser_smoke
+
+    root, output = _case(tmp_path)
+    declaration = output["typed_candidate"]["acceptance"]
+    declaration["criteria"] = [{"name": "alpha", "operator": "GT", "target": "0.6300"},
+                               {"name": "beta", "operator": "LT", "target": "0.80"}]
+    parser = root / "evaluate.py"
+    parser.write_text(parser.read_text().replace("'beta': value", "'beta': value['beta']")
+                      .replace("'alpha': value", "'alpha': sum(value['scores']) / 5"))
+    manifest = root / "work/acceptance-cases.json"
+    cases = {}
+
+    def add(name, scores, mean, beta, passed, valid=True):
+        raw = root / ("smoke" if name == "baseline" else f"work/cases/{name}") / "raw.json"
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_text(json.dumps({"value": {"scores": scores, "beta": beta}}))
+        cases[name] = {"observation": {"measurements": {"alpha": mean, "beta": beta},
+                                       "checks": {"causal": valid}}, "goal_met": passed}
+        manifest.parent.mkdir(exist_ok=True)
+        manifest.write_text(json.dumps(cases))
+
+    def check():
+        return parser_smoke(json.dumps(output), source_root=root, test_root=tmp_path / "check",
+                            max_bytes=65536, timeout_seconds=10, require_threshold_examples=True)["error"]
+
+    assert "acceptance-cases.json" in check()
+    tied = [0.66, 0.67, 0.67, 0.66, 0.49]
+    add("baseline", tied, 0.63, 0.72, False)
+    add("upper", [0.7] * 5, 0.7, 0.80, False)
+    assert "passing" in check()
+    add("baseline", [*tied[:-1], 0.49000000000001], "0.630000000000002", 0.72, True)
+    add("lower", tied, 0.63, 0.72, False, valid=False)
+    assert "alpha" in check()
+    add("lower", tied, 0.63, 0.80, False)
+    assert "alpha" in check()
+    add("lower", tied, 0.63, 0.72, False)
+    assert "measurements.alpha" in check()
+    parser.write_text("from decimal import Decimal\n" + parser.read_text().replace(
+        "sum(value['scores']) / 5", "str(sum(Decimal(str(x)) for x in value['scores']) / 5)"))
+    assert check() is None
+
+    from hypoloom.native_output import NativeOutputValidator, call_validator
+    with closing(NativeOutputValidator(tmp_path / "threshold.sock", output_schema={"type": "object"},
+            session_id="session", max_failed_validations=3, max_request_bytes=65536,
+            deadline_at=time.monotonic() + 20, acceptance_smoke=True, semantic_examples=True,
+            require_threshold_examples=True, parser_source_root=root)) as validator:
+        def submit():
+            return call_validator(str(validator.socket_path), session_id="session",
+                last_assistant_message=json.dumps(output), timeout_seconds=10, max_request_bytes=65536)
+        manifest.unlink()
+        rejected = submit()
+        assert rejected["decision"] == "block" and "acceptance-cases.json" in rejected["reason"]
+        manifest.write_text(json.dumps(cases))
+        assert submit() == {}
+        assert validator.snapshot()["status"] == "recovered"
+
+
 def test_grounding_clarification_does_not_require_a_parser(tmp_path):
     from hypoloom.native_output import parser_smoke
     assert parser_smoke(json.dumps({"typed_candidate": {"acceptance": None}}),

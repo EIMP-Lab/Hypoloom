@@ -308,9 +308,9 @@ def test_raw_process_failure_is_not_reported_as_a_common_parser_format_error(sha
     {"terminal_reason": "FAILED", "returncode": 70, "synthetic_before_spawn": True},
 ])
 def test_unfinished_outer_process_does_not_claim_the_parser_never_ran(tmp_path, observation):
-    from types import SimpleNamespace
+    from hypoloom.shared_acceptance_execution import PreparedEvaluation
     from hypoloom.shared_acceptance_host import SharedAcceptanceHost
-    prepared = SimpleNamespace(local_parser=None, goal_parser=object())
+    prepared = PreparedEvaluation(execution=None, local_parser=None, goal_parser=object())
     _, _, error = SharedAcceptanceHost(None).evaluate(
         {"payload": {"goal_evaluation": {"scope": "GOAL"}}}, tmp_path, observation, prepared)
     assert "phase completion is unconfirmed" in error

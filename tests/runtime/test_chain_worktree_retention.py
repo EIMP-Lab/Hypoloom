@@ -430,8 +430,9 @@ def test_symlink_hot_checkout_is_preserved_without_touching_another_asset(tmp_pa
     assert original.worktree_root.is_symlink() and files(external) == before
 
 
+@pytest.mark.parametrize("dependencies", [(), ("predecessor",)])
 def test_host_restart_replays_sqlite_adjudication_before_next_dispatch_without_new_rows(
-    tmp_path,
+    tmp_path, dependencies,
 ):
     """Crash window: ADJ committed, Host exits before its next cleanup tick."""
     manager, target, original, row, context = _setup(tmp_path)
@@ -513,6 +514,7 @@ def test_host_restart_replays_sqlite_adjudication_before_next_dispatch_without_n
                 component_id=request.component_id,
                 owner_role=request.role,
                 tier=SimpleNamespace(value="primary"),
+                dependencies=dependencies,
             )
             return SimpleNamespace(
                 components=(component,), component=lambda _: component
@@ -520,17 +522,25 @@ def test_host_restart_replays_sqlite_adjudication_before_next_dispatch_without_n
 
         def _policy_snapshot(self, run):
             # Stop at the next ordinary dispatch boundary, after reconciliation.
-            raise DispatchReached
+            raise DispatchReached("policy")
+
+        def _batch_control_closed(self, run_id, component_id, role):
+            assert (run_id, component_id, role) == (request.run_id, request.component_id, request.role)
+            raise DispatchReached("independent")
 
     driver = RestartedDriver()
     driver._batch_cursors = {}
     driver.state_root, driver.publisher = manager.state_root, manager.publisher
-    driver.interaction = SimpleNamespace(priority_roles=lambda _: ())
+    driver.interaction = SimpleNamespace(
+        priority_roles=lambda _: (),
+        leader_round=lambda *_: None,
+        debate=SimpleNamespace(designated_round=lambda *_: None),
+    )
     driver.store = StateStore(
         manager.state_root, HostWriterCapability.issue()
     ).initialize()
     try:
-        with pytest.raises(DispatchReached):
+        with pytest.raises(DispatchReached, match="policy" if dependencies else "independent"):
             WorkflowHost._drive_batches(driver, request.run_id)
         assert not original.worktree_root.exists()
         assert (

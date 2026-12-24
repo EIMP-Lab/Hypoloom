@@ -17,7 +17,6 @@ import yaml
 from hypoloom import notification_tailer as notifications
 from hypoloom.agent_aci import CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
 from hypoloom.control_protocol import ControlRequest
-from hypoloom.domain import AgentCommand
 from hypoloom.fake_agent import FakeAgent
 from hypoloom.observation_api import build_product_observation
 from hypoloom.oracle import Oracle
@@ -34,11 +33,9 @@ _PROXY_ENV = "HYPOLOOM_NOTIFICATION_PROXY_ENV"
 _RUN_ID = "notification-qualification-TEST-only"
 
 
-class _ReportOnlyAgent(FakeAgent):
+class _NoDispatchAgent(FakeAgent):
     def invoke(self, request):
-        if request.command is not AgentCommand.FINAL_REPORT:
-            raise AssertionError("notification fixture must not start scientific Agents")
-        return super().invoke(request)
+        raise AssertionError("an explicit local cancellation must not dispatch any Agent")
 
 
 def _no_process(*_args, **_kwargs):
@@ -46,7 +43,7 @@ def _no_process(*_args, **_kwargs):
 
 
 def _create_cancelled_fixture(root: Path) -> Path:
-    """Normal current-ACI CREATE/CANCEL, with only a deterministic stop report."""
+    """Current-ACI CREATE/CANCEL closes locally without a model or stop report."""
     from hypoloom.profile_admission import admit_profile
 
     root.chmod(0o700)
@@ -67,7 +64,7 @@ def _create_cancelled_fixture(root: Path) -> Path:
     admitted = admit_profile(profile, run_id=_RUN_ID)
     assert admitted.admitted, admitted.to_dict()
     state_root = root / "state"
-    host = WorkflowHost(state_root, local_agent=_ReportOnlyAgent())
+    host = WorkflowHost(state_root, local_agent=_NoDispatchAgent())
     host.runner.start = _no_process
     try:
         host.initialize()
@@ -88,15 +85,8 @@ def _create_cancelled_fixture(root: Path) -> Path:
             if host.store.latest_transition(_RUN_ID)["state"] == "CANCELLED":
                 break
         assert host.store.latest_transition(_RUN_ID)["state"] == "CANCELLED"
-        attempts = host.store.list_attempts()
-        assert len(attempts) == 1
-        attempt = attempts[0]
-        assert (attempt["kind"], attempt["state"], attempt["terminal_reason"]) == (
-            "AGENT", "CLOSED", "SUCCEEDED",
-        )
-        request = json.loads(attempt["observation_json"])["request"]
-        assert request["command"] == "FINAL_REPORT"
-        assert request["schema_version"] == CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
+        assert int(host.store.get_run(_RUN_ID)["agent_aci_version"]) == CURRENT_EXPERT_LOOP_ACI_SCHEMA_VERSION
+        assert not host.store.list_attempts()
         assert [row["fact_type"] for row in host.store.list_facts(_RUN_ID)] == ["GoalDefined"]
         assert not host.running and not host.running_agents
     finally:
@@ -173,7 +163,7 @@ def _qualify(root: Path, *, environ, proxy_env=None) -> dict:
         "post_count": post.calls, "post_attempt_count": post.attempts,
         "http": post.responses, "source_unchanged": source_unchanged,
         "oracle_ok": after_oracle.ok, "real_model_calls": 0, "process_attempts": 0,
-        "fake_final_report_attempts": 1,
+        "fake_final_report_attempts": 0,
         "proxy_enabled": proxy_env is not None,
     }
     (root / "notification-qualification.json").write_text(

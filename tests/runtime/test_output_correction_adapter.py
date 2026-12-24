@@ -99,5 +99,6 @@ def test_partial_corrected_object_is_not_merged_with_prior_candidates(cc_tool_su
 
 def test_correction_prompt_requests_a_complete_object_not_a_delta():
     instruction = _instruction(_claude_request())
-    assert "complete corrected object, not just changed fields" in instruction
-    assert "preserve unaffected required fields" in instruction
+    assert "Return the complete corrected object" in instruction
+    assert "keep unaffected fields fixed" in instruction
+    assert "unless submit_review" not in instruction

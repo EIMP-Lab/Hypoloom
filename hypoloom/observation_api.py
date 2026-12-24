@@ -200,7 +200,9 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
     owners = {c["id"]: c["owner"] for c in goal.get("research_contract", {}).get("components", ())
               if isinstance(c, dict) and c.get("id") and c.get("owner")}
     producers = result_producers(run_id, attempts)
-    details, _ = experiment_diagnostics(facts, producers, owners)
+    from .dynamic_workflow import CLOSEOUT_DIAGNOSTIC, settings
+    details, _ = experiment_diagnostics(facts, producers, owners,
+        dynamic=settings(goal.get("research_contract") or {}) is not None)
     capacity = {a["experiment_id"] for a in attempts if a.get("kind") == "PROCESS" and a.get("experiment_id")
                 and (a.get("observation") or json.loads(a.get("observation_json") or "{}")).get("resource_failure") == "capacity_requires_revision"}
     cancel_at = min((event_timestamp(r["created_at"]) for r in transitions
@@ -299,8 +301,12 @@ def product_events(run_id: str, facts, transitions, attempts, *, commands=None) 
                   "node": request.get("command"), "task": request.get("task_context")}
         result.append(_event("attempt", row["attempt_id"], 1, "stage_started", row["started_at"], run_id, **values))
         if row["state"] == "CLOSED":
+            closing = (observation.get("failure_code") == "profile_budget_exhausted"
+                and observation.get("budget_rejected") and observation.get("agent_host_diagnostic") == CLOSEOUT_DIAGNOSTIC)
             result.append(_event("attempt", row["attempt_id"], 2, "stage_finished", row["ended_at"], run_id,
-                terminal_reason=row["terminal_reason"], **values))
+                terminal_reason=row["terminal_reason"], **({"reason": CLOSEOUT_DIAGNOSTIC} if closing else {}), **values))
+            if closing:
+                continue  # Planned admission refusal. Keep the stage visible without duplicate error/limit alerts.
             extra = []
             if request.get("command") == "CYCLE_REPORT" and row["terminal_reason"] == "SUCCEEDED": extra.append("expert_round_done")
             if request.get("command") == "FINAL_REPORT" and row["terminal_reason"] == "SUCCEEDED": extra.append("final_report_ready")
@@ -411,6 +417,8 @@ def build_product_observation(state_root: str | Path, run_id: str, *,
     language = contract.get("methodology", {}).get("controls", {}).get("product", {}).get("language", {})
     run = {key: snapshot["status"].get(key) for key in
            ("run_state", "goal_verdict", "required_component_count", "required_assessment_count")}
+    if flow := snapshot["status"].get("workflow_budget"):
+        run["workflow_budget"] = flow
     run["report_language"] = language.get("report_language", contract.get("goal", {}).get("language", "en"))
     from .quota_history import events as quota_events
     return {"run_id": run_id, "observed_at": snapshot["observed_at"], "summary": snapshot["overview"],

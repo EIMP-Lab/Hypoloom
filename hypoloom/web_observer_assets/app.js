@@ -879,7 +879,10 @@
       ? t("Pausing · waiting for GPU cleanup") : t("Pausing · draining {0} attempts", pause?.open_attempts);
     const hold = pause?.requested ? (pause.phase === "PAUSING" ? draining : t("Research paused"))
       : (!status.research_pause && pause?.legacy_requested ? t("Exploration paused · clock running") : "");
-    setText("run-state", `${status.run_state}${active && hold ? " · " + hold : ""}${hostAbsent ? t(" · HOST ABSENT (orphaned)") : ""}${active && status.dispatch_error ? t(" · DISPATCH PAUSED (Host error)") : ""}${literaturePending ? t(" · Institutional full text: {0} pending", literaturePending) : ""}`);
+    const requestCount = list(status.request_errors).length;
+    const blocked = status.dispatch_error ? t(" · DISPATCH PAUSED (Host error)") :
+      requestCount ? t(" · Blocked expert tasks {0}", requestCount) : "";
+    setText("run-state", `${status.run_state}${active && hold ? " · " + hold : ""}${hostAbsent ? t(" · HOST ABSENT (orphaned)") : ""}${active ? blocked : ""}${literaturePending ? t(" · Institutional full text: {0} pending", literaturePending) : ""}`);
     byId("run-state").classList.toggle("blocked", hostAbsent || Boolean(active && status.dispatch_error));
     byId("node-failures").hidden = failures.length === 0;
     setText("node-failure-summary", t("Recorded final node failures: {0}", failures.length));
@@ -1395,6 +1398,9 @@
       }
     }
     const fault = status.dispatch_error;
+    for (const error of list(status.request_errors)) {
+      waitsContainer.append(element("p", "blocked", t("Request blocked · {0} · {1} · {2}", error.role, error.node_kind, error.error_code)));
+    }
     if (fault?.phase) waitsContainer.append(element("p", "blocked", t("Dispatch paused at {0} · {1}", fault.command || fault.phase, fault.experiment_id || fault.run_id || "")));
     for (const process of status.process_activity || []) {
       const grant = process.resource_grant || {};
@@ -2236,12 +2242,19 @@
           const counts = progress.results;
           if (counts) identity.append(element("p", "detail-note",
             t("Measured {0} · Verification blocked {1} · Formal failures {2} · Cancelled {3}", counts.measured, counts.verification, counts.formal_failed, counts.cancelled)));
+          if (counts?.time_limited) identity.append(element("p", "detail-note",
+            t("Skipped before launch for lack of time {0}", counts.time_limited)));
+          const skip = progress.last_skip;
+          if (skip) identity.append(element("p", "detail-note",
+            t("Last experiment skipped for lack of time · {0} · estimated {1}s · available {2}s", skip.experiment_id,
+              skip.estimated_runtime_seconds ?? "—", skip.process_seconds ?? "—")));
           if (progress.verification_streak) identity.append(element("p", "detail-note",
             t("Consecutive verification blocks for this expert · {0}", progress.verification_streak)));
           if (evidence) identity.append(element("p", "detail-note",
             t("Last comparable evidence · {0} · {1}", evidence.experiment_id, formatTimestamp(Date.parse(evidence.at) / 1000))));
           if (failure) identity.append(element("p", "detail-note",
-            t("Last execution failure · {0} · {1} · {2}", failure.experiment_id, t(failure.stage), failure.owner || "—")));
+            failure.stage === "implementation_verification" ? t("Last verification block · {0}", failure.experiment_id) :
+              t("Last execution failure · {0} · {1} · {2}", failure.experiment_id, t(failure.stage), failure.owner || "—")));
           if (attention) identity.append(element("p", "blocked",
             t("Needs attention · {0} · {1}", t(attention.stage), attention.owner || "—")));
         });
@@ -3220,7 +3233,8 @@
     renderHud(snapshot);
     renderVisibleViews();
     renderFilterSummary(snapshot);
-    renderResearchTotals(object(snapshot.overview || state.product?.summary));
+    renderResearchTotals(object(snapshot.overview || state.product?.summary),
+      snapshot.status?.workflow_budget || state.product?.run?.workflow_budget);
   }
 
   function openExperimentLog(identity) {
@@ -3263,7 +3277,7 @@
     return String(value);
   }
 
-  function renderResearchTotals(summary) {
+  function renderResearchTotals(summary, flow) {
     renderChanged("reliability-preview", summary.reliability?.metrics, () => {
       const preview = byId("run-reliability-preview");
       preview.replaceChildren();
@@ -3271,8 +3285,17 @@
     });
     const totals = object(summary.totals);
     const firstStart = totals.experiments?.time_to_first_start_seconds;
+    const closeout = flow && summary.remaining_seconds > 0 && summary.remaining_seconds <= flow.closeout_seconds
+      && (state.snapshot?.status?.run_state || state.product?.run?.run_state) === "ACTIVE"
+      ? " · " + t(summary.remaining_seconds <= flow.report_seconds ? "Final report time reserved" : "Finishing admitted work") : "";
     const cards = [
-      ["experiments", t("Experiments"), object(totals.experiments).total, "resources", firstStart == null
+      flow ? ["experiments", t("Formal experiments"), `${flow.formal} / ${flow.max_experiments}`, "resources",
+        t("{0}/{1} submissions · {2} reserved · {3} verification blocks",
+          flow.submissions, flow.max_submissions, flow.reserved, flow.blocked) +
+        (flow.blocked && flow.unverified != null
+          ? " · " + t("Changes required {0} · insufficient evidence {1}", flow.changes_required, flow.unverified) : "") +
+        (flow.time_limited ? " · " + t("Skipped before launch for lack of time {0}", flow.time_limited) : "") + closeout]
+        : ["experiments", t("Experiments"), object(totals.experiments).total, "resources", firstStart == null
         ? t("Distinct experiment IDs") : t("First formal experiment after {0}", compactDuration(firstStart))],
       ["hypotheses", t("Hypotheses"), totals.hypotheses, "map", t("Accepted hypothesis identities")],
       ["literature", t("Literature"), object(totals.literature).retrieved, "literature", t("{0} PDFs with extracted evidence", displayValue(object(totals.literature).pdf_available))],

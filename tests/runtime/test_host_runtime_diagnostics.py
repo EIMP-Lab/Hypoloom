@@ -15,7 +15,8 @@ def _records(root):
     return [json.loads(line) for line in (root / "diagnostics/host.jsonl").read_text().splitlines()]
 
 
-def test_dispatch_error_isolated_from_peer_and_control_cancel_still_closes(shared_host, monkeypatch):
+@pytest.mark.parametrize("sliced", [False, True])
+def test_dispatch_error_isolated_from_peer_and_control_cancel_still_closes(shared_host, monkeypatch, sliced):
     from hypoloom.oracle import Oracle
     from tests.runtime.test_host_experiment_tools import _until
 
@@ -26,17 +27,27 @@ def test_dispatch_error_isolated_from_peer_and_control_cancel_still_closes(share
     payload["run_id"] = "peer-run"
     created = host.handle(ControlRequest(1, "create-peer", 0, "CREATE_RUN", payload))
     assert created.status == "accepted", created
-    host.tick()
+
+    def complete_pass():
+        # A tick can yield to the control socket between any two phases.
+        host.tick()
+        _until(host, lambda: host._tick_work is None)
+
+    complete_pass()
     original = host._drive_active
     called = []
     def fail_one(run):
         called.append(run["run_id"])
         if run["run_id"] == RUN_ID:
             raise ValueError("Observer must start a fresh stateless session")
-        return original(run)
+        result = original(run)
+        if sliced and called.count("peer-run") == 1:
+            host._tick_deadline = 0  # Expire the control slice just after a successful dispatch.
+        return result
     monkeypatch.setattr(host, "_drive_active", fail_one)
-    host.tick()
-    host.tick()
+    complete_pass()
+    assert called.count(RUN_ID) == called.count("peer-run") == 1
+    complete_pass()
     assert called.count(RUN_ID) == 1 and called.count("peer-run") == 2
     assert set(host.dispatch_errors) == {RUN_ID}
     status = host.handle(ControlRequest(1, "quarantine-status", None, "STATUS", {"run_id": RUN_ID}))

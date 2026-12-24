@@ -2,8 +2,33 @@
 
 English · [简体中文](runtime-recovery.zh-CN.md)
 
-New runs use ACI 33. Existing runs keep their pinned runtime; updating the
-checkout does not migrate a retained run or restart its GPU service.
+Existing runs keep their pinned runtime. Updating the checkout leaves retained
+runs and their GPU services unchanged.
+
+## Offline cancellation
+
+If an interrupted Host leaves an `ACTIVE` run, check the controller, process
+groups and pool leases separately. A stopped subscription run with ACI 51 and
+lifecycle v13 can use reviewed offline cancellation when its original launch
+selected subscription authentication explicitly without per-provider overrides.
+The controller checks the exact revision, original interpreter and bundle,
+released leases and absent processes. A paused run, open human decision or
+unfinished experiment blocks this operation.
+
+The operator must approve ending that run. The isolated worker starts no
+model or GPU work. It uses the original Host to record `CANCEL`, close abandoned
+Agent attempts as `LOST`, preserve session evidence and finish as `CANCELLED`.
+An interrupted transcript may be missing. The Host records that absence.
+No final report or goal verdict is generated. Verify the audit and cleanup
+before starting another round. For a lost reply, reuse the reviewed run ID
+and original revision. [Pool maintenance](initialization.md) offers this choice
+separately from ordinary cancellation.
+
+New Hosts recheck the shared evaluator directory against the frozen request
+when reopening an Agent workspace. Undeclared files, links or changed sources
+block reuse. Older frozen Hosts retain their original checks. During offline
+cancellation the archive can preserve their interrupted session without using
+its inputs for new work.
 
 ## Status during slow scheduling
 

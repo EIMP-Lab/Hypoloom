@@ -134,7 +134,12 @@ def test_successful_host_design_retains_native_correction_trace_and_closes_cpu(t
     assert isinstance(stored, dict), "successful Host closure dropped actual adapter diagnostics"
     assert stored["structured_output_correction"] == trace
     assert stored["adapter_retry_policy"] == parser["adapter_retry_policy"]
-    assert projected["structured_output_correction"] == trace
+    # The private trace keeps the draft digest and check history. The public view
+    # exposes only the last check, its current error and the repeat count.
+    assert trace["authoring"]["artifact_digest"] and trace["authoring"]["verified_checks"]
+    assert projected["structured_output_correction"] == {
+        **trace, "authoring": {key: trace["authoring"][key]
+                               for key in ("last_verified", "validation_error", "repeated_errors")}}
     assert projected["adapter_retry_policy"]["structured_output_failed_validation_cap"] == 3
     assert projected["terminal_reason"] == "SUCCEEDED" and projected["attempt_ordinal"] == 1
     assert projected["session_id"] == observation["session"]["session_id"]

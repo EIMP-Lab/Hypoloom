@@ -1,7 +1,7 @@
 """Typed common criteria and measurements; existing Grounding/source remains authority."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 import json
 from pathlib import PurePosixPath
@@ -179,6 +179,27 @@ def evaluate_shared_acceptance(acceptance: SharedAcceptance, raw: Mapping[str, A
             results.append({"GT": actual > target, "GE": actual >= target, "LT": actual < target,
                 "LE": actual <= target, "EQ": actual == target}[item.operator])
     return all(parsed["checks"][name] for name in acceptance.validity_checks) and (all(results) if acceptance.rule == "ALL" else any(results))
+
+
+def check_threshold_examples(acceptance: SharedAcceptance, cases: Mapping[str, tuple[dict, bool]]) -> None:
+    """Check labeled inputs before replay. The original criteria still decide every actual result."""
+    strict = [item for item in acceptance.criteria if item.operator in {"GT", "LT"}]
+    if not strict:
+        raise SharedAcceptanceError("require_threshold_examples needs a strict GT or LT criterion")
+    if not any(passed for _, passed in cases.values()):
+        raise SharedAcceptanceError("include a passing example with all validity checks satisfied")
+    missing = []
+    for item in strict:
+        # A tie must be decisive. Matching a target in an invalid observation or
+        # failing two conjuncts at once would also reject an inclusive parser.
+        equality = replace(acceptance, criteria=tuple(
+            replace(other, operator="EQ") if other == item else other for other in acceptance.criteria))
+        if not any(not passed and evaluate_shared_acceptance(equality, observation)
+                   for observation, passed in cases.values()):
+            missing.append(f"{item.name} = {item.target}")
+    if missing:
+        raise SharedAcceptanceError("include a failing example for each exact tie with all validity checks "
+            "passing and the tie decisive for the verdict: " + ", ".join(missing))
 
 
 def acceptance_source_files(acceptance: SharedAcceptance, files: Mapping[str, bytes]) -> dict[str, bytes]:

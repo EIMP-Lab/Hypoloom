@@ -159,14 +159,23 @@ def _assert_closed_billing(tmp_path: Path, *, fallback_kind="partial"):
             assert charge.tokens == accounting["token_usage"]["total_tokens"]
             assert charge.cost == Decimal(str(view["total_cost_usd"]))
         else:
-            assert model_input == sum(observed.values()) == 29
-            # Native versions/session paths differ in whether outer usage folds
-            # the fallback JSON. The complete per-Attempt model ledger and wire
-            # evidence must include it in either representation.
-            # 2.1.289 additionally double-counts the partial stream-start input.
-            # Exact raw-wire equality below must explain any downward change;
-            # the accepted per-Attempt bill remains exactly 29 + 11, not 65.
-            if _normalized_input(outer["usage"]) > model_input:
+            assert len(observed) == 5 and sum(observed.values()) == 29
+            wire = diagnostics["provider_observed_usage"]
+            assert wire["completed_requests"] == 5
+            assert (wire["input_tokens"], wire["cache_creation_input_tokens"],
+                    wire["cache_read_input_tokens"], wire["output_tokens"],
+                    wire["total_tokens"]) == (21, 3, 5, 11, 40)
+            # Some native ledgers include the interrupted input in BOTH
+            # aggregates. No completed response corroborates a deduction from
+            # modelUsage. Require the exact extra start in the raw trace below.
+            billed_partial = model_input != sum(observed.values())
+            if billed_partial:
+                assert fallback_kind == "partial" and wire["unmeasured_requests"] == 1
+                assert model_input == _normalized_input(outer["usage"]) == 54
+                assert diagnostics["provider_usage_normalization"].get("corroborated_by") is None
+            elif _normalized_input(outer["usage"]) > model_input:
+                # Only the outer ledger repeated the start. The complete
+                # model ledger and wire totals must justify the reduction.
                 assert diagnostics["provider_usage_normalization"]["corroborated_by"] == "complete_wire_exchanges"
             else:
                 assert _normalized_input(outer["usage"]) in ({4, 5, 29} if fallback_kind == "empty" else {4, 29})
@@ -192,8 +201,11 @@ def _assert_closed_billing(tmp_path: Path, *, fallback_kind="partial"):
         model["cacheCreationInputTokens"] - outer["usage"].get("cache_creation_input_tokens", 0),
         model["cacheReadInputTokens"] - outer["usage"].get("cache_read_input_tokens", 0),
         model["outputTokens"] - outer["usage"]["output_tokens"])
-    assert (model["inputTokens"], model["cacheCreationInputTokens"],
-        model["cacheReadInputTokens"], model["outputTokens"]) == (21, 3, 5, 11)
+    reported = (model["inputTokens"], model["cacheCreationInputTokens"],
+        model["cacheReadInputTokens"], model["outputTokens"])
+    completed = (21, 3, 5, 11)
+    if not billed_partial:
+        assert reported == completed
     accepted_root = tmp_path / "state/diagnostics/agents" / _RUN / accepted[0]["attempt_id"]
     responses = sorted((accepted_root / "provider").glob("*/response.body"))
     assert len(responses) == 6
@@ -214,7 +226,13 @@ def _assert_closed_billing(tmp_path: Path, *, fallback_kind="partial"):
             "cache_read_input_tokens": 5, "output_tokens": 0}
         duplicated_start = tuple(-partial_start[key] for key in (
             "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
-        assert outer_omission in {(17, 3, 5, 7), (0, 0, 0, 0), duplicated_start}
+        if billed_partial:
+            assert outer_omission == (0, 0, 0, 0)
+            assert tuple(a + b for a, b in zip(reported, duplicated_start)) == completed
+            assert accepted[1]["response"]["token_usage"]["total_tokens"] == 65
+        else:
+            assert outer_omission in {(17, 3, 5, 7), (0, 0, 0, 0), duplicated_start}
+            assert accepted[1]["response"]["token_usage"]["total_tokens"] == 40
     complete = json.loads(responses[-1].read_text())
     assert complete["usage"] == {"input_tokens": 17, "cache_creation_input_tokens": 3,
                                  "cache_read_input_tokens": 5, "output_tokens": 7}

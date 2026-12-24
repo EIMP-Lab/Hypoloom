@@ -42,7 +42,7 @@ GROUND_MODEL = "claude-opus-4-7"
 PERSONAL_GROUNDING = "claude-haiku-4-5"
 
 
-def _payload(root: Path, grounding: dict) -> dict:
+def _payload(root: Path, grounding: dict, threshold_examples=False) -> dict:
     mount = Path(tempfile.mkdtemp(prefix="prom-ground-runtime-", dir="/var/tmp"))
     _, target, data = _materialize_expert_loop_pilot_v3(mount)
     source = documents()
@@ -51,6 +51,8 @@ def _payload(root: Path, grounding: dict) -> dict:
         "direction": "maximize",
         "target": 0.9,
     }
+    if threshold_examples:
+        source["goal"].update(metric=None, evaluation="grounding", require_threshold_examples=True)
     source["goal"]["stop_conditions"] = {
         "max_wall_clock_hours": 1,
     }
@@ -151,16 +153,17 @@ def _config(request: AgentRequest) -> dict:
     "kind", [AuxiliaryRequestKind.GROUNDING_QUERY_PLAN, AuxiliaryRequestKind.GROUNDING]
 )
 @pytest.mark.parametrize(
-    "configured,expected",
+    "configured,expected,threshold_examples",
     [
-        ({"model": GROUND_MODEL, "effort": "low"}, (GROUND_MODEL, "low")),
-        ({"effort": "low"}, (BASE_MODEL, "low")),
+        ({"model": GROUND_MODEL, "effort": "low"}, (GROUND_MODEL, "low"), False),
+        ({"effort": "low"}, (BASE_MODEL, "low"), False),
+        ({"effort": "low"}, (BASE_MODEL, "low"), True),
     ],
 )
 def test_host_freezes_global_grounding_request_and_reuses_it_on_infrastructure_retry(
-    tmp_path, monkeypatch, kind, configured, expected
+    tmp_path, monkeypatch, kind, configured, expected, threshold_examples
 ):
-    payload = _payload(tmp_path, configured)
+    payload = _payload(tmp_path, configured, threshold_examples)
     (tmp_path / "settings.json").write_text("{}\n")
     (tmp_path / "settings.json").chmod(0o600)
     # This unit seam captures the real Host's request before any provider launch.
@@ -250,6 +253,11 @@ def test_host_freezes_global_grounding_request_and_reuses_it_on_infrastructure_r
         assert runtime["model"] == first.required_model_identity != PERSONAL_GROUNDING
         assert first.task_context.expert_slot is first.task_context.component_id is None
         config = _config(first)
+        from hypoloom.agent_aci import threshold_examples_required
+        assert config.get("require_threshold_examples", False) is threshold_examples
+        required = threshold_examples and kind is AuxiliaryRequestKind.GROUNDING
+        assert threshold_examples_required(first) is required
+        assert ("requires threshold examples" in full_cc_instruction(first)) is required
         assert config["language_route"]["route"] == (
             "literature_review.query_plan"
             if kind is AuxiliaryRequestKind.GROUNDING_QUERY_PLAN

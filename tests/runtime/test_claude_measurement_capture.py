@@ -139,6 +139,23 @@ def test_existing_frozen_generic_program_and_parser_need_no_synthetic_patch(
     }
 
 
+@pytest.mark.parametrize("filename", ["experiment.sh", "parse_metrics.py"])
+def test_missing_source_points_to_authoring_and_runtime_paths(tmp_path, filename):
+    from hypoloom.git_authoring_workspace import MissingCaptureInput
+    workspace = _workspace(tmp_path)
+    file = workspace.worktree_root / filename
+    content = file.read_bytes()
+    file.unlink()
+    with pytest.raises(MissingCaptureInput) as error:
+        workspace.capture_workspace(_candidate())
+    assert error.value.missing_path == filename
+    assert f"/workspace/{filename}" in str(error.value)
+    assert f"/input/{filename}" in str(error.value)
+    assert str(tmp_path) not in str(error.value)
+    file.write_bytes(content)
+    assert filename in {item["path"] for item in workspace.capture_workspace(_candidate())}
+
+
 @pytest.mark.parametrize(
     "failure", ("escape", "git", "symlink", "missing", "budget", "unadmitted")
 )

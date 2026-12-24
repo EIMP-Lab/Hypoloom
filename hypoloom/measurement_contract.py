@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Context, Decimal, DecimalException, Inexact, localcontext
 from enum import Enum
+import json
 from pathlib import PurePosixPath
 import re
 from typing import Any, Mapping, Sequence
@@ -226,6 +227,20 @@ def measurement_answer(declaration: ScientificMeasurement, raw: Mapping[str, Any
     return {unit: _value_pair(row) for unit, row in rows.items()}, result.metric_value
 
 
+def check_negative_unit(declaration, cases, name, unit):
+    """Compare normalized case readings. Raw input identity remains a verifier check."""
+    positive, score = cases["baseline"]
+    if name not in cases or unit not in positive or not declaration.evidence or not declaration.accepts(score):
+        raise ValueError(f"The baseline must pass and {name} must fail for the declared unit {unit!r}")
+    negative, _ = cases[name]
+    if any(negative[key] != row for key, row in positive.items() if key != unit):
+        raise ValueError(f"In {name} change only {unit!r}. Keep every other unit identical to baseline.")
+    def controls(row):
+        return {k: pair[1] for k, pair in row.items()} if isinstance(row, dict) else row[1]
+    if controls(positive[unit]) != controls(negative[unit]):
+        raise ValueError(f"In {name} change {unit!r} candidate readings only. Keep every control fixed to baseline.")
+
+
 def _compare(value: str, baseline: str | None, comparison: MeasurementComparison) -> Decimal:
     measured = Decimal(value)
     if comparison is not MeasurementComparison.VALUE:
@@ -243,7 +258,15 @@ def _evaluate_evidence(declaration: ScientificMeasurement, evidence: StageEviden
                        raw: Mapping[str, Any]) -> MeasurementEvaluation:
     if (not isinstance(raw, Mapping) or set(raw) != {"metric", "observations"}
             or raw["metric"] != declaration.metric.name or not isinstance(raw["observations"], Mapping)):
-        raise ValueError("stage result requires the frozen metric and an observations object")
+        cell = {"value": "<finite number>"}
+        if declaration.comparison is not MeasurementComparison.VALUE:
+            cell["baseline"] = "<finite number>"
+        row = {evidence.replicates[0]: cell} if evidence.replicates else cell
+        shape = {"metric": declaration.metric.name, "observations": {evidence.units[0]: row}}
+        raise ValueError("stage result requires the frozen metric and an observations object. "
+            "Use this shape for the entire parser output and for each case's observation, "
+            "expanding all declared units and replicates with real numbers. "
+            f"First cell {json.dumps(shape, ensure_ascii=False)[:768]}")
     observations = raw["observations"]
     if set(observations) != set(evidence.units):
         raise ValueError("observations must cover exactly the declared evidence.units")

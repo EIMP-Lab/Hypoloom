@@ -44,6 +44,10 @@ class GitAuthoringIntegrityError(GitAuthoringWorkspaceError):
     """The disposable worktree no longer has an acceptable shape."""
 
 
+class AuthoringByteLimitError(GitAuthoringIntegrityError):
+    """A session file, captured source or cumulative implementation patch exceeded its byte allowance."""
+
+
 class MissingCaptureInput(GitAuthoringIntegrityError):
     def __init__(self, message: str, path: str):
         super().__init__(message)
@@ -121,7 +125,7 @@ class PreparedGitAuthoringWorkspace:
             )
         except GitAuthoringIntegrityError as exc:
             if str(exc).startswith(("Git output exceeded its byte bound", "authoring patch exceeds its byte bound")):
-                raise GitAuthoringIntegrityError(
+                raise AuthoringByteLimitError(
                     f"cumulative implementation.patch exceeds its byte bound: {max_bytes} bytes remain "
                     "after captured sources; tracked and untracked changes both count") from exc
             raise
@@ -130,7 +134,7 @@ class PreparedGitAuthoringWorkspace:
                 "authoring worktree produced an empty patch"
             )
         if len(patch) > max_bytes:
-            raise GitAuthoringIntegrityError("authoring patch exceeds its byte bound")
+            raise AuthoringByteLimitError("authoring patch exceeds its byte bound")
         if _merge_paths(_tracked_paths(self, base_ref=base_ref), _untracked_paths(self)) != changed_paths:
             raise GitAuthoringIntegrityError(
                 "authoring worktree changed while it was captured"

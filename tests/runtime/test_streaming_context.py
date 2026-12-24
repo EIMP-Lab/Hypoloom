@@ -130,11 +130,14 @@ def test_real_streaming_relay_projects_pending_then_final_usage_to_tui(tmp_path,
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline:
                     rows = read_exchanges(capture / "provider", latest_context_only=True)
-                    if rows and rows[-1].get("usage") == {"input_tokens": 0, "output_tokens": 0}:
+                    # The body can appear before the coalesced metadata update.
+                    # Wait for both while the response tail is still held back.
+                    if (rows and rows[-1].get("exchange") == 2 and "context_capacity" in rows[-1]
+                            and rows[-1].get("usage") == {"input_tokens": 0, "output_tokens": 0}):
                         break
                     time.sleep(.01)
                 else:
-                    pytest.fail("relay did not expose the unfinished zero-usage start")
+                    pytest.fail("relay did not expose the unfinished zero-usage start and its request capacity")
                 observed, = _with_live_attempt_context(tmp_path, "run", (attempt,), observation)
                 assert observed.context_tokens is None
                 assert observed.context["last_observed_input_tokens"] == 69386

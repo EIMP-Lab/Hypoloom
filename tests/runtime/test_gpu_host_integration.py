@@ -130,10 +130,13 @@ def _create(host: WorkflowHost, run_id: str, *, allow_gpu: bool = True) -> None:
 
 
 def _drive_until(host: WorkflowHost, predicate, *, limit: int = 100) -> None:
+    # Real child processes can still be starting after 100 tight polls on
+    # a loaded worker. Yield between checks while keeping the same tick cap.
     for _ in range(limit):
         host.tick()
         if predicate():
             return
+        time.sleep(0.01)
     raise AssertionError("Host did not reach the expected bounded condition")
 
 

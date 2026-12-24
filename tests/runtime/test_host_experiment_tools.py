@@ -90,15 +90,19 @@ def _terminal(host: WorkflowHost, experiment_id: str) -> bool:
 
 def test_execution_mcp_advertises_accepted_candidate_and_runs_it(execution, tmp_path):
     from hypoloom import host_tools_server
+    from hypoloom.agent_aci import EFFICIENT_AGENT_ACI_SCHEMA_VERSION
     from hypoloom.claude_agent_host import _output_schema
+    from hypoloom.full_cc_runtime import host_tool_configuration
     from hypoloom.native_output import decode_output
 
     host, request, arguments = execution
+    scope, authorized = host_tool_configuration(request)
     schema_path = tmp_path / "output-schema.json"
     schema_path.write_text(json.dumps(_output_schema(request, tool_workspace=True)))
     completed = subprocess.run(
         [sys.executable, host_tools_server.__file__, "--socket", str(tmp_path / "unused.sock"),
-         "--scope", "execution", "--output-schema", str(schema_path)],
+         "--scope", scope, "--output-schema", str(schema_path),
+         *(arg for tool in authorized for arg in ("--tool", tool))],
         input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
         text=True, capture_output=True, timeout=5, check=True)
     tools = json.loads(completed.stdout)["result"]["tools"]
@@ -108,7 +112,16 @@ def test_execution_mcp_advertises_accepted_candidate_and_runs_it(execution, tmp_
         for attempt in host.store.list_attempts() if attempt["kind"] == "AGENT"
         for observation in [json.loads(attempt["observation_json"])]
         if observation["request"]["command"] == "EXPERIMENT_DESIGN_IMPLEMENT")
-    assert schema == _output_schema(design)["properties"]["typed_candidate"]
+    full = _output_schema(design)["properties"]["typed_candidate"]
+    # Before reference submissions, the execution tool required a complete design.
+    legacy = replace(request, schema_version=EFFICIENT_AGENT_ACI_SCHEMA_VERSION - 1)
+    assert _output_schema(legacy, tool_workspace=True)["$defs"]["ExperimentSpecCandidate"] == full
+    # Current clients can send a delta. Only the Host expands the accepted design.
+    assert "candidate_ref" in submit["inputSchema"]["properties"]
+    delta = {key: value for key, value in full.items() if key != "required"}
+    delta["properties"] = {**full["properties"], "metrics": {"type": "array", "items": {"type": "object"}}}
+    assert schema == delta
+    assert decode_output('{"method":"revised"}', schema) == {"method": "revised"}
     assert decode_output(json.dumps(arguments["candidate"]), schema) == arguments["candidate"]
     for candidate in (
         {key: value for key, value in arguments["candidate"].items() if key != "owner_role"},
@@ -117,8 +130,13 @@ def test_execution_mcp_advertises_accepted_candidate_and_runs_it(execution, tmp_
         {"summary": "execution finished", "supporting_refs": []},
     ):
         with pytest.raises(ValueError):
-            decode_output(json.dumps(candidate), schema)
+            decode_output(json.dumps(candidate), full)
+        with pytest.raises(AgentACIError):
+            host.handle_agent_tool(request.attempt_id, "submit_experiment", {**arguments, "candidate": candidate})
+    assert not host.store.list_workflow_heads(request.run_id, "EXPERIMENT")
     accepted = host.handle_agent_tool(request.attempt_id, "submit_experiment", arguments)
+    assert host.handle_agent_tool(request.attempt_id, "submit_experiment", {"candidate_ref": "design"},
+        capture_workspace=lambda _: arguments["workspace_files"]) == accepted
     _until(host, lambda: _terminal(host, accepted["exp_id"]))
     result = host.handle_agent_tool(request.attempt_id, "wait_experiment", {"exp_id": accepted["exp_id"]})
     assert result["outcome"]["outcome"] == "SUCCESS"
@@ -313,7 +331,10 @@ def test_invalid_candidate_and_cross_chain_tools_have_no_effect(execution) -> No
 
 def test_failed_experiment_repairs_inside_the_same_execution_attempt(execution) -> None:
     host, request, arguments = execution
-    failing = [WorkspaceArtifact.from_bytes(item["path"], b"raise RuntimeError('repair-me')\n# result.json\n"
+    # A missing runtime input reaches the real Process. An unconditional raise
+    # would correctly be rejected during entrypoint validation before admission.
+    program = b"from pathlib import Path\nPath('result.json').write_bytes(Path('repair-me.json').read_bytes())\n"
+    failing = [WorkspaceArtifact.from_bytes(item["path"], program
         if item["path"] == "experiment.py" else WorkspaceArtifact.from_dict(item).content_bytes()).to_dict()
         for item in arguments["workspace_files"]]
     first = host.handle_agent_tool(request.attempt_id, "submit_experiment", {**arguments, "workspace_files": failing})
@@ -389,7 +410,12 @@ from pathlib import Path
 from hypoloom.workflow_host import WorkflowHost
 host = WorkflowHost(Path(sys.argv[1]), fault_point='after_submit_commit_before_reply')
 host.initialize()
-for _ in range(100): host.tick()
+for _ in range(100):
+    host.tick()
+    # The restarted Host reopens the frozen view asynchronously. A fast
+    # polling loop can exhaust all ticks before the worker even imports.
+    for _, view in tuple(host._role_view_jobs.values()):
+        view.result(timeout=10)
 raise AssertionError('submit fault point did not terminate the Host')
 """
     child = subprocess.run([sys.executable, "-c", script, str(root)], capture_output=True, text=True, timeout=30)

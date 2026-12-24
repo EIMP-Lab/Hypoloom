@@ -126,6 +126,12 @@ def _inconclusive_condition_matches(condition: Mapping[str, Any], paths: Mapping
     return type(value) is type(expected) and value == expected
 
 
+def read_measurement_result(root: Path):
+    from .domain import parsed_decimal_number
+    return json.loads((root / "result.json").read_bytes(), object_pairs_hook=_unique_object,
+                      parse_float=parsed_decimal_number, parse_constant=_reject_component_constant)
+
+
 def validate_measurement_result(component: Mapping[str, Any], measurement: ScientificMeasurement,
                                 artifact_dir: str | Path) -> ValidatedComponentResult:
     """Accept only parsed numbers under the preregistered expert interpretation."""
@@ -136,9 +142,7 @@ def validate_measurement_result(component: Mapping[str, Any], measurement: Scien
                     *("parser/" + name for name in measurement.parser_files)}
         if not required <= paths or any(path != "result.json" and not path.startswith(("raw/", "parser/")) for path in paths):
             raise ValueError("measurement publication lacks its raw/parser/result inventory")
-        from .domain import parsed_decimal_number
-        raw = json.loads((root / "result.json").read_bytes(), object_pairs_hook=_unique_object, parse_float=parsed_decimal_number,
-                         parse_constant=_reject_component_constant)
+        raw = read_measurement_result(root)
         evaluation = evaluate_parsed_measurement(measurement, raw)
         if component.get("required_artifacts"):
             raise ValueError("expert measurement must name logical artifacts in a supported result protocol")

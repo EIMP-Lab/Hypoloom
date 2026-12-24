@@ -114,6 +114,38 @@ def test_host_research_files_do_not_replay_audit_or_historical_call_diagnostics(
     assert snapshot["fact_counts"]["GoalDefined"] == 1
 
 
+def test_private_view_can_finish_while_public_projection_is_still_pending(tmp_path, monkeypatch):
+    from threading import Event
+    from hypoloom import research_projection, workflow_host
+
+    entered, release, ready = Event(), Event(), Event()
+    frozen = []
+    def publish_work():
+        entered.set()
+        assert release.wait(10)
+
+    def prepare(root, run_id, role, view_id):
+        frozen.append((run_id, role, view_id))
+        ready.set()
+
+    host = workflow_host.WorkflowHost(tmp_path / "state")
+    monkeypatch.setattr(research_projection, "freeze_role_view_in_worker", prepare)
+    public = host._projection_executor.submit(publish_work)
+    try:
+        assert entered.wait(3)
+        task = SimpleNamespace(command_id="node-1")
+        assert not host._prepare_role_view("run", "scientist", task)
+        assert ready.wait(3)
+        host._role_view_jobs["run"][1].result(timeout=3)
+        assert host._prepare_role_view("run", "scientist", task)
+        assert not public.done()
+        assert len(frozen) == 1 and frozen[0][:2] == ("run", "scientist")
+    finally:
+        release.set()
+        host._projection_executor.shutdown(wait=True)
+        public.result()
+
+
 @pytest.mark.parametrize("shutdown", [False, True], ids=["tick", "shutdown"])
 def test_slow_projection_does_not_block_cancel_or_publish_active_over_terminal(tmp_path, monkeypatch, shutdown):
     import threading
@@ -182,6 +214,42 @@ def test_slow_projection_does_not_block_cancel_or_publish_active_over_terminal(t
     finally:
         release.set()
         if not closed: host.close()
+
+
+def test_collecting_an_active_projection_does_not_bypass_refresh_cadence(tmp_path, monkeypatch):
+    from concurrent.futures import Future, wait
+    from hypoloom import research_projection, workflow_host
+    from hypoloom.control_protocol import ControlRequest
+    from test_monitor import _v4_payload
+
+    run_id = "projection-cadence"
+    clock, published = [100.0], []
+    monkeypatch.setattr(workflow_host.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(workflow_host.WorkflowHost, "_drive_active", lambda *_: None)
+    monkeypatch.setattr(research_projection, "prepare_research_projection_in_worker", lambda *a: None)
+    monkeypatch.setattr(research_projection, "publish_research_projection", published.append)
+    host = workflow_host.WorkflowHost(tmp_path / "state")
+    try:
+        host.initialize()
+        payload = _v4_payload(run_id)
+        payload["research_contract"]["methodology"]["controls"]["research_loop"] = "expert-six-node/1"
+        assert host.handle(ControlRequest(1, "create", 0, "CREATE_RUN", payload)).status == "accepted"
+        # A derived view finishes after another write, within its first second.
+        job = Future()
+        job.set_result(None)
+        host.projection_refresh_at[run_id] = clock[0]
+        host._projection_jobs[run_id] = job, host.store.total_changes - 1, "ACTIVE"
+        clock[0] += 0.25
+        host.tick()
+        assert published == [None]
+        assert run_id not in host._projection_jobs
+        clock[0] += 0.75
+        host.tick()
+        wait([job[0] for job in host._projection_jobs.values()])
+        host._collect_research_projection(run_id)
+        assert published == [None, None]
+    finally:
+        host.close()
 
 
 def test_idle_host_skips_unchanged_projection_but_tracks_attempts_and_retries(tmp_path, monkeypatch):

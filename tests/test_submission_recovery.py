@@ -528,14 +528,27 @@ def test_withdrawal_releases_the_real_batch_for_adjudication(tmp_path, monkeypat
         host.close()
 
 
-def pending_cpu_process(host, monkeypatch):
+def complete_scheduler_pass(host):
+    # A control slice can end after dispatch, before the pass reaches its end.
+    deadline = time.monotonic() + 10
+    host.tick()
+    while host._tick_work is not None:
+        assert time.monotonic() < deadline, "Host did not finish the current scheduler pass"
+        host.tick()
+
+
+def pending_cpu_process(host, monkeypatch, *, sliced=False):
     cpu_run(host)
     pending = []
     with monkeypatch.context() as pause:
-        pause.setattr(host, "_evaluate_experiment", lambda run, experiment, **kwargs: pending.append(experiment))
+        def hold(run, experiment, **kwargs):
+            pending.append(experiment)
+            if sliced:
+                host._tick_deadline = 0
+        pause.setattr(host, "_evaluate_experiment", hold)
         deadline = time.monotonic() + 10
         while not pending and time.monotonic() < deadline:
-            host.tick()
+            complete_scheduler_pass(host)
             assert not host.dispatch_errors, host.dispatch_errors
             time.sleep(.01)
     assert pending
@@ -619,12 +632,13 @@ def test_only_an_already_bound_analysis_reply_can_finish_during_quarantine(tmp_p
 
 @pytest.mark.parametrize("boundary", [None, "after_artifact_publish_before_digest_commit",
     "inside_outcome_after_artifact_before_fact", "inside_outcome_after_fact_before_terminal", "after_outcome_commit_before_cleanup"])
-def test_quarantined_intake_collects_existing_cpu_process_once(tmp_path, monkeypatch, boundary):
+@pytest.mark.parametrize("sliced", [False, True])
+def test_quarantined_intake_collects_existing_cpu_process_once(tmp_path, monkeypatch, boundary, sliced):
     root = tmp_path / "cpu"
     host = WorkflowHost(root)
     host.initialize()
     try:
-        experiment, attempt = pending_cpu_process(host, monkeypatch)
+        experiment, attempt = pending_cpu_process(host, monkeypatch, sliced=sliced)
         request, _, _ = historical_draft(host)
         # An unexpected dispatch failure stays attributed to A and blocks admission.
         def fail_dispatch(*args):
@@ -633,7 +647,7 @@ def test_quarantined_intake_collects_existing_cpu_process_once(tmp_path, monkeyp
             inject.setattr(host, "_preregister_submission", fail_dispatch)
             inject.setattr(host, "_drive_active", lambda run: host._drive_experiment(request.run_id,
                 host.store.latest_transition("draft-A"), "PREREGISTER"))
-            host.tick()
+            complete_scheduler_pass(host)
         fault = host.dispatch_errors[request.run_id]
         assert fault["experiment_id"] == "draft-A" and fault["command"] == "PREREGISTER" and fault["allow_collection"]
         assert fault["execution_node_command_id"] == request.command_id
@@ -642,7 +656,9 @@ def test_quarantined_intake_collects_existing_cpu_process_once(tmp_path, monkeyp
                 if point == boundary: raise SystemExit(86)
             with monkeypatch.context() as inject:
                 inject.setattr(host, "_crash", crash)
-                with pytest.raises(SystemExit): host.tick()
+                with pytest.raises(SystemExit) as interrupted:
+                    complete_scheduler_pass(host)
+                assert interrupted.value.code == 86
             host.close()
             host = WorkflowHost(root)
             host.initialize()
@@ -650,7 +666,7 @@ def test_quarantined_intake_collects_existing_cpu_process_once(tmp_path, monkeyp
             # explicit collection pass also exercises a second delivery after commit.
             host._collect_admitted_outcome(request.run_id, "draft-A")
         else:
-            host.tick()
+            complete_scheduler_pass(host)
         assert not host._collect_admitted_outcome(request.run_id, "draft-A")
         assert len(host.store.list_facts(request.run_id, "CanonicalOutcomeAccepted")) == 1
         assert host.store.latest_transition(experiment)["state"] == "TERMINAL"

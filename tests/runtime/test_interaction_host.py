@@ -62,6 +62,8 @@ class StoredHost:
     _grounding_task = WorkflowHost._grounding_task
     _expert_attempts = WorkflowHost._expert_attempts
     _batch_history = WorkflowHost._batch_history
+    _workflow_budget = WorkflowHost._workflow_budget
+    _experiment_allowances = WorkflowHost._experiment_allowances
     _batch_creation_available = WorkflowHost._batch_creation_available
     _batch_enabled = WorkflowHost._batch_enabled
     _plugin_binding = WorkflowHost._plugin_binding

@@ -2221,11 +2221,19 @@ def test_textual_tui_narrow_layout_stacks_panels(tmp_path: Path) -> None:
             )
             for button_id, label in (("help-button", "Help"),
                                      ("support-help-button", "Report Issue"),
+                                     ("research-button", str(app.query_one("#research-button", Button).label)),
                                      ("end-run-button", "End run")):
                 button = app.query_one(f"#{button_id}", Button)
                 assert button.region.right <= 50
                 assert button.content_region.width >= len(label)
                 assert label in visible
+            pause = app.query_one("#research-button", Button)
+            pause.label = "Resume exploration"
+            await pilot.pause()
+            assert pause.content_region.width >= len("Resume exploration")
+            assert "Resume exploration" in "\n".join(
+                strip.text for strip in app.screen._compositor.render_strips()
+            )
             await pilot.click("#help-button")
             await pilot.pause()
             legend = app.query_one("#help-legend")

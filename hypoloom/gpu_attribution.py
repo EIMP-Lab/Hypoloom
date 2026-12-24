@@ -14,6 +14,7 @@ import math
 import os
 import time
 from collections import Counter
+from contextlib import ExitStack
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,6 +196,16 @@ def _process_rows(library: Any, handle: Any, mode: str) -> tuple[GpuProcessUsage
 
 def read_gpu_processes(uuid: str) -> tuple[GpuProcessUsage, ...]:
     """Read explicit physical UUID only, without loading or executing CUDA."""
+    try:
+        with ExitStack() as resources:
+            read = _nvml_reader(uuid, resources)
+            return read()
+    except OSError as exc:
+        raise AttributionUnavailable("nvml_unavailable") from exc
+
+
+def _nvml_reader(uuid: str, resources: ExitStack) -> Callable[[], tuple[GpuProcessUsage, ...]]:
+    """Hold one device across fresh reads and ancestry checks, never across samples."""
     validate_gpu_uuid(uuid)
     try:
         library = ctypes.CDLL("libnvidia-ml.so.1")
@@ -210,17 +221,19 @@ def read_gpu_processes(uuid: str) -> tuple[GpuProcessUsage, ...]:
         )
         if initialize() != 0:
             raise AttributionUnavailable("nvml_initialize_failed")
-        try:
-            handle = ctypes.c_void_p()
-            if by_uuid(uuid.encode("ascii"), ctypes.byref(handle)) != 0:
-                raise AttributionUnavailable("nvml_device_unavailable")
+        resources.callback(shutdown)
+        handle = ctypes.c_void_p()
+        if by_uuid(uuid.encode("ascii"), ctypes.byref(handle)) != 0:
+            raise AttributionUnavailable("nvml_device_unavailable")
+
+        def read() -> tuple[GpuProcessUsage, ...]:
             return tuple(
                 row
                 for mode in ("compute", "graphics", "mps")
                 for row in _process_rows(library, handle, mode)
             )
-        finally:
-            shutdown()
+
+        return read
     except OSError as exc:
         raise AttributionUnavailable("nvml_unavailable") from exc
 
@@ -380,39 +393,42 @@ class GpuAttributionSampler:
         try:
             if active:
                 self._check_budget(started)
-                before = _normalize(self.process_provider(uuid))
-                self._check_budget(started)
-                paths = {
-                    pid: self._trace(pid, active, metadata, started) for pid in before
-                }
-                self._check_budget(started)
-                after = _normalize(self.process_provider(uuid))
-                # CUDA startup may add a process during capture. Include its
-                # ancestry and require one stable pair within the same budget;
-                # disappearing processes or further churn still remain unknown.
-                if before.keys() < after.keys():
-                    before = after
-                    paths.update({
-                        pid: self._trace(pid, active, metadata, started)
-                        for pid in before if pid not in paths
-                    })
+                with ExitStack() as resources:
+                    read = (_nvml_reader(uuid, resources) if self.process_provider is read_gpu_processes
+                            else lambda: self.process_provider(uuid))
+                    before = _normalize(read())
                     self._check_budget(started)
-                    after = _normalize(self.process_provider(uuid))
-                if before.keys() != after.keys():
-                    raise AttributionUnavailable(
-                        "process_set_reduced" if after.keys() < before.keys() else "process_set_changed"
-                    )
-                for pid, previous in metadata.items():
-                    try:
-                        current = self._read(pid, started)
-                    except (FileNotFoundError, AttributionUnavailable) as exc:
-                        if isinstance(exc, FileNotFoundError) or exc.reason == "process_exited":
-                            for key, root_pid in roots.items():
-                                if root_pid == pid and reasons[key] is None:
-                                    reasons[key] = "root_process_exited"
-                        raise
-                    if current != previous:
-                        raise AttributionUnavailable("process_metadata_changed")
+                    paths = {
+                        pid: self._trace(pid, active, metadata, started) for pid in before
+                    }
+                    self._check_budget(started)
+                    after = _normalize(read())
+                    # Allow one new pair for startup or an unrelated CUDA client
+                    # leaving a shared card. Keep ALL original metadata checks,
+                    # including the departing peer, within the same deadline.
+                    peer_drop = (after.keys() < before.keys() and len(active) == len(roots)
+                                 and any(paths.values())
+                                 and not any(paths[pid] for pid in before.keys() - after.keys()))
+                    if before.keys() < after.keys() or peer_drop:
+                        before = after
+                        paths = {pid: self._trace(pid, active, metadata, started) for pid in before}
+                        self._check_budget(started)
+                        after = _normalize(read())
+                    if before.keys() != after.keys():
+                        raise AttributionUnavailable(
+                            "process_set_reduced" if after.keys() < before.keys() else "process_set_changed"
+                        )
+                    for pid, previous in metadata.items():
+                        try:
+                            current = self._read(pid, started)
+                        except (FileNotFoundError, AttributionUnavailable) as exc:
+                            if isinstance(exc, FileNotFoundError) or exc.reason == "process_exited":
+                                for key, root_pid in roots.items():
+                                    if root_pid == pid and reasons[key] is None:
+                                        reasons[key] = "root_process_exited"
+                            raise
+                        if current != previous:
+                            raise AttributionUnavailable("process_metadata_changed")
                 sizes = Counter()
                 totals = Counter()
                 for pid, ancestry in sorted(paths.items()):

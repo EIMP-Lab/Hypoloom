@@ -15,6 +15,53 @@ _LIMIT = 131072
 _SKILL = "skills/experiment-report/SKILL.md"
 
 
+def test_frozen_plugin_reads_one_batch_and_keeps_the_combined_byte_limit(tmp_path, monkeypatch):
+    store = ExpertPluginStore(tmp_path)
+    binding = store.ensure("run", "author", "focus", max_bytes=_LIMIT)
+    root = store._repository("run", "author")
+    original = store._git
+    expected = {name.decode(): original(root, "show", f"{binding.commit}:{name.decode()}")
+                for name in original(root, "ls-tree", "-rz", "--name-only", binding.commit).split(b"\0") if name}
+    size = sum(map(len, expected.values()))
+    calls = []
+
+    def observe(repo, *args, **options):
+        calls.append(args[0])
+        return original(repo, *args, **options)
+
+    monkeypatch.setattr(store, "_git", observe)
+    (root / _SKILL).write_text("unstaged change")
+    files, _ = store._commit_files(root, "author", binding.commit, size)
+    assert len(files) > 2 and files == expected
+    assert calls == ["rev-parse", "ls-tree", "cat-file"]
+    with pytest.raises((ValueError, GitAuthoringWorkspaceError)):
+        store._commit_files(root, "author", binding.commit, size - 1)
+
+
+@pytest.mark.parametrize("defect,reason", [
+    ("identity", "differs"), ("type", "differs"), ("truncated", "truncated"),
+    ("trailing", "unexpected"),
+])
+def test_rejects_malformed_frozen_batch(tmp_path, monkeypatch, defect, reason):
+    store = ExpertPluginStore(tmp_path)
+    binding = store.ensure("run", "author", "focus", max_bytes=_LIMIT)
+    original = store._git
+
+    def malformed(repo, *args, **options):
+        data = original(repo, *args, **options)
+        if args[0] != "cat-file":
+            return data
+        if defect == "identity":
+            return b"0" * len(data.split(b" ", 1)[0]) + b" " + data.split(b" ", 1)[1]
+        if defect == "type":
+            return data.replace(b" blob ", b" tree ", 1)
+        return data[:-1] if defect == "truncated" else data + b"\n"
+
+    monkeypatch.setattr(store, "_git", malformed)
+    with pytest.raises(ValueError, match=reason):
+        store.binding_at("run", "author", binding.commit, max_bytes=_LIMIT)
+
+
 @pytest.mark.parametrize("kind", ("unknown", None, {}, []))
 def test_plugin_owner_namespace_is_explicit_and_typed(tmp_path: Path, kind):
     with pytest.raises(ValueError, match="owner_kind"):

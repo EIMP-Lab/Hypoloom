@@ -228,6 +228,37 @@ def test_recovery_surface_contains_only_the_six_accepted_queries(tmp_path: Path)
         store.close()
 
 
+def test_transition_preserves_submillisecond_order_and_original_time_on_replay(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import time
+
+    # In a real closeout, the SQLite millisecond preceded the failed Attempt's
+    # end by 57 microseconds even though the Host had already closed it.
+    ended_at = 1797846722.2230566
+    decision_at = 1797846722.223091
+    store = open_store(tmp_path)
+    try:
+        seed_run(store)
+        monkeypatch.setattr(time, "time", lambda: decision_at)
+        store._db.create_function("strftime", -1, lambda *_: "2026-12-21T09:52:02.223Z")
+        record = transition("create", 1, "CREATED")
+        with store.transaction() as tx:
+            command(tx, "create")
+            assert tx.append_transition(record)
+        first = store.latest_transition("run-1")
+        when = datetime.fromisoformat(first["created_at"])
+        assert when.tzinfo == timezone.utc
+        assert ended_at < when.timestamp() == decision_at
+        monkeypatch.setattr(time, "time", lambda: decision_at + 1)
+        with store.transaction() as tx:
+            assert not tx.append_transition(record)
+            with pytest.raises(IdentityConflict):
+                tx.append_transition({**record, "state": "ACTIVE"})
+        assert store.latest_transition("run-1") == first
+    finally:
+        store.close()
+
+
 def test_fact_and_transition_are_atomic_append_only_and_idempotent(tmp_path: Path) -> None:
     store = open_store(tmp_path)
     try:

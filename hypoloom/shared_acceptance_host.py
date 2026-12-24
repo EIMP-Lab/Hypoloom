@@ -75,6 +75,7 @@ class SharedAcceptanceHost:
         return any(self.qualifies(run_id, row["payload"].get("goal_evaluation")) for row in outcomes.values() if row["outcome_id"] in linked)
 
     def plan(self, spec, prepared, workspace, response):
+        from .dynamic_workflow import local_checks
         from .shared_acceptance_execution import plan_evaluation
         binding = spec["payload"]["goal_evaluation"]
         expected = self.binding(spec["run_id"], binding["scope"])
@@ -84,6 +85,7 @@ class SharedAcceptanceHost:
         files = {item.path: item.content_bytes() for raw in response["arguments"]["workspace_files"] if (item := WorkspaceArtifact.from_dict(raw))}
         evaluation = plan_evaluation(prepared, local_measurement=None if local is None else ScientificMeasurement.from_dict(local),
             local_files=files, goal_acceptance=acceptance if binding["scope"] == "GOAL" else None, goal_files=goal_files,
+            runtime_checks=local_checks(self.host._research_contract(spec["run_id"]).document, spec),
             preflight=binding.get("preflight"), execution_id=spec["execution_id"], timeout_seconds=spec["payload"]["execution_contract"]["timeout_seconds"],
             python_executable=str(workspace.python_executable), runtime_prefix=str(workspace.runtime_prefix))
         return evaluation.execution, evaluation

@@ -59,7 +59,9 @@ def test_failed_cpu_experiment_repairs_then_observer_and_publication_close(tmp_p
                 and (observation := json.loads(row["observation_json"]))["request"]["command"] == "EXPERIMENT_DESIGN_IMPLEMENT"
                 and observation["request"]["task_context"]["key"].get("chain") == "chain-a")
             arguments = {"candidate": design["typed_candidate"], "workspace_files": design["proposed_workspace_artifacts"]}
-            failing = [WorkspaceArtifact.from_bytes(item["path"], b"raise RuntimeError('bounded repair fixture')\n# result.json\n"
+            # An unconditional raise is refused at admission. A missing input fails inside the real Process.
+            program = b"from pathlib import Path\nPath('result.json').write_bytes(Path('repair-me.json').read_bytes())\n"
+            failing = [WorkspaceArtifact.from_bytes(item["path"], program
                 if item["path"] == "experiment.py" else WorkspaceArtifact.from_dict(item).content_bytes()).to_dict()
                 for item in arguments["workspace_files"]]
             first = host.handle_agent_tool(request.attempt_id, "submit_experiment", {**arguments, "workspace_files": failing})
@@ -67,7 +69,9 @@ def test_failed_cpu_experiment_repairs_then_observer_and_publication_close(tmp_p
             _until(host, lambda: (head := host.store.latest_transition(first["exp_id"])) is not None and head["state"] == "TERMINAL"
                 and any(row["hypothesis_id"] == hypothesis_id
                     for row in host.store.list_facts(run_id, "EvidenceLinked")))
-            assert host.handle_agent_tool(request.attempt_id, "wait_experiment", {"exp_id": first["exp_id"]})["outcome"]["outcome"] == "EXECUTION_FAILURE"
+            failed = host.handle_agent_tool(request.attempt_id, "wait_experiment", {"exp_id": first["exp_id"]})
+            assert failed["outcome"]["outcome"] == "EXECUTION_FAILURE"
+            assert "repair-me.json" in failed["tail_log"]
             second = host.handle_agent_tool(request.attempt_id, "submit_experiment", {**arguments, "replaces_experiment_id": first["exp_id"]})
             _until(host, lambda: (head := host.store.latest_transition(second["exp_id"])) is not None and head["state"] == "TERMINAL")
             assert host.handle_agent_tool(request.attempt_id, "wait_experiment", {"exp_id": second["exp_id"]})["outcome"]["outcome"] == "SUCCESS"

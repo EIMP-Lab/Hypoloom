@@ -156,7 +156,8 @@ def test_component_explains_exhausted_prerequisite_without_blocking_later_or_pee
         tier=SimpleNamespace(value="primary"), owner_role="scientist", proposer_roles=("scientist",))
     contract = SimpleNamespace(components=(component,))
     failure = SimpleNamespace(component_id="goal", task_scope="expert", owner_role="scientist",
-        task_kind="LITERATURE_REVIEW", state="CLOSED", started_at=10, attempt_id="failed",
+        task_kind="LITERATURE_REVIEW", kind="AGENT", state="CLOSED", terminal_reason="FAILED",
+        started_at=10, ended_at=11, attempt_id="failed",
         phase="literature_review", failure_code="literature_fetch_failed", operational_status="recovery_exhausted")
 
     def view(*attempts):
@@ -169,7 +170,7 @@ def test_component_explains_exhausted_prerequisite_without_blocking_later_or_pee
     assert not view(transient).blocked
     global_failure = SimpleNamespace(**{**vars(failure), "task_scope": "run", "owner_role": None})
     assert not view(global_failure).blocked
-    later = SimpleNamespace(**{**vars(failure), "started_at": 30, "attempt_id": "later",
+    later = SimpleNamespace(**{**vars(failure), "started_at": 30, "ended_at": 31, "terminal_reason": "SUCCEEDED", "attempt_id": "later",
         "operational_status": None, "failure_code": None})
     assert not view(failure, later).blocked
     component.proposer_roles = ("scientist", "peer")
@@ -196,7 +197,7 @@ def test_tui_exhausted_literature_is_visible_and_clears_for_a_new_cycle(tmp_path
     from test_monitor import _static_text
 
     snapshot = SimpleNamespace(overview=exhausted_literature_summary(tmp_path), status_source="offline-state-store",
-        experts=[SimpleNamespace(role="scientist", slot_ordinal=1)], status={})
+        experts=[SimpleNamespace(role="scientist", slot_ordinal=1)], attempts=(), status={})
 
     class View(App):
         def compose(self):
@@ -229,7 +230,7 @@ def test_tui_global_lane_survives_expert_filter_and_completed_refresh(tmp_path):
 
     rows = [record("g", "GROUNDING", kind="GROUNDING", state="OPEN")]
     snapshot = SimpleNamespace(overview=_summary(tmp_path, attempts=rows), status_source="offline-state-store",
-        experts=[SimpleNamespace(role="scientist", slot_ordinal=1)], status={})
+        experts=[SimpleNamespace(role="scientist", slot_ordinal=1)], attempts=(), status={})
 
     class View(App):
         def compose(self):

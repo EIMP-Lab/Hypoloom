@@ -2027,6 +2027,20 @@ def test_provider_schema_avoids_cli_strict_incompatible_array_bounds(command: Ag
     assert "maxItems" not in rendered
 
 
+@pytest.mark.parametrize("workspace", [False, True])
+def test_verifier_effect_is_exact_in_direct_and_workspace_schema(workspace):
+    from hypoloom.native_output import decode_output
+    request = default_request(AgentCommand.VERIFY_IMPLEMENTATION)
+    effects = _output_schema(request, tool_workspace=workspace)["properties"]["declared_effects"]
+    schema = {"type": "object", "properties": {"declared_effects": effects}}
+    valid = {"effect": request.effect_requirements[0]}
+    for values in ([], [valid, valid], [{"effect": "another"}]):
+        with pytest.raises(ValueError, match="declared_effects"):
+            decode_output(json.dumps({"declared_effects": values}), schema)
+    output = {"declared_effects": [valid]}
+    assert decode_output(json.dumps(output), schema) == output
+
+
 def test_provider_typed_expert_signal_maps_to_aci_signal(tmp_path: Path) -> None:
     value = json.loads(_VALID_OUTPUT)
     value["structured_output"]["expert_signal"] = {

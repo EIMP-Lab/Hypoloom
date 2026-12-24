@@ -4,11 +4,14 @@ import json
 import os
 import sqlite3
 import sys
+import time
+from threading import get_ident
 from collections import OrderedDict
 from copy import deepcopy
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, is_dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
@@ -178,7 +181,12 @@ class StateTransaction:
         head = self.latest_transition(workflow_id)
         if head is None and (revision != 1 or data.get("previous_state") is not None): raise RevisionConflict("initial revision must be 1 with no previous_state")
         if head is not None and (revision != head["revision"] + 1 or data.get("previous_state") != head["state"]): raise RevisionConflict(f"expected revision {head['revision'] + 1} from {head['state']!r}")
-        return self._insert("workflow_transitions", columns, values, "workflow_id=? AND revision=?", (workflow_id, revision), "transition")
+        # SQLite's default drops submillisecond precision, which can put a
+        # transition before its already closed Attempt. Stamp only new rows,
+        # after the replay comparison, using the same wall clock as Attempts.
+        created_at = datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        return self._insert("workflow_transitions", (*columns, "created_at"), (*values, created_at),
+                            "workflow_id=? AND revision=?", (workflow_id, revision), "transition")
     def _facts(self, clause: str, params: Sequence[Any]) -> list[dict[str, Any]]:
         rows = [dict(row) for row in self.execute("SELECT * FROM research_facts " + clause, params).fetchall()]
         for row in rows:
@@ -287,7 +295,8 @@ class StateStore:
     def __init__(self, state_root: str | os.PathLike[str], writer_capability: HostWriterCapability | None = None, *, busy_timeout_ms: int = 5_000) -> None:
         self.state_root = Path(state_root); self.database_path = self.state_root / "state.sqlite"; self._capability = writer_capability; self._timeout = int(busy_timeout_ms); self._db: sqlite3.Connection | None = None
         self._read_cache = _ReadCache()
-        self._read_cache_active = False
+        self._read_cache_active: int | None = None
+        self._scope_reader: sqlite3.Connection | None = None
         self._read_cache_changes = None
         if self._timeout <= 0: raise ValueError("busy_timeout_ms must be positive")
     @property
@@ -356,11 +365,27 @@ class StateStore:
         if not self.writable or self._read_cache_active:
             yield
             return
-        self._read_cache_active = True
+        self._read_cache_active = get_ident()
         try: yield
-        finally: self._read_cache_active = False
+        finally:
+            reader, self._scope_reader = self._scope_reader, None
+            self._read_cache_active = None
+            if reader is not None:
+                reader.close()
+
+    @contextmanager
+    def _query_reader(self, *, reusable: bool = True) -> Iterator[sqlite3.Connection]:
+        """Fully consume each SELECT in autocommit mode on this tick's thread."""
+        if reusable and self._read_cache_active == get_ident() and self._db is not None:
+            if self._scope_reader is None:
+                self._scope_reader = self._connect(True)
+            yield self._scope_reader
+        else:
+            with self.readonly_connection() as db:
+                yield db
+
     def cached_read(self, key: object, read: Callable[[], Any]) -> Any:
-        if not self._read_cache_active or self._db is None or self._db.in_transaction:
+        if self._read_cache_active != get_ident() or self._db is None or self._db.in_transaction:
             return read()
         if self._read_cache_changes != self.total_changes:
             self._read_cache.clear()
@@ -377,7 +402,8 @@ class StateStore:
         finally: db.close()
     def inspect(self, sql: str, parameters: Sequence[Any] = ()) -> tuple[dict[str, Any], ...]:
         def read():
-            with self.readonly_connection() as db: return tuple(dict(row) for row in db.execute(sql, tuple(parameters)))
+            with self._query_reader(reusable=sql.lstrip()[:7].upper() == "SELECT ") as db:
+                return tuple(dict(row) for row in db.execute(sql, tuple(parameters)))
         return self.cached_read(("sql", sql, tuple(parameters)), read)
     def checkpoint_truncate(self) -> tuple[int, int, int]:
         if not self.writable: raise WriterCapabilityError("Host writer capability required")
@@ -387,7 +413,7 @@ class StateStore:
         return tuple(int(value) for value in self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())  # type: ignore[return-value]
     def _read(self, method: str, *args: Any, **kwargs: Any) -> Any:
         def read():
-            with self.readonly_connection() as db: return getattr(StateTransaction(db), method)(*args, **kwargs)
+            with self._query_reader() as db: return getattr(StateTransaction(db), method)(*args, **kwargs)
         return self.cached_read(("read", method, args, tuple(kwargs.items())), read)
     def get_run(self, run_id: str) -> dict[str, Any] | None: return self._read("get_run", run_id)
     def latest_transition(self, workflow_id: str) -> dict[str, Any] | None: return self._read("latest_transition", workflow_id)

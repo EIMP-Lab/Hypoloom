@@ -252,6 +252,7 @@ class _LiteratureFetcher:
 
 
 class _QualifiedClaudeStub:
+    runtime_files = ()
     claude_executable = Path("/bin/true")
     bwrap_path = None
     settings_path = None

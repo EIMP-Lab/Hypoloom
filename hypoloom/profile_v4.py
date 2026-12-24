@@ -60,10 +60,12 @@ class _Validator:
         return value
 
 
-_GOAL = {"preflight", "evaluator_seed", "title", "description", "metric", "constraints", "implementation_requirements", "stop_conditions", "completion", "evaluation"}
+_GROUNDING_FIELDS = ("preflight", "require_threshold_examples", "evaluator_seed", "local_all_of", "local_negative_unit", "require_staged_goal")
+_GOAL = {*_GROUNDING_FIELDS, "title", "description", "metric", "constraints", "implementation_requirements",
+         "stop_conditions", "completion", "evaluation"}
 _EXPERT = {"name", "role", "persona", "focus", "model", "effort", "max_forks", "max_hypotheses_per_round", "stage_overrides"}
 _DEFAULTS = {"model", "effort", "max_forks", "max_hypotheses_per_round"}
-_METHOD = {"schema_version", "runtime", "budget", "literature", "inner_loop", "interaction", "graph_evolution", "memory", "output_correction"}
+_METHOD = {"schema_version", "runtime", "budget", "literature", "inner_loop", "interaction", "graph_evolution", "memory", "output_correction", "dynamic_workflow"}
 _SAFETY = {"evaluation_only_read_paths", "allow_read_paths", "sandbox_os", "gpus", "max_gpus_per_experiment", "experiment_timeout_minutes", "per_expert_budget_usd", "total_budget_usd", "bash", "filesystem"}
 _STAGES = {"grounding", "literature_review", "hypothesis_proposal", "hypothesis_proposal.forward",
     "hypothesis_proposal.backward", "hypothesis_proposal.synthesis", "inner_loop.code", "inner_loop.run",
@@ -84,6 +86,40 @@ def _model(v: _Validator, value: Mapping[str, Any], location: str) -> None:
 
 
 def _methodology(v: _Validator, value: Mapping[str, Any]) -> None:
+    if "dynamic_workflow" in value:
+        prefix = "methodology.yaml.dynamic_workflow"
+        dynamic = v.object(value["dynamic_workflow"],
+            {"max_submissions", "max_consecutive_blocks", "require_entrypoint_smoke", "runtime_checks",
+             "required_negative_case", "prior_evidence"}, prefix)
+        if "required_negative_case" in dynamic:
+            from .evaluator_examples import valid_case_name
+            name = dynamic["required_negative_case"]
+            if not valid_case_name(name) or name == "baseline":
+                v.error(prefix + ".required_negative_case", "name a variant other than baseline using [A-Za-z0-9_-]{1,64}")
+        if "prior_evidence" in dynamic:
+            prior = dynamic["prior_evidence"]
+            if not isinstance(prior, list) or not 1 <= len(prior) <= 4:
+                v.error(prefix + ".prior_evidence", "provide 1–4 explicit historical references")
+            else:
+                for index, item in enumerate(prior):
+                    location = f"{prefix}.prior_evidence[{index}]"
+                    fields = ("source", "protocol", "metric", "value")
+                    entry = v.object(item, set(fields), location)
+                    for key in fields:
+                        text = v.text(entry.get(key), location + "." + key)
+                        if len(text) > 256:
+                            v.error(location + "." + key, "use at most 256 characters")
+        if "runtime_checks" in dynamic:
+            from .verification_probe import validate_runtime_checks
+            try:
+                validate_runtime_checks(dynamic["runtime_checks"])
+            except (ValueError, TypeError) as exc:
+                v.error(prefix + ".runtime_checks", str(exc))
+        v.number(dynamic.get("max_submissions"), prefix + ".max_submissions", integer=True)
+        if "max_consecutive_blocks" in dynamic:
+            v.number(dynamic["max_consecutive_blocks"], prefix + ".max_consecutive_blocks", integer=True)
+        if "require_entrypoint_smoke" in dynamic:
+            v.boolean(dynamic["require_entrypoint_smoke"], prefix + ".require_entrypoint_smoke")
     definitions = {
         "literature": {"enabled", "tools", "max_sources", "credentials_file", "proxy_domains", "direct_domains", "default_route"},
         "inner_loop": {"max_iterations_per_hypothesis", "repair_attempts"},
@@ -265,11 +301,26 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
     if not isinstance(requirements, dict) or len(requirements) > 12:
         v.error("goal.yaml.implementation_requirements", "expected a mapping of at most 12 check IDs to observable engineering requirements")
         requirements = {}
+    example_bytes = 0
     for key, requirement in requirements.items():
+        if isinstance(requirement, dict):
+            from .entrypoint_validation import probe_rule_issue
+            location = f"goal.yaml.implementation_requirements.{key}"
+            if issue := probe_rule_issue(requirement, requirements):
+                v.error(location, issue)
+            if "probe_example" in requirement:
+                location += ".probe_example"
+                try:
+                    example_bytes += len(v.text(requirement["probe_example"], location).encode("utf-8"))
+                except UnicodeEncodeError:
+                    v.error(location, "expected UTF-8 text")
+            requirement = requirement.get("description")
         if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
                 or key == "formal_entrypoint" or not isinstance(requirement, str)
                 or not requirement.strip() or "\x00" in requirement or len(requirement) > 1024):
             v.error("goal.yaml.implementation_requirements", "use a unique short ASCII check ID other than formal_entrypoint and 1..1024 characters of text")
+    if example_bytes > 4096:
+        v.error("goal.yaml.implementation_requirements", "probe_example text exceeds 4096 UTF-8 bytes across checks")
     stops = v.object(goal.get("stop_conditions", {}), {"max_wall_clock_hours", "target_metric"}, "goal.yaml.stop_conditions")
     if "max_rounds_per_expert" in stops:
         v.error("goal.yaml.stop_conditions.max_rounds_per_expert",
@@ -287,6 +338,10 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
             _model(v, {"model": model}, "experts.yaml.stage_models." + key)
     if "grounding" in experts:
         _model(v, v.object(experts["grounding"], {"model", "effort"}, "experts.yaml.grounding"), "experts.yaml.grounding")
+    workflow = methodology.get("dynamic_workflow")
+    if (isinstance(workflow, Mapping) and (workflow.get("require_entrypoint_smoke") or workflow.get("runtime_checks"))
+            and "verifier" not in experts):
+        v.error("experts.yaml.verifier", "LOCAL entrypoint checks need an independent verifier model")
     if "verifier" in experts:
         selected = v.object(experts["verifier"], {"model", "effort"}, "experts.yaml.verifier")
         _model(v, selected, "experts.yaml.verifier")
@@ -322,6 +377,23 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
                 raise ValueError("preflight requires shared Grounding evaluation")
         except ValueError as exc:
             v.error("goal.yaml.preflight", str(exc))
+    if "local_all_of" in goal:
+        units = v.strings(goal["local_all_of"], "goal.yaml.local_all_of", nonempty=True)
+        if any(unit != unit.strip() for unit in units):
+            v.error("goal.yaml.local_all_of", "unit names must have no surrounding whitespace")
+        if goal.get("evaluation") != "grounding" or "dynamic_workflow" not in methodology:
+            v.error("goal.yaml.local_all_of", "requires Grounding evaluation and dynamic_workflow")
+    if "local_negative_unit" in goal:
+        workflow = methodology.get("dynamic_workflow")
+        if ("local_all_of" not in goal or goal["local_negative_unit"] not in units
+                or not isinstance(workflow, dict) or not workflow.get("required_negative_case")):
+            v.error("goal.yaml.local_negative_unit", "name a local_all_of unit and set dynamic_workflow.required_negative_case")
+    if "require_staged_goal" in goal and (type(goal["require_staged_goal"]) is not bool
+            or goal.get("evaluation") != "grounding" or "dynamic_workflow" not in methodology):
+        v.error("goal.yaml.require_staged_goal", "requires a boolean, Grounding evaluation and dynamic_workflow")
+    if "require_threshold_examples" in goal:
+        if type(goal["require_threshold_examples"]) is not bool or goal.get("evaluation") != "grounding":
+            v.error("goal.yaml.require_threshold_examples", "requires a boolean and Grounding evaluation")
     if "evaluator_seed" in goal:
         from .evaluator_examples import checked_seed_spec
         try:
@@ -396,7 +468,11 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
     max_sources = methodology.get("literature", {}).get("max_sources", 8) if isinstance(methodology.get("literature", {}), dict) else 8
     if isinstance(role_budgets, dict):
         for role in roles: role_budgets.setdefault(role["id"], {"max_papers": max_sources})
-    context = [*constraints, *(f"{key}: {text}" for key, text in requirements.items())]
+    context = list(constraints)
+    for key, text in requirements.items():
+        if isinstance(text, dict):
+            text = f"{text.get('description')} (public_call={text.get('public_call')})"
+        context.append(f"{key}: {text}")
     legacy = project_profile_v3(goal={"topic": title, "objective": description, "context": "\n".join(context), "completion": completion},
         experts={"roles": roles}, methodology={"schema_version": 3, "mode": {"research_loop": "expert-six-node/1", "domain_grounding": "required",
             "experiment_isolation": "git_authoring_worktree", "observer": "disabled", "component_ownership": "balanced"},
@@ -405,8 +481,7 @@ def project_profile_v4(*, goal: Mapping[str, Any], experts: Mapping[str, Any], m
     settings = {"profile_version": 4, "goal": {"constraints": constraints, "stop_conditions": {key: value for key, value in stops.items() if key != "target_metric"},
         "completion_mode": "explicit_signals" if "completion" in goal else "shared_goal",
         **({"implementation_requirements": requirements} if requirements else {}),
-        **({"preflight": goal["preflight"]} if "preflight" in goal else {}),
-        **({"evaluator_seed": goal["evaluator_seed"]} if "evaluator_seed" in goal else {}),
+        **{key: goal[key] for key in _GROUNDING_FIELDS if key in goal},
         **({"evaluation": "grounding"} if goal.get("evaluation") == "grounding" else {})}, "experts": experts,
         "methodology": {key: value for key, value in methodology.items() if key not in {"schema_version", "runtime", "budget"}},
         "language": language, "notify": notify, "safety": {key: value for key, value in safety.items() if key not in {"allow_read_paths", "sandbox_os", "experiment_timeout_minutes"}}}
@@ -527,7 +602,8 @@ def validate_product_settings(value: object, *, allow_legacy_round_limit: bool =
     if not isinstance(value, dict) or set(value) != {"profile_version", "goal", "experts", "methodology", "language", "notify", "safety"} or value["profile_version"] != 4:
         raise ValueError("invalid Profile v4 product settings")
     goal = value["goal"]
-    if not isinstance(goal, dict) or set(goal) - {"evaluation", "evaluator_seed", "implementation_requirements", "preflight"} != {"constraints", "stop_conditions", "completion_mode"} or goal["completion_mode"] not in {"shared_goal", "explicit_signals"}:
+    optional = {*_GROUNDING_FIELDS, "evaluation", "implementation_requirements"}
+    if not isinstance(goal, dict) or set(goal) - optional != {"constraints", "stop_conditions", "completion_mode"} or goal["completion_mode"] not in {"shared_goal", "explicit_signals"}:
         raise ValueError("invalid Profile v4 goal controls")
     if "evaluation" in goal and (goal["evaluation"] != "grounding" or goal["completion_mode"] != "shared_goal"):
         raise ValueError("Grounding evaluation requires shared_goal controls")
@@ -540,10 +616,7 @@ def validate_product_settings(value: object, *, allow_legacy_round_limit: bool =
         if validator.issues: raise ValueError("legacy expert round limit must be a positive integer")
     projected = project_profile_v4(goal={"title": "Admitted product controls", "description": "Validate controls without redefining scientific components.",
         "constraints": goal["constraints"], "stop_conditions": stops,
-        **({"implementation_requirements": goal["implementation_requirements"]} if "implementation_requirements" in goal else {}),
-        **({"evaluator_seed": goal["evaluator_seed"]} if "evaluator_seed" in goal else {}),
-        **({"preflight": goal["preflight"]} if "preflight" in goal else {}),
-        **({"evaluation": goal["evaluation"]} if "evaluation" in goal else {})}, experts=value["experts"],
+        **{key: item for key, item in goal.items() if key in optional}}, experts=value["experts"],
         methodology={"schema_version": 4, **value["methodology"]}, language=value["language"], notify=value["notify"], safety=value["safety"])
     if projected.issues: raise ValueError("invalid Profile v4 controls: " + "; ".join(issue.location + ": " + issue.message for issue in projected.issues))
     return copy.deepcopy(value)

@@ -174,7 +174,7 @@ def prepared(tmp_path, devices, monkeypatch):
         if path.stem == "safety":
             document.update(gpus=[A], allow_read_paths=[str(target)])
         if path.stem == "methodology":
-            document["runtime"].update(target_repo=str(target), conda_env=sys.prefix)
+            document["runtime"].update(target_repo=str(target), conda_env=str(Path(sys.prefix).resolve()))
             document["budget"]["min_vram_per_experiment"] = 1024
         (profile / path.name).write_text(yaml.safe_dump(document, allow_unicode=True))
     args = bootstrap.build_parser().parse_args(["inspect", "topic", "--repository", str(repository),

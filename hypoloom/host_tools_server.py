@@ -69,6 +69,10 @@ _TOOLS = (
                 },
                 "gpus": {"type": "integer", "minimum": 0},
                 "timeout_min": {"type": "number", "exclusiveMinimum": 0},
+                "estimated_runtime_seconds": {"type": "number", "exclusiveMinimum": 0,
+                    "description": "Estimate full Process time from a timed sample or comparable run, including every arm and replicate. Check get_resources.time_budget.training_seconds after queue and verification allowance. Separate from timeout_min."},
+                "runtime_estimate_basis": {"type": "string", "minLength": 1, "maxLength": 1024,
+                    "description": "With estimated_runtime_seconds, give timing or workload evidence when confirmation differs by more than 2x from the selected parent's projection."},
                 "description": {"type": "string"},
                 "replaces_experiment_id": {"type": "string"},
                 "resource_estimate": _RESOURCE_ESTIMATE_SCHEMA,
@@ -159,7 +163,8 @@ _TOOL_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in (*_TOOLS, *_RESOU
 
 
 def scoped_tools(scope: str, tools: tuple[str, ...] | None = None, *,
-                 candidate_schema: Mapping[str, Any] | None = None, entrypoint_smoke: bool = False) -> tuple[dict[str, Any], ...]:
+                 candidate_schema: Mapping[str, Any] | None = None, entrypoint_smoke: bool = False,
+                 runtime_estimate: bool = False, require_smoke: bool = False) -> tuple[dict[str, Any], ...]:
     references = tools is not None and "get_submission_receipt" in tools
     if scope == "execution": selected = (*_TOOLS, *_RESOURCE_TOOLS, *((_RECEIPT,) if references else ()))
     elif scope == "verification": selected = (_REPORT,)
@@ -169,12 +174,20 @@ def scoped_tools(scope: str, tools: tuple[str, ...] | None = None, *,
     if scope == "execution":
         properties = dict(_TOOL_SCHEMAS["submit_experiment"]["properties"])
         if candidate_schema is not None: properties["candidate"] = candidate_schema
-        if not entrypoint_smoke: properties.pop("entrypoint_smoke")
+        if not entrypoint_smoke and not require_smoke: properties.pop("entrypoint_smoke")
+        if not runtime_estimate:
+            properties.pop("estimated_runtime_seconds")
+            properties.pop("runtime_estimate_basis")
         extra = {}
         if references:
             properties.update(candidate_ref={"type": "string", "description": "Use design for the accepted design, or the predecessor exp_id for a repair. Supply only changed method, acceptance_criteria, execution_argv or resource_preference in candidate. Host supplies frozen parser files."},
                               resource_estimate_ref=_REFERENCE)
             extra = {"required": [], "anyOf": [{"required": ["candidate_ref"]}, {"required": ["candidate"]}]}
+        if require_smoke:
+            extra["required"] = [*extra.get("required", ["candidate"]), "entrypoint_smoke"]
+            properties["description"] = {**properties["description"], "description":
+                "Help the independent verifier reproduce the sample. Name the callable, arguments, "
+                "observable operations and output paths."}
         selected = tuple({**item, "inputSchema": {**item["inputSchema"], "properties": properties, **extra}}
             if item["name"] == "submit_experiment" else item for item in selected)
         if references:
@@ -220,7 +233,8 @@ class HostToolFieldError(ValueError):
         self.detail = detail
 
 
-def _arguments(tool: str, arguments: Any, *, references: bool = False) -> dict[str, Any]:
+def _arguments(tool: str, arguments: Any, *, references: bool = False,
+               fields: Mapping[str, Any] | None = None, require_smoke: bool = False) -> dict[str, Any]:
     if tool not in _TOOL_SCHEMAS:
         raise ValueError("unknown Host tool")
     if not isinstance(arguments, dict):
@@ -234,6 +248,15 @@ def _arguments(tool: str, arguments: Any, *, references: bool = False) -> dict[s
             properties["candidate_ref"] = _REFERENCE
             if "candidate_ref" in arguments:
                 required.discard("candidate")
+    if fields is not None:
+        # The invocation can grant fewer fields than the combined tool catalog.
+        properties = fields
+    if tool == "submit_experiment" and require_smoke:
+        smoke = arguments.get("entrypoint_smoke")
+        if (not isinstance(smoke, dict) or set(smoke) != {"args", "outputs"}
+                or any(not isinstance(smoke[k], list) or not smoke[k] for k in ("args", "outputs"))):
+            raise ValueError('Required entrypoint_smoke needs args and outputs. Use the actual sample, e.g. '
+                '{"entrypoint_smoke":{"args":["--smoke"],"outputs":["sample.json"]}}.')
     if set(arguments) - set(properties):
         # Bound field names, never echo arbitrary values (which can hold secrets).
         unknown = ", ".join(json.dumps(str(name)[:64]) for name in sorted(set(arguments) - set(properties), key=str)[:8])
@@ -270,7 +293,7 @@ def _arguments(tool: str, arguments: Any, *, references: bool = False) -> dict[s
             valid = type(value) is int and 1 <= value <= (10 if name == "max_results" else 100000)
         elif name == "query":
             valid = isinstance(value, str) and bool(value.strip()) and len(value) <= 2000 and "\x00" not in value
-        elif name in {"max_wait_seconds", "timeout_min"}:
+        elif name in {"max_wait_seconds", "timeout_min", "estimated_runtime_seconds"}:
             valid = isinstance(value, (int, float)) and not isinstance(value, bool)
             if valid:
                 valid = 0 <= value <= 600 if name == "max_wait_seconds" else value > 0
@@ -281,9 +304,9 @@ def _arguments(tool: str, arguments: Any, *, references: bool = False) -> dict[s
             hint = ' Example: {"gpus":1}.' if name == "gpus" else ""
             raise ValueError(f"invalid tool argument: {name} expects {expected}." + hint)
         if name == "resource_estimate":
-            fields = _RESOURCE_ESTIMATE_SCHEMA["properties"]
+            estimate_fields = _RESOURCE_ESTIMATE_SCHEMA["properties"]
             missing = set(_RESOURCE_ESTIMATE_SCHEMA["required"]) - value.keys()
-            if missing or value.keys() - fields.keys():
+            if missing or value.keys() - estimate_fields.keys():
                 raise ValueError("resource_estimate expects workload (object), peak_memory_mib (positive integer), "
                                  "basis (string) and optional measurement_attempt_ids (array). "
                                  'Example: {"workload":{"batch":"8"},"peak_memory_mib":2048,"basis":"measured peak"}.')
@@ -336,6 +359,7 @@ class AgentToolServer:
         capture_workspace: Callable[[Mapping[str, Any]], list[dict[str, Any]]] | None = None,
         max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES,
         *, scope: str = "execution", tools: tuple[str, ...] | None = None,
+        entrypoint_smoke: bool = False, runtime_estimate: bool = False, require_smoke: bool = False,
         diagnostics: RuntimeDiagnostics | None = None,
     ) -> None:
         if not attempt_id or max_request_bytes < 1:
@@ -349,7 +373,9 @@ class AgentToolServer:
         self.capture_workspace = capture_workspace
         self.diagnostics = diagnostics
         self.max_request_bytes = max_request_bytes
-        self.allowed_tools = frozenset(tool["name"] for tool in scoped_tools(scope, tools))
+        fields = {t["name"]: t["inputSchema"]["properties"] for t in scoped_tools(
+            scope, tools, entrypoint_smoke=entrypoint_smoke, runtime_estimate=runtime_estimate, require_smoke=require_smoke)}
+        self.allowed_tools = frozenset(fields)
         self._calls: queue.Queue[_PendingCall] = queue.Queue()
         self._closed = threading.Event()
         self._pending: dict[int, _PendingCall] = {}
@@ -382,7 +408,8 @@ class AgentToolServer:
                     if tool not in endpoint.allowed_tools:
                         raise ValueError("Host tool is not authorized for this invocation scope")
                     diagnostic_tool = tool
-                    arguments = _arguments(tool, document["arguments"], references="get_submission_receipt" in endpoint.allowed_tools)
+                    arguments = _arguments(tool, document["arguments"], fields=fields[tool], require_smoke=require_smoke,
+                        references="get_submission_receipt" in endpoint.allowed_tools)
                     call = _PendingCall(tool, arguments)
                     with endpoint._lock:
                         if endpoint._closed.is_set():
@@ -553,9 +580,10 @@ def _call_host(
     return result
 
 
-def call_tool(socket_path: str, tool: str, arguments: Any, *, references: bool = False) -> dict[str, Any]:
+def call_tool(socket_path: str, tool: str, arguments: Any, *, references: bool = False,
+              fields: Mapping[str, Any] | None = None, require_smoke: bool = False) -> dict[str, Any]:
     """Perform one MCP call; wait polls statuses without blocking Host service."""
-    arguments = _arguments(tool, arguments, references=references)
+    arguments = _arguments(tool, arguments, references=references, fields=fields, require_smoke=require_smoke)
     if references and tool == "submit_experiment":
         try:
             return _call_host(socket_path, tool, arguments)
@@ -613,14 +641,17 @@ def serve_stdio(
     socket_path: str, *, max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES,
     scope: str = "execution", tools: tuple[str, ...] | None = None,
     output_schema_path: str | None = None, entrypoint_smoke: bool = False,
-    archive_session: str | None = None,
+    archive_session: str | None = None, runtime_estimate: bool = False, require_smoke: bool = False,
 ) -> int:
     """MCP newline JSON transport; stdout contains only protocol responses."""
     schema = {} if output_schema_path is None else _decode(Path(output_schema_path).read_bytes())
     selected_tools = scoped_tools(scope, tools,
-        candidate_schema=schema.get("$defs", {}).get("ExperimentSpecCandidate"), entrypoint_smoke=entrypoint_smoke)
+        candidate_schema=schema.get("$defs", {}).get("ExperimentSpecCandidate"), entrypoint_smoke=entrypoint_smoke,
+        runtime_estimate=runtime_estimate, require_smoke=require_smoke)
+    fields = {t["name"]: t["inputSchema"]["properties"] for t in selected_tools}
     def invoke(name, arguments):
-        result = call_tool(socket_path, name, arguments, references=tools is not None and "get_submission_receipt" in tools)
+        result = call_tool(socket_path, name, arguments, fields=fields[name],
+            references="get_submission_receipt" in fields, require_smoke=require_smoke)
         if archive_session and name in ("web_search", "web_fetch"):
             # Paired tool records are independently matched against the Host retrieval log.
             import uuid
@@ -710,12 +741,14 @@ def main() -> int:
     parser.add_argument("--tool", action="append")
     parser.add_argument("--output-schema")
     parser.add_argument("--entrypoint-smoke", action="store_true")
+    parser.add_argument("--require-smoke", action="store_true")
+    parser.add_argument("--runtime-estimate", action="store_true")
     parser.add_argument("--archive-session")
     arguments = parser.parse_args()
     return serve_stdio(arguments.socket, scope=arguments.scope,
         tools=None if arguments.tool is None else tuple(arguments.tool),
         output_schema_path=arguments.output_schema, entrypoint_smoke=arguments.entrypoint_smoke,
-        archive_session=arguments.archive_session)
+        archive_session=arguments.archive_session, runtime_estimate=arguments.runtime_estimate, require_smoke=arguments.require_smoke)
 
 
 if __name__ == "__main__":

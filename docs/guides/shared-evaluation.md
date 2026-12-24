@@ -46,6 +46,14 @@ Use small synthetic or public examples with known answers. The default fixture i
 
 Provide every declared raw artifact for each variant under `/acceptance/work/cases/<case>/`. The Host runs the parser in a fresh CPU sandbox per case, with a shared 15-second ceiling and the Grounding byte budget. A mismatch identifies the failing case during the existing correction phase. Keep fixtures outside `parser_files`.
 
+### Test strict thresholds before accepting the parser
+
+For a v4 `goal.yaml` with `evaluation: grounding`, set `require_threshold_examples: true` to require labeled examples during native Grounding. Leave the field out to keep examples optional. Enable it for a goal with at least one strict numeric criterion and enough room for all cases in the eight-example limit.
+
+Supply one passing case and a failing case at each exact `GT` or `LT` threshold. All validity checks must pass. For `ALL`, every other criterion must pass in that case. For `ANY`, every other criterion must fail. The Host checks the expected answers and runs the actual parser against the corresponding raw files. The formal decision still uses the original strict comparisons.
+
+For a mean, vary the input scores. For example, 0.66, 0.67, 0.67, 0.66 and 0.49 average exactly 0.63. Preserve the decimal values through aggregation. A binary floating-point sum can put the result just above the threshold. Include a nearby passing case to catch accidental rounding.
+
 ### Reserve data for the formal GOAL Process
 
 In a v4 Profile with `evaluation: grounding`, list training and development directories under `safety.yaml`'s `allow_read_paths`. Use `evaluation_only_read_paths` for separate held-out files or directories.
@@ -75,7 +83,9 @@ evaluator_seed:
   protocol: study-v1
 ```
 
-Admission reads the selected files from the target's bound Git commit. The new Grounding workspace starts with these source files and examples. Retries preserve draft edits. A final submission must preserve the selected protocol's criteria, validity checks, diagnostics and raw input names, and pass its pinned examples even if the draft examples change. Grounding then publishes the evaluator with a new source Attempt. For a changed scientific question or split, select a matching protocol version or start Grounding with a fresh evaluator.
+With `path`, admission reads files from the bound target commit. For a read-only target, the Profile can carry the same reviewed package as UTF-8 text. Keep `protocol`, omit `path` and set `evaluator_seed.files` to a mapping from each relative filename to its complete contents. Include `acceptance.json`, the declared parser sources, `work/acceptance-cases.json`, the baseline and all named raw fixtures. Use exactly the files in the protocol. The target remains Git-bound and the same total byte limit applies. Profile contents travel with run inputs. Keep fixtures small, synthetic and free of secrets.
+
+The new Grounding workspace starts with these source files and examples. Retries preserve draft edits. A final submission must preserve the selected protocol's criteria, validity checks, diagnostics and raw input names, and pass its pinned examples even if the draft examples change. Grounding then publishes the evaluator with a new source Attempt. For a changed scientific question or split, select a matching protocol version or start Grounding with a fresh evaluator.
 
 ### Run a pinned development sample before GOAL evaluation
 

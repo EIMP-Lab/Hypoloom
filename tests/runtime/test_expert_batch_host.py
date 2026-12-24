@@ -496,34 +496,50 @@ def test_next_cycle_uses_adjudicated_parent_and_respects_round_cap(batch_host, r
         assert all("tail_log" not in record for record in records)
 
 
+def _hold_process_groups(host, monkeypatch):
+    """Keep the real 0.6 s processes alive during preparation of the next chain."""
+    import os
+    import signal
+    start, held = host.runner.start, []
+    def start_held(*args, **kwargs):
+        handle = start(*args, **kwargs)
+        os.killpg(handle.process_group_id, signal.SIGSTOP)
+        held.append(handle)
+        return handle
+    monkeypatch.setattr(host.runner, "start", start_held)
+    return held
+
+
 @pytest.mark.parametrize("batch_host", ["parallel", "max-forks-one"], indirect=True)
-def test_parallel_chain_processes_obey_the_actual_profile_fork_limit(batch_host, request):
+def test_parallel_chain_processes_obey_the_actual_profile_fork_limit(batch_host, request, monkeypatch):
+    import os
+    import signal
     host = batch_host
+    expected = 1 if request.node.callspec.params["batch_host"] == "max-forks-one" else 2
     maximum = 0
+    if expected == 2:
+        with monkeypatch.context() as patch:
+            held = _hold_process_groups(host, patch)
+            _until(host, lambda: len(held) == 2)
+            maximum = len(host.store.list_attempts(kind="PROCESS", state="OPEN"))
+            assert maximum == 2
+            for handle in held:
+                os.killpg(handle.process_group_id, signal.SIGCONT)
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and host.store.latest_transition("batch-host")["state"] != "COMPLETED":
         host.tick()
         maximum = max(maximum, len([row for row in host.store.list_attempts() if row["kind"] == "PROCESS" and row["state"] == "OPEN"]))
         time.sleep(0.005)
     assert host.store.latest_transition("batch-host")["state"] == "COMPLETED"
-    assert maximum == (1 if request.node.callspec.params["batch_host"] == "max-forks-one" else 2)
+    assert maximum == expected
+    assert [row["terminal_reason"] for row in host.store.list_attempts(kind="PROCESS")] == ["SUCCEEDED"] * 2
 
 
 @pytest.mark.parametrize("batch_host", ["restart"], indirect=True)
 def test_restart_recovers_two_active_chains_without_duplicate_submit_or_selection(batch_host, monkeypatch):
-    import os
-    import signal
     from hypoloom.runner import process_group_exists
     host = batch_host
-    start, held = host.runner.start, []
-    def start_held(*args, **kwargs):
-        handle = start(*args, **kwargs)
-        held.append(handle)
-        # Keep both real groups alive until teardown; a 0.6-second task can
-        # otherwise finish before the second chain's preparation completes.
-        os.killpg(handle.process_group_id, signal.SIGSTOP)
-        return handle
-    monkeypatch.setattr(host.runner, 'start', start_held)
+    held = _hold_process_groups(host, monkeypatch)
     _until(host, lambda: len([row for row in host.store.list_attempts() if row["kind"] == "PROCESS" and row["state"] == "OPEN"]) == 2)
     assert len(held) == 2 and all(handle.returncode is None and process_group_exists(handle.process_group_id) for handle in held)
     root = host.state_root

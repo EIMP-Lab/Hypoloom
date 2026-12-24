@@ -12,6 +12,7 @@ dev 分支同时保留开发约定与验证历史。
 | [初始化](guides/initialization.zh-CN.md) | 模型选择、预算和启动检查 |
 | [多运行时与认证](guides/agent-runtimes.zh-CN.md) | 选择厂商、按阶段分配模型、配置 API 或订阅登录 |
 | [共享 GOAL 评估](guides/shared-evaluation.zh-CN.md) | 仅供报告的诊断值、留出数据和评估器复用 |
+| [dev 动态工作流](guides/dynamic-workflow.zh-CN.md) | 提交与正式实验预算、运行时检查、按证据调度 |
 | [代码实现检验](guides/implementation-verification.zh-CN.md) | 独立代码检查、探针及逐专家交付证据 |
 | [个人配置](../config/README.zh-CN.md) | 六个 YAML 文件、字段说明与中文模板示例 |
 | [Profile 模板](../profiles/README.zh-CN.md) | 起始模板、配置流程与运行限制 |

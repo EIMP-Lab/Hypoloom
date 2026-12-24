@@ -28,7 +28,7 @@ class PreparedEvaluation:
 def plan_evaluation(prepared: PreparedExecution, *, local_measurement: ParserDeclaration | None,
         local_files: Mapping[str, bytes], goal_acceptance: ParserDeclaration | None,
         goal_files: Mapping[str, bytes], execution_id: str, timeout_seconds: float,
-        python_executable: str = sys.executable, runtime_prefix: str = sys.prefix, preflight=None) -> PreparedEvaluation:
+        python_executable: str = sys.executable, runtime_prefix: str = sys.prefix, preflight=None, runtime_checks=None) -> PreparedEvaluation:
     if local_measurement is None and goal_acceptance is None:
         return PreparedEvaluation(prepared, None, None)
     raw = replace(prepared.process_request, stdout_path="raw-stdout.log", stderr_path="raw-stderr.log")
@@ -41,7 +41,7 @@ def plan_evaluation(prepared: PreparedExecution, *, local_measurement: ParserDec
     goal = None if goal_acceptance is None else plan_parser(goal_acceptance, goal_files,
         work_dir=prepared.attempt_root / "goal-parser", attempt_id=prepared.attempt_id + "--goal-parser", **arguments)
     outer = sequence_request(raw, None if local is None else local.process_request,
-        preflight_request=sample_request(raw, preflight) if preflight else None,
+        preflight_request=sample_request(raw, preflight) if preflight else None, runtime_checks=runtime_checks,
         goal_parser_request=None if goal is None else goal.process_request, attempt_id=prepared.attempt_id,
         attempt_ordinal=raw.attempt_ordinal, execution_id=execution_id, cwd=prepared.log_dir,
         timeout_seconds=timeout_seconds)

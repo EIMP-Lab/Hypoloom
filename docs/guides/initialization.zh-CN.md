@@ -78,8 +78,9 @@ CANCEL，再恢复遗留 Attempt，完成正常收尾及原 API 预算内必要�
 
 对于不支持普通取消恢复、但冻结版本支持离线收尾的旧运行，init 会提供单独的
 “审阅离线收尾”（`--pool-retire-run RUN_ID:REVISION`）。它通过原冻结生命周期收尾，
-保留历史证据，不发起模型或 GPU 工作；无法生成最终报告时如实记录失败，旧运行可能
-以 FAILED 结束。这项选择和报告限制会显示在最终审阅中。
+保留历史证据，不发起模型或 GPU 工作。审阅时逐项显示预计终态。ACI 29 旧运行缺少
+最终报告时可能以 FAILED 结束。符合条件的 ACI 51 订阅运行以 CANCELLED 结束，
+不生成最终报告。详见[离线取消](runtime-recovery.zh-CN.md#离线取消)。
 
 Start now 后，init 最多等待五分钟，完成收尾、复查所有权后，自动准备池并启动原先
 审阅的新运行。若仍返回 `dependency_cleanup_pending`，继续在本次 init 中复查和续接，

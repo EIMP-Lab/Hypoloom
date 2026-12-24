@@ -125,13 +125,22 @@ def test_design_stop_reports_missing_declared_source_without_following_symlink(t
         missing = _call(server, output)
         assert missing.get("decision") == "block"
         assert "experiment.sh" in missing["reason"]
+        assert "Reduce the submitted sources" not in missing["reason"]
         source.symlink_to(tmp_path / "not-an-authorized-source")
         linked = _call(server, output)
         assert linked.get("decision") == "block"
         assert "symlink" in linked["reason"]
+        assert "output limit" not in linked["reason"]
         assert not server.snapshot()["accepted"]
     finally:
         server.close()
+
+
+def test_unencoded_oversized_source_keeps_reduction_guidance(tmp_path):
+    request, workspace, output, source = _case(tmp_path)
+    source.write_bytes(b"x" * (request.budget.max_output_bytes + 1))
+    with pytest.raises(ValueError, match="131072-byte output limit.*Reduce the submitted sources"):
+        _native_candidate_check(request, workspace)(output)
 
 
 def test_stop_preview_does_not_replace_full_envelope_or_accounting_validation(tmp_path):

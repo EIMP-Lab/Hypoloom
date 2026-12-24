@@ -1,5 +1,124 @@
 # Development memory index
 
+- [Dev trial admission](../../tests/test_dev_trial.py) covers the default
+  and operator-selected weekly minimum, quota changes since preview and
+  the final check before starting a new run.
+
+- [Shared-card sampling](../../tests/runtime/test_gpu_attribution.py) and
+  [cold capacity waits](../../tests/runtime/test_shared_gpu_native_g4.py)
+  cover peer churn, loss of ownership evidence and private pool cleanup.
+
+- [Goal previews and review corrections](../../tests/test_token_efficiency.py)
+  cover prompt limits, full resubmission and exact edits. Check
+  [probe draft feedback](../../tests/test_behavioral_verification.py) for
+  shared entrypoint ownership, required public inputs and the evidence
+  needed for trained and frozen arms.
+
+- [LOCAL scoring coverage](../guides/dynamic-workflow.md) and
+  [Host proposal checks](../../tests/runtime/test_stage_progress.py).
+  [Shared pool submission tests](../../tests/runtime/test_shared_gpu_mcp.py)
+  check the effect of resource estimates on blocked revisions.
+  Review the split used by the full command independently of its sample.
+  Check the required units before design, then inspect the raw negative case.
+
+- [Grounding threshold examples](../guides/shared-evaluation.md) use the
+  [existing smoke runner](../../tests/runtime/test_grounding_parser_smoke.py).
+  Check request propagation and retries in the [Host fixture](../../tests/runtime/test_grounding_runtime_selection.py).
+
+- [Startup control requests](../../tests/runtime/test_host_services_lifecycle.py)
+  cover a delayed listener and an incomplete frame. [Grounding smoke
+  diagnostics](../../tests/runtime/test_grounding_parser_smoke.py) identify
+  the first differing field and the fixture that exceeds the shared limit.
+
+- [NVML lifetime and process identity checks](../../tests/runtime/test_gpu_attribution.py).
+  The [sampling lifecycle tests](../../tests/runtime/test_gpu_sampling_lifecycle.py)
+  cover terminal windows and earlier incomplete samples.
+
+- [Process binding before provider release](../../tests/runtime/test_full_cc_host_g3.py).
+  [Startup timeouts and retries](../../tests/runtime/test_phase8_parallel_host.py)
+  and [session closure](../../tests/runtime/test_agent_sessions.py) cover the
+  failed start, missing transcript and partial archive paths.
+
+- [Binding a Profile check to a public call](../guides/implementation-verification.md#project-specific-engineering-requirements).
+  [Profile validation](../../tests/test_engineering_checks.py) covers
+  optional probe examples and their total byte limit. The
+  [independent reference tests](../../tests/test_behavioral_verification.py)
+  cover excluded probe symbols in drafts, submitted files and older requests.
+  [Profile projection](../../tests/test_engineering_checks.py) and
+  [Host repair before formal execution](../../tests/runtime/test_dynamic_workflow.py).
+  The [sample observation tests](../../tests/runtime/test_verification_probe.py)
+  cover live calls, frozen inference, missing evidence and directory cleanup.
+
+- [Python sample replay and draft diagnostics](../guides/dynamic-workflow.md#compare-the-sample-and-formal-model).
+  [Runner tests](../../tests/runtime/test_verification_probe.py) and
+  [review tests](../../tests/test_behavioral_verification.py) cover independent
+  observations, literal registrations, coverage conflicts and independent
+  control instructions for custom scores. Retained reviews keep their original
+  requirements.
+
+- [Budget and projection follow-up, December 21](../guides/dynamic-workflow.md#compare-the-sample-and-formal-model).
+  [Frozen plugin reads](../../tests/runtime/test_expert_plugin.py),
+  [scope reads](../../tests/runtime/test_host_read_reuse.py),
+  [publication cadence](../../tests/runtime/test_observer_projection_performance.py),
+  [public call observations](../../tests/runtime/test_verification_probe.py)
+  and [draft feedback](../../tests/test_behavioral_verification.py).
+  [Pooled CUDA verification](../../tests/runtime/test_implementation_verifier_g4.py)
+  requires real opt-ins for hardware evidence.
+
+- [Independent observations in bounded samples, December 21](../guides/dynamic-workflow.md#compare-the-sample-and-formal-model).
+  [Submission handoff](../../tests/runtime/test_dynamic_workflow.py),
+  [tool scope](../../tests/runtime/test_host_tools_server.py) and
+  [admitted submission limit](../../tests/test_dev_trial.py).
+
+- [Stopped subscription runs, December 20](../guides/runtime-recovery.md#offline-cancellation).
+  [Frozen Host closure](../../tests/runtime/test_init_legacy_closure.py),
+  [session inputs](../../tests/runtime/test_agent_sessions.py) and
+  [reviewed trial continuation](../../tests/test_dev_trial.py).
+
+- [Dispatch at the planning cutoff, December 20](../guides/dynamic-workflow.md#when-planning-ends-during-dispatch).
+  [Both deadline crossings](../../tests/runtime/test_dynamic_recovery.py) and
+  [revision evidence](../../tests/runtime/test_unselected_batch_revision_host.py).
+
+- [Bounded dev trials, December 20](../guides/dynamic-workflow.md#run-an-authorized-dev-trial).
+  [Batch limits](../../tests/test_dev_trial.py), [launch recheck](../../tests/test_bootstrap_gpu_defaults.py),
+  [negative examples](../../tests/runtime/test_dynamic_workflow.py),
+  [probe attribution](../../tests/runtime/test_verification_probe.py) and
+  [report inputs](../../tests/runtime/test_dynamic_recovery.py).
+
+- [Blocked requests and time-limited revisions, December 19](../guides/dynamic-workflow.md#handle-a-blocked-request).
+  [Independent peer and closure](../../tests/runtime/test_stage_progress.py),
+  [budget and revision](../../tests/runtime/test_dynamic_recovery.py),
+  [batch evidence](../../tests/runtime/test_unselected_batch_oracle.py) and
+  [replicated readings](../../tests/runtime/test_report_measurements.py).
+
+- [Confirmation and time-limited execution, December 19](../guides/dynamic-workflow.md#confirm-a-selected-screening-result).
+  [CPU promotion](../../tests/runtime/test_stage_progress.py),
+  [Native completion](../../tests/runtime/test_dynamic_recovery.py) and
+  [required sample inputs](../../tests/runtime/test_host_tools_server.py).
+
+- [Dynamic timing and initial coverage, December 19](../guides/dynamic-workflow.md#plan-for-verification-and-queue-time).
+  [Historical decisions and pauses](../../tests/runtime/test_dynamic_timing.py),
+  [Host replay and admission](../../tests/runtime/test_dynamic_recovery.py) and
+  [probe attribution](../../tests/runtime/test_verification_probe.py).
+
+- [Dynamic verifier and synthesis recovery](../guides/dynamic-workflow.md#recover-a-verifier-fixture-on-the-same-candidate).
+  [Submission protocol](../../tests/runtime/test_dynamic_delivery.py),
+  [Host replay](../../tests/runtime/test_dynamic_recovery.py) and
+  [contention](../../tests/runtime/test_stage_scheduling.py).
+
+- [Dynamic scheduling and final report attribution](../guides/dynamic-workflow.md#local-measurements-in-the-final-report).
+  [Contention and release](../../tests/runtime/test_stage_scheduling.py),
+  [three-expert CPU run](../../tests/runtime/test_stage_progress.py) and
+  [published measurements](../../tests/runtime/test_report_measurements.py).
+
+- [Dynamic stage progression and runtime estimates, December 18](../guides/dynamic-workflow.md#advance-from-screening-to-confirmation).
+  [CPU stage progression](../../tests/runtime/test_stage_progress.py) and
+  [fixture and time checks](../../tests/runtime/test_dynamic_recovery.py).
+
+- [Dynamic verification recovery and closeout, December 17](../guides/dynamic-workflow.md#leave-time-to-finish).
+  The Host uses existing probe results, review verdicts and run timestamps.
+  [Focused cases](../../tests/runtime/test_dynamic_recovery.py).
+
 - [Project engineering requirements, local known answers and verifier repair routing, November 22](../design/implementation-and-measurement-checks.md).
 
 - [Authoring progress windows, draft checks and recovery, November 21](../guides/shared-evaluation.md).
@@ -11,6 +130,14 @@
 - [Stage evidence and compact Verifier reports, November 18](../design/stage-evidence-and-review.md).
   Versioned evidence, configuration-search staging, CPU closure, archived review
   replay and [qualification](../qualification.md#stage-evidence-and-compact-verifier-reports-2026-11-18).
+
+- November 16 private MERC foundation activation: CURRENT records the selected
+  fixed-infrastructure/open-model boundary. The existing ERC optimization commit
+  is now the private Profile's actual source base, using native protected paths
+  and existing review/acceptance. Evidence and guide remain private in the main
+  checkout under `.local/profile-updates/MERC-fixed-foundation-20261116/` and
+  `.local/research-inputs/MERC-fixed-foundation-20261116/`. Source background:
+  [readable engineering inputs](../design/readable-engineering-inputs.md).
 
 - [Structured Verifier output, November 15](../design/structured-verifier-output.md):
   ACI 39 / adapter 96 report preflight through existing native output validation,

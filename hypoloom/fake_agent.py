@@ -543,7 +543,8 @@ def _valid_response(request: AgentRequest) -> AgentResponse:
             reason += "\nAgent attempt history: " + json.dumps(failures)
             report = "# Final report\n\n" + reason + "\n\n" + "\n".join(
                 f"{identity}: {value or 'No scientific verdict was accepted.'}" for identity, value in (verdict, *outcomes)) + "\n"
-            artifacts = (WorkspaceArtifact.from_bytes("FINAL_REPORT.md", report.encode()),)
+            from .report_measurements import assemble_report
+            artifacts = (WorkspaceArtifact.from_bytes("FINAL_REPORT.md", assemble_report(request, report.encode())),)
         if request.command is AgentCommand.CYCLE_REPORT:
             supplied = json.loads(next(item for item in request.input_artifacts if item.ref.endswith("--cycle-assessments")).content_bytes())
             citations = [{"fact_id": str(row["fact_id"]), "hypothesis_id": str(row["hypothesis_id"]),

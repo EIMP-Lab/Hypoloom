@@ -1747,11 +1747,12 @@ def test_workspace_is_live_until_its_attempt_closes(tmp_path, kind):
     root = tmp_path / "artifacts"
     (root / "work" / "attempt" / "output").mkdir(parents=True)
     (root / "result-staging" / "attempt" / "output").mkdir(parents=True)
-    attempt = {"attempt_id": "attempt", "kind": kind, "state": "OPEN"}
+    attempt = {"attempt_id": "attempt", "kind": kind, "state": "OPEN",
+               "workflow_id": "experiment", "terminal_reason": None}
     issues = []
     _audit_owned_workspace_residue(root, [attempt], issues)
     assert issues == []
-    _audit_owned_workspace_residue(root, [{**attempt, "state": "CLOSED"}], issues)
+    _audit_owned_workspace_residue(root, [{**attempt, "state": "CLOSED", "terminal_reason": "SUCCEEDED"}], issues)
     expected = {"owned_work_residue", "owned_staging_residue"} if kind == "PROCESS" else {"owned_work_residue"}
     assert {issue.code for issue in issues} == expected
 
@@ -2011,7 +2012,11 @@ def test_profile_expiry_after_validation_intent_prevents_spawn_and_converges(
                         lambda document, created_at: False)
     monkeypatch.setattr(workflow_host_module, "wallclock_remaining_seconds",
                         lambda document, created_at: 3600.0)
-    monkeypatch.setattr(host, "_run_wallclock_expired", lambda selected_run_id: True)
+    def expired_after_intent(selected_run_id):
+        assert selected_run_id == run_id
+        return any(str(row["execution_id"]).endswith("--candidate-validation")
+                   for row in host.store.list_attempts(kind="PROCESS"))
+    monkeypatch.setattr(host, "_run_wallclock_expired", expired_after_intent)
     monkeypatch.setattr(host.runner, "start", start)
     try:
         host.initialize(); payload = _revision_payload(run_id, max_experiments=1)
