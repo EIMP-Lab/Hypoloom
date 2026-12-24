@@ -367,7 +367,7 @@ def validate_final_report(files, request, *, summary=None):
     from .report_measurements import check_narrative
     context = next(json.loads(item.content_bytes()) for item in request.input_artifacts
                    if item.ref.endswith("--final-report-context"))
-    report = check_narrative(report, context.get("local_measurements"), summary)
+    report = check_narrative(report, context.get("stage_register", "") + context.get("local_measurements", ""), summary)
     missing = [identity for identity in (verdict[0], *(item[0] for item in outcomes)) if identity not in report]
     if missing:
         raise ValueError("final report omits an accepted verdict/outcome reference; "

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -15,7 +16,7 @@ MAX_REPORT_BYTES = 64 * 1024
 
 
 def checked_spec(value):
-    if not hasattr(value, "keys") or set(value) != {"path", "sha256", "timeout_seconds"}:
+    if not hasattr(value, "keys") or set(value) - {"python"} != {"path", "sha256", "timeout_seconds"}:
         raise ValueError("preflight requires path, sha256 and timeout_seconds")
     path = value["path"]
     if (not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+\.py", path)
@@ -25,7 +26,34 @@ def checked_spec(value):
         raise ValueError("preflight.sha256 must be the lowercase SHA-256 of that file")
     if type(value["timeout_seconds"]) is not int or not 1 <= value["timeout_seconds"] <= 300:
         raise ValueError("preflight.timeout_seconds must be an integer from 1 to 300")
+    if "python" in value:
+        name = value["python"]
+        if (not isinstance(name, str) or not name.endswith("/bin/python") or not name.startswith("/")
+                or any(x in {"", ".", ".."} for x in name.split("/")[1:]) or "\x00" in name):
+            raise ValueError("preflight.python must be an absolute path ending in /bin/python")
     return dict(value)
+
+
+def check_python(spec, execution):
+    """Allow a virtual environment over the admitted runtime, without granting another mount."""
+    if not spec or "python" not in spec:
+        return
+    path = Path(checked_spec(spec)["python"])
+    prefix = execution.get("runtime_prefix")
+    target = (execution.get("target") or {}).get("checkout")
+    roots = [Path(p) for p in execution["read_roots"]]
+    # Mounts overlapping the checkout get aliases. The venv and its absolute
+    # symlink must both be available under their original names, including in probes.
+    visible = [p for p in roots if not target or not (
+        Path(target).is_relative_to(p) or p.is_relative_to(target))]
+    if (not prefix or not any(path.parents[1].is_relative_to(p) for p in visible)
+            or not any(Path(prefix).is_relative_to(p) for p in visible)):
+        raise ValueError("preflight.python requires the venv and runtime in public, unaliased read roots")
+    base = Path(prefix) / "bin/python"
+    if (path.parent.resolve() != path.parent or not (path.parents[1] / "pyvenv.cfg").is_file()
+            or not path.is_symlink() or path.readlink() != base or not os.access(path, os.X_OK)
+            or not base.is_file() or not base.resolve().is_relative_to(prefix)):
+        raise ValueError("preflight.python must be a venv symlink to the admitted runtime bin/python")
 
 
 def check_target(spec, target):

@@ -50,9 +50,15 @@ def audit_final_reports(state_root, run_id, attempts, observations, facts, paylo
             content = base64.b64decode(files[0]["content_base64"], validate=True)
             assert 0 < len(content) <= request["budget"]["max_output_bytes"]
             report = content.decode("utf-8")
+            register = appendix = ""
+            if "stage_register" in context:
+                from .report_measurements import stage_register
+                register = stage_register(list(actual.values()), attempts, request["budget"]["max_output_bytes"],
+                                          observations=observations)
+                assert register and register == context["stage_register"]
             if "local_measurements" in context:
                 from .artifacts import ArtifactKey
-                from .report_measurements import check_narrative, local_measurements
+                from .report_measurements import local_measurements
 
                 def publication(outcome):
                     run, experiment, execution, attempt, kind = outcome["artifact_id"].split(":")
@@ -70,7 +76,9 @@ def audit_final_reports(state_root, run_id, attempts, observations, facts, paylo
                 assert appendix and appendix == context["local_measurements"]
                 if "replicate_reviews" in context:
                     assert reviews and context["replicate_reviews"] == reviews
-                report = check_narrative(report, appendix, response["typed_candidate"].get("summary"))
+            if register or appendix:
+                from .report_measurements import check_narrative
+                report = check_narrative(report, register + appendix, response["typed_candidate"].get("summary"))
             from .final_report import process_consistency_errors
             inconsistencies = process_consistency_errors(context.get("run_outcome", {}), report)
             summary = response.get("typed_candidate", {}).get("summary")

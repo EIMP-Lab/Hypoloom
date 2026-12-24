@@ -90,10 +90,69 @@ def local_measurements(facts, publication, output_limit, *, reviews=None):
     return header + "".join(blocks) + (omitted if truncated else "")
 
 
+def stage_register(facts, attempts, output_limit, *, observations=None):
+    """Count registrations once. Only an owned formal process group proves a start."""
+    from collections import Counter, defaultdict
+    specs = [row for row in facts if row["fact_type"] == "ExperimentPreregistered"]
+    if not any((row.get("measurement") or {}).get("evidence") or
+               (row.get("goal_evaluation") or {}).get("scope") == "GOAL" for row in specs):
+        return ""
+    outcomes = {row["experiment_id"]: row for row in facts if row["fact_type"] == "CanonicalOutcomeAccepted"}
+    by_execution = defaultdict(list)
+    for raw in attempts:
+        if raw["kind"] == "PROCESS":
+            by_execution[raw["execution_id"]].append(dict(raw))
+    counts = defaultdict(Counter)
+    rows = []
+    for spec in sorted(specs, key=lambda x: x["experiment_id"]):
+        scope = (spec.get("goal_evaluation") or {}).get("scope", "LOCAL")
+        stage = ((spec.get("measurement") or {}).get("evidence") or {}).get("stage") if scope == "LOCAL" else None
+        name = f"{scope} / {stage}" if stage else scope
+        exp = spec["experiment_id"]
+        outcome = outcomes.get(exp, {})
+        owned = [a for a in by_execution[spec["execution_id"]] if a["experiment_id"] == exp]
+        launch, cause = "unknown", None
+        if any(a.get("process_group_id") is not None for a in owned):
+            launch = "started"
+            if outcome.get("outcome") not in {"SUCCESS", "CLEAN_REFUTATION"}:
+                cause = outcome.get("validation_code")
+        elif owned:
+            records = [(observations[a["attempt_id"]] if observations is not None else
+                        a.get("observation") or json.loads(a["observation_json"])) for a in owned]
+            if all(r.get("synthetic_before_spawn") is True for r in records):
+                launch = "prelaunch"
+                last = records[-1]
+                cause = last.get("failure_class")
+                if cause == "implementation_not_verified":
+                    review = last.get("implementation_verification") or {}
+                    cause = (review.get("report") or {}).get("verdict") or cause
+        counts[name][launch] += 1
+        rows.append((exp, outcome.get("outcome_id"), name, launch, outcome.get("outcome"), cause))
+    lines = ["\n\n## Preregistered experiments\n\n",
+             "| Scope / stage | Registered | Started | Prelaunch | Unknown |\n| --- | ---: | ---: | ---: | ---: |\n"]
+    for label, count in sorted(counts.items()):
+        lines.append(f"| {_cell(label)} | {count.total()} | {count['started']} | {count['prelaunch']} | {count['unknown']} |\n")
+    lines.append("\n| Experiment | Outcome ID | Scope / stage | Formal process | Outcome | Reason |\n"
+                 "| --- | --- | --- | --- | --- | --- |\n")
+    omitted = "\nAdditional rows omitted. See preregistrations and Process records.\n"
+    remaining = min(32 * 1024, output_limit // 8) - len(("".join(lines) + omitted).encode())
+    if remaining < 0:
+        return ""
+    for row in rows:
+        line = "| " + " | ".join(map(_cell, row)) + " |\n"
+        remaining -= len(line.encode())
+        if remaining < 0:
+            lines.append(omitted)
+            break
+        lines.append(line)
+    return "".join(lines)
+
+
 def assemble_report(request, narrative):
     for item in request.input_artifacts:
         if item.ref.endswith("--final-report-context"):
-            return narrative + json.loads(item.content_bytes()).get("local_measurements", "").encode()
+            context = json.loads(item.content_bytes())
+            return narrative + (context.get("stage_register", "") + context.get("local_measurements", "")).encode()
     return narrative
 
 

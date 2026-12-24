@@ -284,6 +284,48 @@ def _may_exit(stmt):
     return False
 
 
+def check_probe_bindings(tree, check_calls, reject):
+    """Catch eager reads of names first bound in a later assertion block."""
+    import builtins
+    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
+           or isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in {"exec", "globals"}
+           for n in ast.walk(tree)):
+        return
+    bound = set(dir(builtins))
+    reads = {}
+    for statement in tree.body:
+        check = isinstance(statement, ast.With) and any(
+            isinstance(item.context_expr, ast.Call) and check_calls(item.context_expr.func) == "check"
+            for item in statement.items)
+        # Only diagnose direct blocks. Helpers have separate locals and may run later.
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(statement.name)
+            continue
+        names = [n for n in ast.walk(statement) if isinstance(n, ast.Name)]
+        assigned = {n.id for n in names if isinstance(n.ctx, ast.Store)}
+        for n in ast.walk(statement):
+            if isinstance(n, ast.alias):
+                assigned.add(n.asname or n.name.split(".")[0])
+            if isinstance(n, ast.ExceptHandler) and n.name:
+                assigned.add(n.name)
+        if check:
+            for name in sorted(assigned & reads.keys()):
+                if name not in bound:
+                    reject(reads[name], f"{name!r} is read before its binding in the later check at line "
+                           f"{statement.lineno}. Bind it from the actual fixture before using it.")
+            deferred = (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Try,
+                        ast.GeneratorExp, ast.ListComp, ast.DictComp, ast.SetComp)
+            skip = {id(x) for n in ast.walk(statement) if isinstance(n, deferred) for x in ast.walk(n)}
+            # The iterable of the first generator is evaluated immediately.
+            eager = {id(x) for n in ast.walk(statement) if isinstance(n, ast.GeneratorExp)
+                     for x in ast.walk(n.generators[0].iter)}
+            for node in names:
+                if (isinstance(node.ctx, ast.Load) and (id(node) not in skip or id(node) in eager)
+                        and node.id not in bound and node.id not in assigned):
+                    reads.setdefault(node.id, node)
+        bound.update(assigned)
+
+
 def direct_probe_statements(body):
     """Include an adjacent, directly invoked main in single-file draft diagnostics."""
     pending = list(body)
@@ -340,6 +382,56 @@ def _check_json_print(tree, path):
             if "flush" in keywords and not keywords.intersection({"cls", None}):
                 raise ValueError(f"{path}:{arg.lineno} passes flush to json.dumps. "
                                  "Use print(json.dumps(value), flush=True).")
+
+
+def check_design_imports(request, candidate, files, worktree):
+    """Check direct imports in editable Python drafts without loading third-party code."""
+    import sys
+    from pathlib import Path
+    from .stage_progress import _expert_config
+    argv = candidate.get("execution_argv") or ()
+    if len(argv) < 2 or argv[0] not in ("python", "python3") or not argv[1].endswith(".py"):
+        return
+    path = argv[1].removeprefix("/input/")
+    if path not in files:
+        return
+    config = _expert_config(request)
+    prefix = config.get("execution", {}).get("runtime_prefix")
+    if not config.get("dynamic_workflow") or not prefix:
+        return
+    prefixes = [Path(prefix)]
+    if candidate.get("evaluation_scope") == "GOAL" and (exe := config.get("goal_preflight", {}).get("python")):
+        prefixes.insert(0, Path(exe).parents[1])
+    sites = [p for root in prefixes for p in (root / "lib").glob("python*/site-packages") if p.is_dir()]
+    if not sites:
+        return
+    roots = [worktree, worktree / "src", worktree / path.rpartition("/")[0], *sites]
+    try:
+        tree = ast.parse(files[path], filename=path)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise ValueError(f"Invalid Python entrypoint {path}. Check syntax and nesting.") from exc
+    for statement in tree.body:
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+            continue
+        if isinstance(statement, ast.Import):
+            imports = [alias.name for alias in statement.names]
+        elif isinstance(statement, ast.ImportFrom):
+            imports = [] if statement.level else [statement.module]
+        else:
+            # Path mutations, optional loaders and programmatic imports require a sample.
+            break
+        for name in imports:
+            top = name.split(".")[0]
+            if top in sys.stdlib_module_names or top in sys.builtin_module_names:
+                continue
+            if any((root / top).exists() or (root / (top + ".py")).is_file()
+                   or any(root.glob(top + "*.so")) for root in roots):
+                continue
+            if any(k == top + ".py" or k.startswith(top + "/") for k in files):
+                continue
+            raise ValueError(f"{path}:{statement.lineno} cannot locate {top!r} in the submitted project or "
+                             "the declared Python environment. Verify the import there. Use an available public "
+                             "implementation or an explicit working fallback. Do not install packages.")
 
 
 def validate_entrypoint(argv, files, *, check_json_print=False):

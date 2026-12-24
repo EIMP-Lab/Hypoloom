@@ -80,7 +80,33 @@ With one place left, the Host compares eligible new cycles by evidence stage.
 At the same stage it prefers synthesis, then an in-progress proposal, then a
 new literature search. Paused experts cannot take that place.
 
+### Preserve a confirmed candidate during engineering repair
+
+A scientific iteration must change the work being measured. For a staged LOCAL
+iteration the Host compares the command, captured sources and patch, inputs,
+measurement and declared observations with its measured parent. A change to
+descriptions, estimates, parser examples or the generated design alone does
+not spend another submission. Implement a genuine change or close the
+iteration. A new evidence plan belongs in a child hypothesis. This comparison
+cannot prove that two different programs are mathematically equivalent.
+
+After a selected LOCAL confirmation, a single GOAL child may stop at independent
+verification. If all its submissions stopped before launch, the scheduler holds
+space ahead of optional new screenings while adjudication is pending. The
+expert must keep the child and explicitly choose `REVISE_NEXT_CYCLE`. One
+repair cycle can then reuse the previous review and source, retaining the
+blocked parent, method family and shared evaluator. The verifier still checks
+the revised implementation. A launched GOAL, a pruned branch or exhausted
+allowances cannot use this path. Existing work and operator-directed rounds
+retain their priority.
+
 ## Local measurements in the final report
+
+The Host appends `stage_register` for staged work. It groups preregistrations
+by scope and stage and lists the formal launch status and reason for each.
+A recorded process group establishes a start. A synthetic cancellation before
+spawn is a prelaunch event. Missing evidence stays unknown. Verifier probes
+do not count as formal experiments. Repeating a screen never promotes it.
 
 In the December 18 trial, a paragraph cited the correct outcome ID but
 copied another experiment's control and per-seed scores. Both sets of numbers
@@ -413,6 +439,17 @@ consume the last ordinary repair. Retire the shortcuts when model clients
 reliably deliver the canonical structures directly.
 
 ## Exercise the actual command
+
+### Check the runtime and comparison during design
+
+The native design check looks for direct imports in the declared environment
+and project without importing candidate code. Conditional loaders and changes
+to search paths still need a real sample. A verifier draft that uses a name
+before binding it in a later check receives the source line for correction.
+Trace each control and auxiliary label to the actual scoring call. Compare
+a complete model with the declared control and label component-only diagnostics
+separately. For a frozen GOAL use its public audit interface and the Profile's
+own comparison requirements.
 
 With an [independent verifier](implementation-verification.md), add these options under the same section. Use only the first line to require a minimum sample without comparing fields. Providing `runtime_checks` requires both the sample and a LOCAL parser.
 

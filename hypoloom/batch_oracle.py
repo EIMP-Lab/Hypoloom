@@ -798,6 +798,39 @@ class _Audit:
         _debate_literature_source(plan, row, self.transitions, self.attempts, self.observations, self.run_id)
         return True
 
+    def audit_repair_reading(self, identity, prior, child, request):
+        """Verify both ancestors and every original non-launch independently of scheduling."""
+        component, role, cycle = identity
+        chains = self.batches[(component, role, cycle - 1)][1]["hypothesis_batch"]["chains"]
+        chain, blocked = next(iter(chains.items()))
+        confirmed = self.selections[(component, role, cycle - 2)][1]["selected_tip"]
+        source = self.fact("HypothesisProposed", "hypothesis_id", blocked)
+        flow = _input(request, "--expert-config")["dynamic_workflow"]["stage_transition"]
+        _need(len(chains) == 1 and chain in prior["candidate"]["keep"]
+              and child["parent_hypothesis_id"] == flow["hypothesis_id"] == blocked
+              and confirmed and confirmed["outcome"] == "SUCCESS"
+              and confirmed["node_id"] == source["parent_hypothesis_id"]
+              and child["method_family_id"] == source["method_family_id"] == confirmed["method_family_id"]
+              and child.get("measurement") is None and source.get("measurement") is None,
+              "GOAL repair lost the retained confirmation lineage")
+        spec = self.fact("ExperimentPreregistered", "experiment_id", confirmed["experiment_id"])
+        _need(spec["goal_evaluation"]["scope"] == "LOCAL"
+              and spec["measurement"]["evidence"]["stage"] == "CONFIRMATION"
+              and flow["confirmed_experiment_id"] == spec["experiment_id"]
+              and flow["confirmed_outcome_id"] == confirmed["outcome_id"], "GOAL repair lacks confirmation")
+        originals = {f["experiment_id"] for f in self.facts.values()
+                     if f["fact_type"] == "ExperimentPreregistered" and f["hypothesis_id"] == blocked}
+        _need(flow["experiment_id"] in originals, "GOAL repair source is not a prior submission")
+        for exp in originals:
+            previous = self.fact("ExperimentPreregistered", "experiment_id", exp)
+            launched = [a for a in self.attempts.values() if a["kind"] == "PROCESS"
+                        and a["execution_id"] == previous["execution_id"]]
+            _need(previous["goal_evaluation"]["scope"] == "GOAL" and len(launched) == 1
+                  and launched[0]["process_group_id"] is None
+                  and self.observations[launched[0]["attempt_id"]].get("synthetic_before_spawn") is True
+                  and self.observations[launched[0]["attempt_id"]].get("failure_class") == "implementation_not_verified",
+                  "GOAL repair requires a verification block before launch")
+
     def batch(self, row, payload):
         _need(row["command_type"] == "ACCEPT_HYPOTHESIS" and row["workflow_kind"] == "RUN"
               and row["workflow_id"] == row["run_id"] == self.run_id, "batch marker is not a run-level accepted hypothesis")
@@ -823,12 +856,16 @@ class _Audit:
         parent = None if cycle == 1 else None if prior is None else prior[1]["selected_tip"]
         directed = self.directed_parent(request, self.rank(row))
         if reading := _confirmation_source(request):
-            _need(parent and parent["outcome"] == "SUCCESS" and directed is None and len(members) == 1,
-                  "literature reuse requires a selected screening parent and a single ordinary child")
-            spec = self.fact("ExperimentPreregistered", "experiment_id", parent["experiment_id"])
-            evidence = (next(iter(members.values())).get("measurement") or {}).get("evidence") or {}
-            _need(spec["goal_evaluation"]["scope"] == "LOCAL" and spec["measurement"]["evidence"]["stage"] == "SCREENING"
-                  and evidence.get("stage") == "CONFIRMATION", "literature reuse changed evidence stages")
+            _need(directed is None and len(members) == 1 and prior, "literature reuse requires a single ordinary child")
+            child = next(iter(members.values()))
+            if parent is None:
+                self.audit_repair_reading(identity, prior[1], child, request)
+            else:
+                _need(parent["outcome"] == "SUCCESS", "literature reuse requires a selected screening parent")
+                spec = self.fact("ExperimentPreregistered", "experiment_id", parent["experiment_id"])
+                evidence = (child.get("measurement") or {}).get("evidence") or {}
+                _need(spec["goal_evaluation"]["scope"] == "LOCAL" and spec["measurement"]["evidence"]["stage"] == "SCREENING"
+                      and evidence.get("stage") == "CONFIRMATION", "literature reuse changed evidence stages")
             source, _, review, origin = self.source(reading, "LITERATURE_REVIEW")
             wings = self.nodes(identity, "HYPOTHESIS_PROPOSAL")
             forward, = [item for item in wings if item[3]["subkind"] == "FORWARD"]

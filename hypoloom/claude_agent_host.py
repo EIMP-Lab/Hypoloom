@@ -2559,6 +2559,10 @@ def _native_design_output_check(request: AgentRequest, workspace: AgentToolWorks
             "Reduce the submitted sources or cumulative implementation.patch, including tracked and "
             "untracked changes; a separately captured source also appears in its patch. "
             "Encoding and final response metadata need space too. Repair the actual files before completing.") from exc
+    if request.schema_version >= 46:
+        from .entrypoint_validation import check_design_imports
+        check_design_imports(request, output["typed_candidate"],
+                             {item.path: item.content_bytes() for item in artifacts}, workspace.worktree_root)
     if output["typed_candidate"].get("evaluation_scope") == "GOAL":
         from .agent_aci import validate_goal_preflight
         validate_goal_preflight(request, "GOAL", output["typed_candidate"].get("execution_argv"),
@@ -3774,6 +3778,8 @@ def _instruction(
             "Invoke Skill hypoloom-grounding:final-report, then write the final research report from "
             "the supplied --final-report-context accepted facts, actual background and expert records. "
             "Read run_outcome for actual fact counts, started expert nodes and terminal failures. "
+            "Use stage_register for exact scope, stage and prelaunch reasons. Repeated SCREENING stays SCREENING. "
+            "A prelaunch GOAL block yields no shared test result. The Host appends stage_register automatically. "
             "When local_measurements is supplied the Host appends that table. Keep the narrative and summary "
             "qualitative for staged LOCAL results. Cite each outcome without transcribing scores or percentages. "
             "Only identify a control from the same experiment's preregistration and publication. "

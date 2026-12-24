@@ -434,6 +434,7 @@ class ExecutionWorkspace:
         state_root: str | os.PathLike[str],
         bwrap_path: str | os.PathLike[str] = "/usr/bin/bwrap",
         python_executable: str | os.PathLike[str] = sys.executable,
+        sandbox_python: str | None = None,
         runtime_prefix: str | os.PathLike[str] = sys.prefix,
         system_runtime_paths: Sequence[str | os.PathLike[str]] | None = None,
         device_bindings: Sequence[
@@ -455,6 +456,7 @@ class ExecutionWorkspace:
             raise ValueError("artifact_root must be beneath state_root") from exc
         self.bwrap_path = Path(bwrap_path)
         self.python_executable = Path(python_executable)
+        self.sandbox_python = sandbox_python
         self.runtime_prefix = Path(runtime_prefix)
         defaults = ("/lib", "/lib64", "/usr/lib", "/etc/ld.so.cache")
         self.system_runtime_paths = tuple(Path(path) for path in (system_runtime_paths or defaults))
@@ -1074,7 +1076,8 @@ class ExecutionWorkspace:
                 argv.extend(("--setenv", name, value))
             else:
                 argv.extend(("--unsetenv", name))
-        command = sandbox_command(execution_argv, source_relative_path, sandbox_executable)
+        # Preserve the venv invocation path. CUDA checks and parsers retain the base runtime.
+        command = sandbox_command(execution_argv, source_relative_path, self.sandbox_python or sandbox_executable)
         if self.device_bindings:
             command = [*cuda_launch_prefix(sandbox_executable), *command]
         argv.extend(("--chdir", "/output", "--", *command))

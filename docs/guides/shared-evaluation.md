@@ -99,6 +99,17 @@ preflight:
   timeout_seconds: 120
 ```
 
+A GOAL adapter may need dependencies from a virtual environment layered on
+the experiment runtime. To opt in, add `python: /assets/venv/bin/python`
+under `preflight`. Use an absolute path to a venv with `pyvenv.cfg` and a
+`bin/python` symlink pointing directly to the configured Conda environment's
+absolute `bin/python` path. Both directories must already be visible at their
+original paths in `safety.yaml` public read roots, outside the target checkout.
+No new mount is granted. Keep the executable in the submitted command as
+`python`. The Host preserves the venv path for the independent GOAL probe,
+sample and formal command. Use `sys.executable` unchanged for children.
+LOCAL work, CUDA launch checks and scoring parsers keep their existing runtimes.
+
 The Host verifies the file against the bound Git commit on admission. In design and submission, use `python /input/scripts/goal_experiment.py` followed by the candidate's arguments and capture the entrypoint bytes along with its inputs. The Host appends `--preflight` only for the development sample. The template replaces the author-supplied `entrypoint_smoke` for these GOAL submissions.
 
 The sample uses the same candidate capture, interpreter and resource grant in a fresh sandbox with a separate writable `/output`. It receives public and declared reuse inputs. The Host reserves `evaluation_only_read_paths` for formal execution. The sample shares the outer Attempt deadline and has its own ceiling of 1–300 seconds. A template should exercise the candidate on bounded development data, write the GOAL parser's declared raw filenames and finish with a regular `/output/preflight.json` containing `{"passed":true}` and any small engineering diagnostics (64 KiB total). Sample files stay in the sample directory. Only the formal raw outputs go to the scoring parsers.

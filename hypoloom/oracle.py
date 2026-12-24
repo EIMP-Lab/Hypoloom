@@ -3853,7 +3853,7 @@ def _audit_execution_integrity(
                 context.get("resource"),
                 attempt_id,
                 context.get("source_path"),
-                context.get("execution_argv"),
+                _expected_process_argv(context),
                 context.get("component_mounts"),
                 issues,
                 allow_generic=implementation_probe or context["payload"].get("measurement") is not None or context["payload"].get("goal_evaluation") is not None,
@@ -4141,7 +4141,7 @@ def _audit_pre_spawn_cancel(attempt, observation, commands, transitions, payload
     if context["payload"].get("measurement") is not None or context["payload"].get("goal_evaluation") is not None:
         resource_request = _measurement_process_requests(request, context, identity, issues)
     _audit_process_resource(resource_request, context.get("resource"), identity, context.get("source_path"),
-        context.get("execution_argv"), context.get("component_mounts"), issues,
+        _expected_process_argv(context), context.get("component_mounts"), issues,
         allow_generic=context["payload"].get("measurement") is not None or context["payload"].get("goal_evaluation") is not None)
     _audit_process_resource_observation(observation, context.get("resource"), identity, issues)
 
@@ -5886,6 +5886,14 @@ def _decode_compute_capabilities(
     if not busy_valid:
         return (), (), "invalid"
     return tuple(gpus), tuple(busy), None
+
+
+def _expected_process_argv(context):
+    argv = context.get("execution_argv")
+    template = (context["payload"].get("goal_evaluation") or {}).get("preflight") or {}
+    if template.get("python") and argv and argv[0] == "python":
+        return (template["python"], *argv[1:])
+    return argv
 
 
 def _audit_process_resource(

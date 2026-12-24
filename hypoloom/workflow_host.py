@@ -556,10 +556,11 @@ class WorkflowHost:
             "runtime_prefix": runtime_prefix, "read_roots": resolved_roots}}
         if preflight := (product or {}).get("goal", {}).get("preflight"):
             from .agent_aci import GOAL_PREFLIGHT_ACI_SCHEMA_VERSION
-            from .goal_preflight import check_target
+            from .goal_preflight import check_python, check_target
             if int(self.version.agent_aci_version) < GOAL_PREFLIGHT_ACI_SCHEMA_VERSION:
                 raise ValueError("Profile GOAL preflight requires ACI 47")
             check_target(preflight, target_record)
+            check_python(preflight, config["execution"])
         if seed := (product or {}).get("goal", {}).get("evaluator_seed"):
             from .evaluator_examples import load_seed
             if int(self.version.agent_aci_version) < 43 or target_record is None or contract.document["goal"].get("evaluation") != {"mode": "grounding"}:
@@ -1496,7 +1497,11 @@ class WorkflowHost:
             return self._outcome_publication(run_id, outcome_id, artifact_id)[1]
 
         if settings(document) is not None:
-            from .report_measurements import local_measurements
+            from .report_measurements import local_measurements, stage_register
+            if register := stage_register([row["payload"] for row in facts],
+                    self.store.list_attempts(run_id=run_id, kind="PROCESS"),
+                    profile_agent_budget(document, self.agent_budget).max_output_bytes):
+                context["stage_register"] = register
             reviews = []
             appendix = local_measurements([row["payload"] for row in facts],
                 lambda row: published_root(row["outcome_id"], row["artifact_id"]),
@@ -4079,7 +4084,8 @@ class WorkflowHost:
             raise AgentACIError("resource_estimate_unavailable", "learned estimates require an explicitly configured shared pool")
         candidate, files, source_snapshot = validate_experiment_submission(request, resolved_arguments)
         from .dynamic_workflow import check_submission, local_example_options
-        check_submission(self, request, candidate, source_snapshot["arguments"], predecessor)
+        check_submission(self, request, candidate, source_snapshot["arguments"], predecessor,
+                         iteration_parent=decision.payload.get("iteration_of_experiment_id"))
         if request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION and candidate.measurement is not None and not measurement_checked:
             document = self._research_contract(request.run_id).document
             check = partial(check_submitted_measurement, candidate.measurement, files,
@@ -4903,6 +4909,9 @@ class WorkflowHost:
             if grant.kind is ResourceKind.GPU and Path(kwargs["runtime_prefix"]).resolve() != prefix:
                 raise OperationalHalt("GPU grant runtime differs from the run-bound reference runtime")
             kwargs.update({"runtime_prefix": prefix, "python_executable": prefix / "bin" / "python"})
+        template = (payload.get("goal_evaluation") or {}).get("preflight") or {}
+        if "python" in template:
+            kwargs["sandbox_python"] = template["python"]
         workspace = ExecutionWorkspace(self.publisher.root, state_root=self.state_root, **kwargs)
         if isinstance(resource, ResourceIntent):
             environment = dict(contract["environment"]); environment["CUDA_VISIBLE_DEVICES"] = ",".join(grant.device_uuids)

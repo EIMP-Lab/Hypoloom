@@ -597,7 +597,14 @@ def audit_parser_process_requests(request, payload, *, adapter_version=None, run
         sample = plan["preflight_request"]
         _need(sample == expected_sample, "GOAL preflight sandbox, command or budget differs from the formal source")
         command = raw_argv[raw_argv.index("--chdir") + 3:]
-        _need(len(command) >= 2 and command[1] == "/input/" + template["path"] and "--preflight" not in command,
+        entrypoint = command
+        if command[1:4] == ["-I", "-S", "-c"]:
+            from .cuda_preflight import launch_prefix
+            prefix = list(launch_prefix(command[0]))
+            _need(command[:len(prefix)] == prefix, "GOAL CUDA preflight differs from the trusted launcher")
+            entrypoint = command[len(prefix):]
+        _need(len(entrypoint) >= 2 and entrypoint[1] == "/input/" + template["path"]
+              and ("python" not in template or entrypoint[0] == template["python"]) and "--preflight" not in command,
               "GOAL entrypoint differs from Profile template")
         argv = sample["argv"]
         options = argv[:argv.index("--chdir")]
