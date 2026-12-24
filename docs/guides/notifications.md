@@ -74,14 +74,22 @@ TUI and Web also show measured results, cancellations and the current streak.
 
 ## Experiment metrics and GOAL verdicts
 
-`new_best_result` remains the subscription name, with two distinct titles:
-**First valid measurement** when a comparison group has no prior accepted value,
-and **Comparable metric improved** for a strict improvement over that group's best.
+`experiment_started` covers formal execution only. Verification probes are counted separately.
+
+For `new_best_result`, the title is **First valid measurement** when a
+comparison group has no prior accepted value. A strict improvement over
+that group's best gets the title **Comparable metric improved**.
 Ties and worse values do not trigger it. Accepted metric outcomes can be `SUCCESS`
 or `CLEAN_REFUTATION`; a useful measurement need not meet its experiment threshold.
 Groups use the same component, metric/target, measurement declaration, frozen parser
 bytes, trial plan, upstream outcomes and evaluator version. A changed group starts
 its own first measurement; there is no cross-component or overall GOAL ranking.
+
+Telegram skips a new LOCAL group's first measurement if the same component,
+method family, stage, metric and observation plan have already reported that
+score. Both groups stay in the log. Equal aggregates do not establish identical
+raw data. Additional seeds, confirmation and strict improvements within each
+group still qualify for alerts.
 
 Each notice shows the component, declared experiment scope (`LOCAL`, `GOAL`, or
 unknown for older records), metric/comparison form/direction, previous and current

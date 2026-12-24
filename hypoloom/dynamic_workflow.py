@@ -318,14 +318,15 @@ def role_context(view, role):
             "expert": view["roles"].get(role), "remaining": allowances(view, role)}
 
 
-def repair_context(host, key):
-    """Summarize only this expert's prior cycle if every submission stopped at verification."""
+def repair_context(host, key, *, cycle=None):
+    """Summarize one expert cycle only when every submission stopped at verification."""
     from .expert_loop import ResearchNodeKey, ResearchNodeKind, ResearchNodeTask
     from .verification_contract import coverage_feedback
 
-    previous = key.cycle - 1
+    previous = key.cycle - 1 if cycle is None else cycle
     rows = host.store.inspect("""
         SELECT c.workflow_id, json_extract(c.payload_json, '$.hypothesis_id') AS hypothesis_id,
+               json_extract(c.payload_json, '$.method_family_id') AS family,
                json_extract(a.observation_json, '$.failure_class') AS failure,
                json_extract(a.observation_json, '$.implementation_verification') AS verification
         FROM workflow_transitions c
@@ -347,6 +348,7 @@ def repair_context(host, key):
         review = json.loads(row["verification"])
         report = review["report"]
         latest[identity] = {"experiment_id": row["workflow_id"], "hypothesis_id": identity,
+            "method_family_id": row["family"],
             "report_ref": review["report_ref"], "verdict": report["verdict"],
             "fixture_only": bool(review.get("probe_actions", {}).get("fixture_only")),
             "summary": report["summary"][:480], **coverage_feedback(report)}
@@ -363,6 +365,45 @@ def repair_context(host, key):
     return result
 
 
+def _repair_plan(host, key, result, repair):
+    """Replan before the configured stop. A fresh mechanism never resets the expert's counter."""
+    budget = result["budget"]
+    streak = budget["expert"]["verification_streak"]
+    remaining = budget["max_consecutive_blocks"] - streak
+    kind = key.node_kind.value
+    reviews = repair["latest_reviews"]
+    repeated = streak >= 2 and any(r["verdict"] == "changes_required" for r in reviews)
+    if kind == "HYPOTHESIS_UPDATE" and not repeated:
+        return
+    result["blocked_cycle" if kind == "HYPOTHESIS_UPDATE" else "previous_cycle"] = repair
+    result.update(next_action="resolve_verification_gap_before_expanding",
+        instructions="Use the independent review. Isolate the smallest failing path. Run the actual sample "
+            "and check the formal command, input bindings, both arms, output paths and parser before submitting. "
+            "A probe problem is not counterevidence. Keep the original controls and independent verification.")
+    if repeated:
+        result.update(next_action="replan_blocked_implementation", blocks_until_stop=remaining)
+        result["instructions"] += (
+            f" Only {remaining} further changes_required verdict(s) before this expert stops. "
+            "Replan now. Name the failing "
+            "assumption and a different implementation that can be tested. If infeasible, switch to an "
+            "independent mechanism with a new chain and explicit relation to the prior hypothesis. "
+            "Do not relabel unchanged code. A new mechanism starts with its own screening.")
+        if kind == "HYPOTHESIS_UPDATE":
+            result["instructions"] += (
+                " Use REVISE_NEXT_CYCLE if a viable implementation or alternative mechanism remains. "
+                "To stop, explain why neither path is viable and cite the independent findings.")
+    if kind in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"} and key.chain is not None:
+        history = host._batch_history(key.run_id, key.component_id, key.expert_slot)
+        child = history.hypothesis(key.cycle, key.chain)["payload"]
+        for review in reviews:
+            if (review["verdict"] == "changes_required" and review["hypothesis_id"] == child["parent_hypothesis_id"]
+                    and review["method_family_id"] == child["method_family_id"]):
+                result["repair_source"] = {k: review[k] for k in ("experiment_id", "hypothesis_id")}
+                result["instructions"] += (" Refer to the blocked parent's submitted source when available. "
+                    "It contains no accepted scores. Fix the identified path and submit a changed implementation.")
+                break
+
+
 def decision_context(host, document, task):
     key = task.key
     role = key.expert_slot
@@ -374,6 +415,9 @@ def decision_context(host, document, task):
         result["next_action"] = "close_with_existing_evidence"
         result["instructions"] = ("Keep the required analysis and closure concise. Cite accepted measurements and "
             "unresolved checks once. Do not spend time designing another experiment after the budget is exhausted.")
+        if current and current["stopped"]:
+            result["instructions"] += (" The expert reached max_consecutive_blocks. Report a prelaunch "
+                "verification stop separately from formal slots used or a scientific refutation.")
     elif current and current["verification_streak"]:
         result["next_action"] = "resolve_verification_gap_before_expanding"
     if key.node_kind.value in {"HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
@@ -423,28 +467,35 @@ def decision_context(host, document, task):
         if measured and result["next_action"] == "test_smallest_discriminating_case":
             result["next_action"] = "compare_or_replicate_before_scaling"
         result["recent_measurements"] = measured
-        if references := config.get("prior_evidence"):
+        # Keep the historical comparison on the goal and proposal/design paths.
+        # Post-experiment updates already have the current accepted facts.
+        if (references := config.get("prior_evidence")) and key.node_kind.value not in {
+                "RESULT_ANALYSIS", "HYPOTHESIS_UPDATE"}:
             result["historical_references"] = references
         result["evidence_rule"] = ("Match protocol, split, metric, seeds and control before comparing. Reproduce an "
             "unmatched strong baseline first. Historical references and LOCAL scores cannot certify the shared goal. "
             "Keep verification gaps separate from scientific counterevidence.")
     from .stage_progress import stage_progress, guide_stage
     if progress := stage_progress(host, task):
+        if (key.node_kind.value == "HYPOTHESIS_UPDATE" and progress["next_stage"] == "GOAL"
+                and document["methodology"]["controls"]["product"].get("goal", {}).get("require_staged_goal")):
+            result["require_staged_goal"] = True
         guide_stage(result, key.node_kind.value, progress)
-        if progress.get("confirmed_experiment_id") and key.node_kind.value in {
+        if (progress.get("confirmed_experiment_id") or progress.get("screening_experiment_id")) and key.node_kind.value in {
                 "HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
             if repair := repair_context(host, key):
                 result["previous_cycle"] = repair
+    elif (key.node_kind.value == "HYPOTHESIS_UPDATE" and current and current["verification_streak"] >= 2
+            and all(view["remaining"].values()) and not host.interaction.directed_round(
+                key.run_id, role, key.component_id, key.cycle)):
+        if repair := repair_context(host, key, cycle=key.cycle):
+            _repair_plan(host, key, result, repair)
     elif (key.cycle > 1 and key.node_kind.value in {
-            "LITERATURE_REVIEW", "HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT"}
+            "LITERATURE_REVIEW", "HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}
             and all(view["remaining"].values())
             and not host.interaction.directed_round(key.run_id, role, key.component_id, key.cycle)):
         if repair := repair_context(host, key):
-            result.update(next_action="resolve_verification_gap_before_expanding", previous_cycle=repair,
-                instructions="Use the previous cycle's findings as context. Check the current sources only for "
-                "remaining gaps. Keep the first viable mechanism and fix the demonstrated blocker if justified. "
-                "Do not treat a verifier error as evidence against a method. A changed measurement or parser "
-                "requires a new hypothesis. Preserve the required reading, lineage and independent checks.")
+            _repair_plan(host, key, result, repair)
     return result
 
 
@@ -584,6 +635,16 @@ def check_submission(host, request, candidate, arguments, predecessor, *, iterat
             raise AgentACIError("invalid_entrypoint_smoke",
                 f"Declare {checks['artifact']} in both entrypoint_smoke.outputs and measurement.raw_artifacts.")
     check_runtime_window(host, request, arguments, predecessor)
+    cross_cycle = predecessor is None
+    if cross_cycle and getattr(request, "input_artifacts", ()):
+        from .stage_progress import request_flow
+        flow = request_flow(request)
+        repair = flow.get("repair_source") or flow.get("stage_transition", {})
+        if (flow.get("repair_source") or repair.get("screening_experiment_id")
+                or repair.get("confirmed_experiment_id")):
+            # Reuse the ordinary prelaunch comparison without making the
+            # cross-cycle parent a replacement or charging its repair budget.
+            predecessor = repair["experiment_id"]
     if (iteration_parent and candidate.evaluation_scope == "LOCAL"
             and (arguments["candidate"].get("measurement") or {}).get("evidence")):
         source = host.verification.source(request.run_id, iteration_parent)
@@ -595,8 +656,9 @@ def check_submission(host, request, candidate, arguments, predecessor, *, iterat
     if predecessor is not None and host.store.inspect(
         "SELECT 1 FROM execution_attempts WHERE run_id=? AND experiment_id=? AND kind='PROCESS' "
         "AND state='CLOSED' AND json_extract(observation_json,'$.synthetic_before_spawn')=1 "
-        "AND json_extract(observation_json,'$.failure_class')='implementation_not_verified' LIMIT 1",
-        (request.run_id, predecessor)):
+        "AND json_extract(observation_json,'$.failure_class')='implementation_not_verified' "
+        "AND (?=0 OR json_extract(observation_json,'$.implementation_verification.report.verdict')='changes_required') LIMIT 1",
+        (request.run_id, predecessor, cross_cycle)):
         _, execution, _, snapshot, _ = host.verification.source(request.run_id, predecessor)
         original = snapshot["arguments"]
         if _implementation(original) == _implementation(arguments):

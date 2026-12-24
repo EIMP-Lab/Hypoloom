@@ -1408,7 +1408,12 @@ def validate_postflight(
             raise AgentACIError("task_candidate_mismatch", "only hypothesis update has a disposition")
         if update and request.schema_version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION:
             terminating = candidate.update_disposition is HypothesisUpdateDisposition.TERMINATE_LINEAGE
-            if terminating and candidate.termination_reason not in lineage_termination_reasons(request):
+            reasons = lineage_termination_reasons(request)
+            if terminating and candidate.termination_reason not in reasons:
+                if "validation_prerequisites_unmet" in reasons:
+                    raise AgentACIError("invalid_candidate", "LOCAL confirmation does not start GOAL. Use "
+                        "REVISE_NEXT_CYCLE to advance, or validation_prerequisites_unmet with the concrete "
+                        "failed validation requirement to stop.")
                 raise AgentACIError("invalid_candidate", "TERMINATE_LINEAGE requires scientific_judgment or a Host-confirmed "
                     "exhausted run/expert experiment allowance. The current round and per-hypothesis iterations cannot close a lineage.")
             if not terminating and candidate.termination_reason is not None:
@@ -1742,7 +1747,14 @@ def lineage_termination_reasons(request: AgentRequest) -> list[str]:
     ref = f"{request.run_id}--{request.component_id}--expert-config"
     for item in request.input_artifacts:
         if item.ref == ref and ref in request.immutable_context_refs:
-            remaining = json.loads(item.content_bytes()).get("remaining_experiments", {})
+            config = json.loads(item.content_bytes())
+            remaining = config.get("remaining_experiments", {})
+            # Only new staged updates carry this instruction. Earlier exchanges
+            # keep the reasons permitted by their own immutable request.
+            flow = config.get("dynamic_workflow", {})
+            if (flow.get("next_action") == "review_goal_readiness" and flow.get("require_staged_goal")
+                    and flow.get("stage_transition", {}).get("next_stage") == "GOAL"):
+                reasons = ["validation_prerequisites_unmet"]
             reasons.extend(scope for scope in ("run_experiments", "expert_experiments")
                            if type(remaining.get(scope)) is int and remaining[scope] == 0)
             break

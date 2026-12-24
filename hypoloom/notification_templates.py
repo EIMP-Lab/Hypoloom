@@ -129,6 +129,8 @@ def event_text(event, observation):
     if kind == "new_best_result" and "previous_outcome_id" in payload:
         icon, cn, en = (("📏", "首次有效测量", "First valid measurement") if payload["previous_outcome_id"] is None else
                         ("📈", "同组指标刷新", "Comparable metric improved"))
+        if payload.get("same_stage_score"):
+            icon, cn, en = "📏", "同阶段已有相同分数", "Same score observed in this stage"
     if kind == "goal_verdict_recorded":
         icon, cn, en = {
             "GOAL_MET": ("🎯", "整体 GOAL 已达成", "Overall GOAL met"),

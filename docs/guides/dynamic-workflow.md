@@ -33,6 +33,12 @@ An `EXECUTION_FAILURE` outcome alone leaves the launch status unknown. In result
 
 For the final report, use `run_outcome.fact_counts.ExperimentPreregistered` for the run-wide registration count. A submission refused for lack of time appears in `submission_time_limits` and adds no registration. A registered experiment blocked by verification still counts as registered. Five registrations and zero formal launches can both be correct.
 
+### Replan before an expert stops
+
+After two consecutive `changes_required` decisions, the Host prompts the expert to replan if every submission in the cycle stopped at verification and budget remains. Isolate the defect using the independent review. Choose `REVISE_NEXT_CYCLE` for a viable repair or a different mechanism. Start a new chain for a different mechanism and explain its relation to the prior hypothesis. Selected results take priority as described below.
+
+For a direct revision by the same expert on the same component and method family, design can read the blocked parent's source pages within the input limit. The verifier compares revisions and checks the current submission independently. Changing cycles alone cannot resubmit an unchanged blocked implementation. Switching mechanisms preserves the expert's streak. The configured limit still stops submissions.
+
 ## Advance from screening to confirmation
 
 For dynamic runs with shared acceptance, the Host reads `measurement.evidence` from the preregistration. These rules apply to staged LOCAL experiments with a canonical `SUCCESS`.
@@ -43,6 +49,12 @@ For dynamic runs with shared acceptance, the Host reads `measurement.evidence` f
 4. After successful confirmation, propose a child without a local measurement and use `evaluation_scope=GOAL` only when the project's validation prerequisites hold. Further confirmation on fresh observations remains available. Only shared evaluation can certify the goal.
 
 For otherwise equal work, the Host schedules follow-ups to selected results first. Interaction priority, result analysis and round-robin dispatch still apply. This does not reserve future slots. Design can read paged text sources from that expert's selected submission within the input limit. Request compatible published work explicitly via `reuse_experiments`. The verifier can consult the previous test plan and must obtain evidence on the current capture.
+
+### Decide what follows a blocked or successful confirmation
+
+When the only confirmation child of a selected screen is retained and every submission stops at verification before formal launch, the Host traces the original screening result. The repair child must name the blocked parent and preserve its method family and complete `repair_measurement`. Use `screening_experiment_id` to locate compatible published inputs. A blocked experiment has no measured scores. Each repair cycle requires an explicit revision and independent review.
+
+With `require_staged_goal: true`, a selected LOCAL confirmation and available budget, request GOAL or further confirmation with `REVISE_NEXT_CYCLE`. The Host still requires an eligible proposal before testing. If validation disqualifies the method, use `TERMINATE_LINEAGE` with `termination_reason: validation_prerequisites_unmet` and identify the failed criterion and evidence in the summary. New requests at this point reject a generic `scientific_judgment`.
 
 ### Confirm a selected screening result
 

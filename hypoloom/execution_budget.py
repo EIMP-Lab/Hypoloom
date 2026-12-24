@@ -119,6 +119,16 @@ def experiment_execution_feedback(host, spec, observation):
                     result.update(next_action="isolate_missing_evidence",
                         repair_instruction="Inspect blocking_gaps. Change only the missing observable, sample or source. "
                             "If no local change can supply that evidence, close the branch as unverified.")
+                flow = budget["workflow"]
+                expert = flow["expert"]
+                if report["verdict"] == "changes_required" and expert:
+                    left = max(0, flow["max_consecutive_blocks"] - expert["verification_streak"])
+                    result["blocks_until_stop"] = left
+                    if left == 1 and budget["replacement_budget_available"]:
+                        result["repair_instruction"] = (
+                            result.get("repair_instruction", "") + " One more confirmed defect stops this expert. "
+                            "Run the bounded sample and check the formal path before replacing. If unresolved, "
+                            "close this attempt with the exact blocker so the next cycle can replan.").strip()
             from .agent_aci import BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
             if (request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION
                     and report.get("verdict") == "changes_required" and result["execution_budget"]["replacement_budget_available"]):

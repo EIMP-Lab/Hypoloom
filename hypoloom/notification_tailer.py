@@ -379,6 +379,8 @@ def telegram_alert(event):
     """
     from .observer_progress import VERIFICATION_ALERT_THRESHOLD
     payload = event.get("payload", {})
+    if event["type"] == "new_best_result" and payload.get("same_stage_score"):
+        return False
     if event["type"] == "error":
         return bool(payload.get("recovery_exhausted") or not payload.get("retryable"))
     if event["type"] == "experiment_failed":

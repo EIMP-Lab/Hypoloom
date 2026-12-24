@@ -74,40 +74,70 @@ def timing_feedback(arguments, flow, prior_refusal):
     return ""
 
 
-def _goal_repair(host, history, batch):
-    """One repair cycle for a single retained GOAL child of a selected confirmation.
+def _stage_repair(host, history, batch):
+    """Keep a selected measurement behind a retained, never-launched child.
 
     While adjudication is pending this only forecasts demand. An actual successor
     still requires the normal unselected revision, update and budget checks.
     """
-    if batch.cycle < 3 or len(batch.members) != 1:
+    if batch.cycle < 2 or len(batch.members) != 1:
         return None
     chain, identity = next(iter(batch.members.items()))
     if batch.selection is not None and (batch.selection.get("selected_tip")
             or chain not in batch.selection.get("candidate", {}).get("keep", ())):
         return None
     child = history.hypotheses[identity]["payload"]
-    prior = history.batches[batch.cycle - 2].selection or {}
-    parent = prior.get("selected_tip")
-    if (child.get("measurement") or not parent or parent["outcome"] != "SUCCESS"
-            or child["parent_hypothesis_id"] != parent["node_id"]
-            or child["method_family_id"] != parent["method_family_id"]):
+    measurement = child.get("measurement")
+    if measurement and (measurement.get("evidence") or {}).get("stage") != "CONFIRMATION":
         return None
-    confirmed = _progress(host, history.run_id, parent["experiment_id"])
-    if not confirmed or confirmed["evidence"]["stage"] != "CONFIRMATION" or confirmed["hypothesis_id"] != parent["node_id"]:
+    if not measurement and batch.cycle < 3:
         return None
     from .dynamic_workflow import _SUBMISSIONS
-    entries = [row for row in host.store.inspect(_SUBMISSIONS, (history.run_id,))
-               if row["hypothesis_id"] == identity]
-    if not entries or any(row["stage"] not in {"blocked", "unverified"} for row in entries):
-        return None
-    for row in entries:
-        spec = host.store.find_fact(history.run_id, "ExperimentPreregistered", row["experiment_id"])
-        if not spec or (spec["payload"].get("goal_evaluation") or {}).get("scope") != "GOAL":
+    rows = host.store.inspect(_SUBMISSIONS, (history.run_id,))
+    failed = identity
+    latest = None
+    for prior in reversed(history.batches[:batch.cycle - 1]):
+        entries = [row for row in rows if row["hypothesis_id"] == failed]
+        if not entries or any(row["stage"] not in {"blocked", "unverified"} for row in entries):
             return None
-    return {"next_stage": "GOAL", "hypothesis_id": identity, "experiment_id": entries[-1]["experiment_id"],
-            "method_family_id": child["method_family_id"], "confirmed_experiment_id": confirmed["experiment_id"],
-            "confirmed_outcome_id": confirmed["outcome_id"], "evidence": confirmed["evidence"]}
+        latest = latest or entries[-1]["experiment_id"]
+        for row in entries:
+            spec = host.store.find_fact(history.run_id, "ExperimentPreregistered", row["experiment_id"])
+            if not spec or (spec["payload"].get("goal_evaluation") or {}).get("scope") != (
+                    "LOCAL" if measurement else "GOAL") or spec["payload"].get("measurement") != measurement:
+                return None
+        parent_id = history.hypotheses[failed]["payload"]["parent_hypothesis_id"]
+        selection = prior.selection or {}
+        if parent := selection.get("selected_tip"):
+            break
+        # Only confirmation can span multiple contiguous engineering revisions.
+        # A GOAL repair still gets exactly one cycle.
+        if not measurement or len(prior.members) != 1:
+            return None
+        prior_chain, failed = next(iter(prior.members.items()))
+        if failed != parent_id or prior_chain not in selection.get("candidate", {}).get("keep", ()):
+            return None
+        previous = history.hypotheses[failed]["payload"]
+        if previous.get("measurement") != measurement or previous["method_family_id"] != child["method_family_id"]:
+            return None
+    else:
+        return None
+    if (parent["outcome"] != "SUCCESS" or parent["node_id"] != parent_id
+            or child["method_family_id"] != parent["method_family_id"]):
+        return None
+    source = _progress(host, history.run_id, parent["experiment_id"])
+    if not source or source["hypothesis_id"] != parent_id:
+        return None
+    result = {"hypothesis_id": identity, "experiment_id": latest,
+              "method_family_id": child["method_family_id"], "evidence": source["evidence"]}
+    if measurement:
+        if source["evidence"]["stage"] != "SCREENING":
+            return None
+        return dict(result, next_stage="CONFIRMATION", screening_experiment_id=source["experiment_id"],
+                    screening_outcome_id=source["outcome_id"], repair_measurement=measurement)
+    if source["evidence"]["stage"] == "CONFIRMATION":
+        return dict(result, next_stage="GOAL", confirmed_experiment_id=source["experiment_id"],
+                    confirmed_outcome_id=source["outcome_id"])
 
 
 def stage_progress(host, task):
@@ -128,16 +158,17 @@ def stage_progress(host, task):
     tip = selection.get("selected_tip")
     from .dynamic_workflow import settings
     if (not tip and selection and settings(host._research_contract(key.run_id).document) is not None
-            and (repair := _goal_repair(host, history, batch))):
+            and (repair := _stage_repair(host, history, batch))):
         if source_cycle < key.cycle:
             if host.interaction.directed_round(key.run_id, key.expert_slot, key.component_id, key.cycle):
                 return None
             if key.chain is not None:
                 child = history.hypothesis(key.cycle, key.chain)["payload"]
-                if (child["parent_hypothesis_id"] != repair["hypothesis_id"] or child.get("measurement")
+                if (child["parent_hypothesis_id"] != repair["hypothesis_id"]
+                        or child.get("measurement") != repair.get("repair_measurement")
                         or child["method_family_id"] != repair["method_family_id"]):
                     return None
-            if kind == "HYPOTHESIS_PROPOSAL" and (reading := previous_reading(host, key)):
+            if repair["next_stage"] == "GOAL" and kind == "HYPOTHESIS_PROPOSAL" and (reading := previous_reading(host, key)):
                 repair["literature_attempt_id"] = reading["attempt_id"]
         return repair
     if not tip or tip["outcome"] != "SUCCESS":
@@ -234,10 +265,10 @@ def _stage_demand(host, run_id, view):
         batch = history.latest
         if batch is None or host._batch_control_closed(run_id, name, role):
             continue
-        if (_goal_repair(host, history, batch)
+        if ((repair := _stage_repair(host, history, batch))
                 and not any((name, chain) in blocked or host._participant_paused(
                     run_id, role, name, "CREATE_EXPERIMENT", chain) for chain in batch.members)):
-            selected[name] = "GOAL"
+            selected[name] = repair["next_stage"]
             continue
         if batch.selection is not None:
             tip = batch.selection.get("selected_tip")
@@ -381,6 +412,16 @@ def guide_stage(result, kind, progress):
         result["instructions"] = ("Preserve the successful LOCAL result. Close with existing evidence, "
             "identify the missing next stage and do not claim that the shared goal has been met.")
         return
+    if progress.get("screening_experiment_id"):
+        result.update(next_action="repair_confirmation_before_launch", instructions=(
+            "The selected SCREENING succeeded. Its CONFIRMATION stopped before launch. Keep the screening "
+            "evidence and repair the missing integration. Use REVISE_NEXT_CYCLE for another attempt. "
+            "Propose one child of the blocked hypothesis, preserving method_family_id and copying "
+            "repair_measurement exactly. Use screening_experiment_id for compatible published inputs via "
+            "reuse_experiments and HYPOLOOM_REUSE_INPUTS. The blocked experiment has source only. "
+            "Check all bindings on the formal path. Never assume the fresh output directory contains old "
+            "scores. Do not repeat SCREENING, count old observations as fresh or access test data."))
+        return
     if progress.get("confirmed_experiment_id"):
         result.update(next_action="repair_goal_before_launch",
             instructions="The retained GOAL implementation stopped before launch. Its parent passed LOCAL "
@@ -395,6 +436,15 @@ def guide_stage(result, kind, progress):
         result["instructions"] = ("Return COMPLETE. The local stage succeeded. Preserve the measured tip for "
             "adjudication. A different evidence plan needs a child hypothesis in the next cycle.")
     elif kind == "HYPOTHESIS_UPDATE":
+        if result.get("require_staged_goal") and progress["next_stage"] == "GOAL":
+            result.update(next_action="review_goal_readiness", instructions=(
+                "The selected LOCAL confirmation passed. GOAL has NOT started. Only REVISE_NEXT_CYCLE "
+                "keeps this expert available to propose a GOAL child or gather missing validation evidence. "
+                "Use it if any such work remains viable. Verify the Profile's promotion criteria first. "
+                "TERMINATE_LINEAGE cancels that work for this lineage. Use validation_prerequisites_unmet "
+                "only for a concrete scientific disqualification and cite the failed requirement and evidence "
+                "in the summary. Finishing LOCAL or lacking test scores is not a disqualification."))
+            return
         result["instructions"] = ("Use REVISE_NEXT_CYCLE to advance the selected method if scientifically justified "
             "and within budget. Explain any remaining prerequisites. Scientific termination remains available.")
     elif kind == "HYPOTHESIS_PROPOSAL":
@@ -433,6 +483,15 @@ def guide_stage(result, kind, progress):
 def validate_successor(progress, hypotheses):
     """The first preregistration freezes a predicate. Changing it needs a new child."""
     from .agent_aci import AgentACIError
+    if progress.get("screening_experiment_id"):
+        if (len(hypotheses) != 1 or hypotheses[0].parent_hypothesis_id != progress["hypothesis_id"]
+                or hypotheses[0].method_family_id != progress["method_family_id"]
+                or hypotheses[0].measurement is None
+                or hypotheses[0].measurement.to_dict() != progress["repair_measurement"]):
+            raise AgentACIError("invalid_candidate", "Confirmation repair requires one child of the blocked "
+                                "hypothesis with unchanged method_family_id and repair_measurement. "
+                                "Do not repeat SCREENING or skip to GOAL.")
+        return
     if progress.get("confirmed_experiment_id"):
         if (len(hypotheses) != 1 or hypotheses[0].parent_hypothesis_id != progress["hypothesis_id"]
                 or hypotheses[0].method_family_id != progress["method_family_id"]
