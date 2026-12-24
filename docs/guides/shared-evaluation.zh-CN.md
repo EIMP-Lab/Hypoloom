@@ -99,6 +99,8 @@ preflight:
   timeout_seconds: 120
 ```
 
+GOAL 适配器若依赖实验环境之上的虚拟环境，可以在 `preflight` 下添加 `python: /assets/venv/bin/python`。填写含有 `pyvenv.cfg` 的虚拟环境的绝对路径，`bin/python` 必须通过绝对符号链接直接指向已配置 Conda 环境的 `bin/python`。两个目录都要能通过 `safety.yaml` 的公共只读路径按原地址访问，不与目标仓库重叠。该字段不增加挂载权限。提交命令仍以 `python` 开头，Host 为 GOAL 独立探针、小样本和正式命令保留虚拟环境路径。子进程原样使用 `sys.executable`，不要解析符号链接。LOCAL、CUDA 启动检查和评分解析器沿用原环境。
+
 准入时 Host 从已绑定的 Git 提交核对文件。设计与提交使用 `python /input/scripts/goal_experiment.py` 加候选参数，同时捕获入口文件和候选输入。Host 仅在小样本命令末尾追加 `--preflight`。启用模板的 GOAL 由 Host 统一执行这一步，作者提交时省略 `entrypoint_smoke`。
 
 小样本沿用正式候选源码、解释器和资源授权，读取公共输入和显式复用的产物，在独立的 `/output` 中写入 Grounding 解释器声明的原始证据文件名。正式专用的 `evaluation_only_read_paths` 只在随后正式运行时挂载。小样本占用同一次 Attempt 的总时限，自身上限可设为 1–300 秒。模板完成后写普通文件 `/output/preflight.json`，其中 `passed` 为布尔值 `true`，可附工程诊断，总计最多 64 KiB。计分解释器只读取正式阶段的输出。

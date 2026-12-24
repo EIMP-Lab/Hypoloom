@@ -431,6 +431,10 @@ def decision_context(host, document, task):
     from .stage_progress import stage_progress, guide_stage
     if progress := stage_progress(host, task):
         guide_stage(result, key.node_kind.value, progress)
+        if progress.get("confirmed_experiment_id") and key.node_kind.value in {
+                "HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
+            if repair := repair_context(host, key):
+                result["previous_cycle"] = repair
     elif (key.cycle > 1 and key.node_kind.value in {
             "LITERATURE_REVIEW", "HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT"}
             and all(view["remaining"].values())
@@ -511,7 +515,56 @@ def _check_python_path(candidate, arguments):
                 "in the command and any matching execution_argv.")
 
 
-def check_submission(host, request, candidate, arguments, predecessor):
+def _scientific_inputs(arguments):
+    """Compare a staged iteration to its own admitted parent without the authoring examples."""
+    from base64 import b64decode
+    import re
+    from .evaluator_examples import MEASUREMENT_CASES, fixture_path
+    fields = _implementation(arguments)
+    candidate = fields["candidate"]
+    candidate.pop("acceptance_criteria", None)
+    fields.pop("entrypoint_smoke", None)
+    raw = {f["path"]: b64decode(f["content_base64"], validate=True) for f in fields.pop("workspace_files")}
+    protected = set((candidate.get("measurement") or {}).get("parser_files", ()))
+    protected.update(word.removeprefix("/input/") for word in candidate.get("execution_argv", ()))
+
+    def example(path):
+        if path in protected:
+            return False
+        if path == MEASUREMENT_CASES:
+            return True
+        parts = path.split("/")
+        case = parts[2] if path.startswith("work/cases/") and len(parts) > 3 else "baseline"
+        return any(path == fixture_path(case, name) for name in candidate["measurement"]["raw_artifacts"])
+
+    # A captured Git patch also contains the generated fixture files and
+    # occasionally a serialized design. Keep every other hunk byte-for-byte,
+    # including model modules, data/configuration files and unrecognized diffs.
+    patch = raw.pop("implementation.patch", b"")
+    sections = []
+    for section in re.split(rb"(?m)(?=^diff --git )", patch):
+        match = re.match(rb"diff --git a/([a-zA-Z0-9._/-]+) b/\1\nnew file mode 100644\n", section)
+        if match:
+            path = match[1].decode("ascii")
+            if path in raw and example(path):
+                continue
+            if path not in protected and path.endswith(".json"):
+                try:
+                    value = json.loads(b"\n".join(line[1:] for line in section.splitlines()
+                                              if line.startswith(b"+") and not line.startswith(b"+++ ")))
+                except (ValueError, RecursionError):
+                    pass
+                else:
+                    if (isinstance(value, dict) and set(value) == {"typed_candidate", "declared_effects"}
+                            and isinstance(value["typed_candidate"], dict)
+                            and {k: v for k, v in value["typed_candidate"].items()
+                                 if k not in {"method", "acceptance_criteria"}} == candidate):
+                        continue
+        sections.append(section)
+    return fields, {k: v for k, v in raw.items() if not example(k)}, b"".join(sections)
+
+
+def check_submission(host, request, candidate, arguments, predecessor, *, iteration_parent=None):
     from .agent_aci import AgentACIError, check_staged_metric_name
     config = settings(host._research_contract(request.run_id).document)
     if config is None: return
@@ -531,6 +584,14 @@ def check_submission(host, request, candidate, arguments, predecessor):
             raise AgentACIError("invalid_entrypoint_smoke",
                 f"Declare {checks['artifact']} in both entrypoint_smoke.outputs and measurement.raw_artifacts.")
     check_runtime_window(host, request, arguments, predecessor)
+    if (iteration_parent and candidate.evaluation_scope == "LOCAL"
+            and (arguments["candidate"].get("measurement") or {}).get("evidence")):
+        source = host.verification.source(request.run_id, iteration_parent)
+        if source and _scientific_inputs(source[3]["arguments"]) == _scientific_inputs(arguments):
+            raise AgentACIError("unchanged_implementation",
+                "This iteration repeats its measured parent with the same command, implementation, inputs and "
+                "evidence. Changing examples, estimates or descriptions adds no evidence. Implement the proposed "
+                "change or close with the existing result. A different evidence plan needs a child hypothesis.")
     if predecessor is not None and host.store.inspect(
         "SELECT 1 FROM execution_attempts WHERE run_id=? AND experiment_id=? AND kind='PROCESS' "
         "AND state='CLOSED' AND json_extract(observation_json,'$.synthetic_before_spawn')=1 "

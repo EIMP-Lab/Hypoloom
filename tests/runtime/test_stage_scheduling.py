@@ -129,3 +129,20 @@ def test_retrieval_keeps_its_turn_when_another_plan_is_waiting_for_coverage(plan
     assert not choose(main)
     state.opened.clear()
     assert choose(main) == ["first"]
+
+
+def test_pending_goal_repair_holds_last_place_only_while_eligible(plan, monkeypatch):
+    state, choose = plan
+    state.view.update(formal=5)
+    state.status, state.charged = None, "unverified"
+    monkeypatch.setattr("hypoloom.stage_progress._goal_repair", lambda *_: {"next_stage": "GOAL"})
+    assert not choose("screen")
+    state.selected.update(first="GOAL")
+    assert choose("screen", "first") == ["first"]
+    state.opened = ["first"]
+    assert not choose("screen")
+    state.opened = []
+    state.paused = True
+    assert choose("screen") == ["screen"]
+    state.paused, state.closed = False, True
+    assert choose("screen") == ["screen"]

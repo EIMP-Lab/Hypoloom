@@ -20,6 +20,10 @@ questions, reproducibility pointers, and the honest reason work stopped. Do not
 manufacture sources, claim unrun GPU/provider work or relabel a cancelled run
 as success. Missing source bytes must be reported rather than guessed.
 
+Use `stage_register` when present. The Host appends this table automatically.
+Take stage labels and launch status from it. A second screening remains a
+screening. An implementation blocked before launch has no formal score.
+
 When the final context contains `local_measurements`, the Host appends those
 staged LOCAL results automatically. Cite all outcome IDs in your own text.
 Discuss their implications qualitatively in the narrative and summary. Leave

@@ -540,6 +540,12 @@ def admit_profile(
             else:
                 resolved_roots.append(str(root_path.resolve()))
         operational["read_roots"] = resolved_roots
+        if v4_projection and (template := v4_projection.settings["goal"].get("preflight")):
+            from .goal_preflight import check_python
+            try:
+                check_python(template, operational)
+            except (OSError, ValueError) as exc:
+                block("preflight_binding_failed", "goal.yaml.preflight.python", str(exc))
         if "evaluation_only_roots" in safety_contract:
             try:
                 operational["evaluation_only_roots"] = evaluation_only_roots(

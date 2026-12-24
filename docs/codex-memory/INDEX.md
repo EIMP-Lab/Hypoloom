@@ -1,5 +1,12 @@
 # Development memory index
 
+- [Prelaunch repair and stage identity](../../tests/test_staged_execution.py)
+  covers repeated LOCAL inputs, probe bindings, declared dependencies and
+  launch attribution. [Bound GOAL runtime tests](../../tests/test_goal_preflight.py)
+  cover venv admission and CUDA command shape. Use the
+  [CPU Host runs](../../tests/runtime/test_stage_progress.py) for real staged
+  execution, review reuse after a verification block and audit replay.
+
 - [Dev trial admission](../../tests/test_dev_trial.py) covers the default
   and operator-selected weekly minimum, quota changes since preview and
   the final check before starting a new run.

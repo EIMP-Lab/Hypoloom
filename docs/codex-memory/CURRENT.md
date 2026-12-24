@@ -1,5 +1,29 @@
 # Current Hypoloom development state
 
+- December 24, [confirmed GOAL repair](../guides/dynamic-workflow.md).
+  Distinguish the retained blocked hypothesis from its selected LOCAL
+  confirmation. Require an explicit budgeted revision. Prioritize one repair
+  ahead of optional screenings and preserve the first review when available.
+  An admitted [GOAL interpreter](../guides/shared-evaluation.md) applies only
+  to its probe, development sample and formal command. Keep the CUDA prefix,
+  parser runtime and read-root isolation. Inspect the stage register before
+  diagnosing missed GOAL or repeated screening work.
+
+  An iteration changed the known-answer files and serialized candidate but
+  ran the same scripts with the same inputs. Command uniqueness and Git
+  correctly distinguish these edits. Neither captures their bearing on the
+  formal measurement. At new submission time compare the existing immutable
+  parent capture and measurement directly, ignoring only authoring material.
+  Keep the comparison aligned with the fixture layout. Drop that filtering
+  if authoring and formal source captures are separated. No stored digest.
+
+  A pinned entrypoint took different code paths in the development sample
+  and the real audit. Git records neither interpreter selection nor dependency
+  availability in a mounted venv. An optional field on the existing preflight
+  selects one public, runtime-backed interpreter for both paths and probes.
+  Remove that override when the base runtime supports both. Static checks
+  apply to editable drafts. Existing independent checks still decide launch.
+
 - December 22, [dynamic research reporting](../guides/dynamic-workflow.md).
   Check `synthetic_before_spawn` in result analysis. A later hypothesis
   update cannot infer formal launch from `EXECUTION_FAILURE` alone. Keep

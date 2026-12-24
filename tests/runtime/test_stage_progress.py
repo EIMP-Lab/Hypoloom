@@ -148,7 +148,12 @@ class StageAgent(SharedAcceptanceAgent):
             assert len(sources) == int(bool(progress))
             if progress:
                 from hypoloom.input_views import input_views
-                assert "parse_metrics.py" in json.loads(sources[0].content_bytes())
+                parent_files = json.loads(sources[0].content_bytes())
+                if progress.get("confirmed_experiment_id"):
+                    assert "exit 4" in parent_files["experiment.sh"]
+                    assert flow["previous_cycle"]["latest_reviews"][0]["experiment_id"] == progress["experiment_id"]
+                else:
+                    assert "parse_metrics.py" in parent_files
                 assert request.input_artifacts.index(sources[0]) in input_views(request)[1]
                 if self.scope == "LOCAL":
                     assert progress["timing"]["target_observations"] == 2
@@ -220,17 +225,22 @@ class StageAgent(SharedAcceptanceAgent):
             rejected = copy.deepcopy(candidate)
             for member in rejected["hypotheses"]:
                 member["candidate"]["measurement"]["evidence"] = progress["evidence"]
-            with pytest.raises(AgentACIError, match="additional units"):
+            with pytest.raises(AgentACIError, match="GOAL repair" if progress.get("confirmed_experiment_id") else "additional units"):
                 validate_postflight(request, with_output_digest(replace(response, typed_candidate=rejected)))
             if progress["next_stage"] == "GOAL":
                 for member in candidate["hypotheses"]:
                     member["candidate"].pop("measurement")
+                    if progress.get("confirmed_experiment_id"):
+                        member["candidate"]["parent_hypothesis_id"] = progress["hypothesis_id"]
+                        member["candidate"]["method_family_id"] = progress["method_family_id"]
         elif command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT:
             files = {i.path: i.content_bytes() for i in response.proposed_workspace_artifacts}
             if self.scope == "GOAL":
                 candidate.update(measurement=None, metrics=[])
                 files = {"implementation.patch": b"", "experiment.sh":
                     b"""echo '{"alpha":"0.7","beta":"0.8","causal":true}' > raw.json\n"""}
+                if getattr(self, "break_goal", False) and not progress.get("confirmed_experiment_id"):
+                    files["experiment.sh"] = b"exit 4\n"
             else:
                 units = self.measurement(request).evidence.units
                 def rows(amount):
@@ -484,6 +494,107 @@ def test_positive_local_stages_advance_through_selected_children_to_shared_goal(
             for i in (2, 4):
                 assert contexts[i]["source_delta"]["base_experiment_id"] == contexts[i - 1]["experiment_id"]
                 assert contexts[i]["dynamic_workflow"]["previous_probe"] == contexts[i - 1]["probe_report_ref"]
+            assert not host.store.list_attempts(state="OPEN")
+            assert_oracle(host)
+        finally:
+            host.close()
+
+
+def test_bound_goal_venv_reaches_probe_sample_and_formal_without_changing_local(tmp_path):
+    import hashlib
+    import subprocess
+    import sys
+
+    class BoundAgent(StageAgent):
+        def invoke(self, request):
+            response = super().invoke(request)
+            if request.command is AgentCommand.EXPERIMENT_DESIGN_IMPLEMENT and self.scope == "GOAL":
+                candidate = dict(response.typed_candidate, execution_argv=["python", "/input/goal.py"])
+                files = tuple(WorkspaceArtifact.from_bytes(k, v)
+                              for k, v in {"implementation.patch": b"", "goal.py": source}.items())
+                return with_output_digest(replace(response, typed_candidate=candidate, proposed_workspace_artifacts=files))
+            if request.command is AgentCommand.VERIFY_IMPLEMENTATION and response.typed_candidate.get("probe"):
+                candidate = copy.deepcopy(response.typed_candidate)
+                probe = candidate["probe"]["files"]
+                path = "verification/probe.py"
+                if context(request).get("goal_preflight"):
+                    probe[path] = ("import sys\nfrom hypoloom_probe import check\nwith check('fixture') as c:\n"
+                                   f" c.equal(sys.executable, {str(exe)!r})\n")
+                else:
+                    probe[path] = "import sys\nassert sys.prefix == '/runtime'\n" + probe[path]
+                return with_output_digest(replace(response, typed_candidate=candidate))
+            return response
+
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as target:
+        payload = _stage_payload(tmp_path, target, 1)
+        root = Path(target) / "target"
+        exe = Path(target) / "venv/bin/python"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(Path(sys.prefix) / "bin/python")
+        (exe.parents[1] / "pyvenv.cfg").write_text(f"home = {sys.prefix}/bin\n")
+        source = f"""import sys, json
+from pathlib import Path
+assert sys.executable == {str(exe)!r}
+assert sys.prefix == {str(exe.parents[1])!r}
+Path('raw.json').write_text(json.dumps(dict(alpha='0.7', beta='0.8', causal=True)))
+if '--preflight' in sys.argv:
+    Path('preflight.json').write_text(json.dumps(dict(passed=True)))
+""".encode()
+        (root / "goal.py").write_bytes(source)
+        subprocess.run(["git", "add", "goal.py"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@local", "commit", "-qm", "goal"],
+                       cwd=root, check=True)
+        execution = payload["execution"]
+        execution["target"]["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        contract = payload["research_contract"]
+        execution["read_roots"] = contract["safety"]["read_roots"] = [str(exe.parents[1]), sys.prefix]
+        execution["runtime_prefix"] = contract["runtime"]["conda_env"] = sys.prefix
+        contract["methodology"]["controls"]["product"]["goal"]["preflight"] = {
+            "path": "goal.py", "sha256": hashlib.sha256(source).hexdigest(), "timeout_seconds": 5, "python": str(exe)}
+        host = WorkflowHost(tmp_path / "state", local_agent=BoundAgent())
+        host.initialize()
+        try:
+            response = host.handle(ControlRequest(1, "bound-stage", 0, "CREATE_RUN", payload))
+            assert response.status == "accepted", response
+            deadline = time.monotonic() + 100
+            while host.store.latest_transition(RUN_ID)["state"] not in {"FAILED", "COMPLETED"}:
+                assert time.monotonic() < deadline
+                host.tick()
+                time.sleep(0.005)
+            assert host.store.list_facts(RUN_ID, "GoalVerdictRecorded")[0]["payload"]["verdict"] == "GOAL_MET"
+            assert host._workflow_budget(RUN_ID)["formal"] == 3
+            assert not host.store.list_attempts(state="OPEN")
+            assert_oracle(host)
+        finally:
+            host.close()
+
+
+def test_blocked_goal_reuses_confirmed_lineage_before_last_slot(tmp_path):
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as target:
+        payload = _stage_payload(tmp_path, target, 1)
+        contract = payload["research_contract"]
+        contract["budget"]["max_experiments"] = 3
+        agent = StageAgent()
+        agent.break_goal = True
+        host = WorkflowHost(tmp_path / "state", local_agent=agent)
+        host.initialize()
+        try:
+            response = host.handle(ControlRequest(1, "repair-stage", 0, "CREATE_RUN", payload))
+            assert response.status == "accepted", response
+            deadline = time.monotonic() + 100
+            while host.store.latest_transition(RUN_ID)["state"] not in {"FAILED", "COMPLETED"}:
+                assert time.monotonic() < deadline
+                host.tick()
+                time.sleep(0.005)
+            assert host.store.latest_transition(RUN_ID)["state"] == "COMPLETED"
+            view = host._workflow_budget(RUN_ID)
+            assert view["formal"] == 3 and view["blocked"] == 1 and view["reserved"] == 0
+            requests = [AgentRequest.from_dict(json.loads(row["observation_json"])["request"])
+                        for row in host.store.list_attempts(kind="AGENT")]
+            repairs = [r for r in requests if request_flow(r).get("stage_transition", {}).get("confirmed_experiment_id")]
+            assert any(r.command is AgentCommand.EXPERIMENT_EXECUTION for r in repairs)
+            assert all(r.task_context.key.cycle != 4 for r in requests if r.command is AgentCommand.LITERATURE_REVIEW and hasattr(r.task_context, "key"))
+            assert host.store.list_facts(RUN_ID, "GoalVerdictRecorded")[0]["payload"]["verdict"] == "GOAL_MET"
             assert not host.store.list_attempts(state="OPEN")
             assert_oracle(host)
         finally:

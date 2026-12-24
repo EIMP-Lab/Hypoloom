@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
@@ -27,6 +28,8 @@ assert root.is_dir() != sample
 assert (str(root) in json.loads(os.environ['HYPOLOOM_READ_ROOTS'])) != sample
 assert not Path('preflight.json').exists()
 mode = sys.argv[1]
+if mode == 'pass':
+    assert Path(sys.prefix).name == 'venv' and sys.prefix != sys.base_prefix
 if sample:
     if mode == 'timeout':
         time.sleep(30)
@@ -49,6 +52,14 @@ GOAL = {"summary": "positive score", "rule": "ALL", "criteria": [{"name": "score
         "parser_files": ["score.py"], "raw_artifacts": ["data.json"]}
 
 
+def _venv(root):
+    exe = root / "bin/python"
+    exe.parent.mkdir(parents=True)
+    exe.symlink_to(Path(sys.prefix) / "bin/python")
+    (root / "pyvenv.cfg").write_text(f"home = {sys.prefix}/bin\ninclude-system-site-packages = true\n")
+    return str(exe)
+
+
 def test_profile_pins_a_regular_git_blob_and_projects_the_binding(tmp_path):
     target, profile = tmp_path / "repo", tmp_path / "profile"
     target.mkdir()
@@ -68,6 +79,16 @@ def test_profile_pins_a_regular_git_blob_and_projects_the_binding(tmp_path):
     assert report.admitted, report.to_dict()
     goal = report.create_run_payload["research_contract"]["methodology"]["controls"]["product"]["goal"]
     assert goal["preflight"] == SPEC
+    env = tmp_path / "venv"
+    bound = dict(SPEC, python=_venv(env))
+    docs["goal"]["preflight"] = bound
+    (profile / "goal.yaml").write_text(yaml.safe_dump(docs["goal"]))
+    assert "preflight_binding_failed" in {b.code for b in admit_profile(profile, run_id="template").blockers}
+    docs["safety"]["allow_read_paths"] = [str(env), sys.prefix]
+    (profile / "safety.yaml").write_text(yaml.safe_dump(docs["safety"]))
+    report = admit_profile(profile, run_id="template")
+    assert report.admitted, [b.code for b in report.blockers]
+    assert report.create_run_payload["research_contract"]["methodology"]["controls"]["product"]["goal"]["preflight"] == bound
     docs["goal"]["preflight"] = {**SPEC, "sha256": "0" * 64}
     (profile / "goal.yaml").write_text(yaml.safe_dump(docs["goal"]))
     assert "preflight_binding_failed" in {b.code for b in admit_profile(profile, run_id="template").blockers}
@@ -107,18 +128,42 @@ def test_goal_sequence_isolated_fail_closed_and_auditable(tmp_path, mode):
     hidden = tmp_path / "held-out"
     hidden.mkdir()
     (hidden / "value").write_text("formal")
-    workspace = ExecutionWorkspace(state / "artifacts", state_root=state)
+    template = SPEC
+    bindings = [(hidden, "/hypoloom-evaluation/1")]
+    if mode == "pass":
+        env = tmp_path / "venv"
+        _venv(env)
+        template = dict(SPEC, python="/assets/venv/bin/python")
+        bindings.extend([(env, "/assets/venv"), (Path(sys.prefix), sys.prefix)])
+    workspace = ExecutionWorkspace(state / "artifacts", state_root=state, sandbox_python=template.get("python"))
     raw = workspace.plan(agent_request=request.to_dict(), agent_response=receipt, attempt_id="formal", attempt_ordinal=1,
         execution_id="execution", target_env={"HYPOLOOM_READ_ROOTS": '["/hypoloom-evaluation/1"]'},
         timeout_seconds=15, source_relative_path="experiment.py", execution_argv=["python", "/input/experiment.py", mode],
-        read_only_bindings=[(hidden, "/hypoloom-evaluation/1")], allow_generic_argv=True)
+        read_only_bindings=bindings, allow_generic_argv=True)
     prepared = plan_evaluation(raw, local_measurement=None, local_files={}, goal_acceptance=SharedAcceptance.from_dict(GOAL),
-        goal_files={"score.py": PARSER}, execution_id="execution", timeout_seconds=15, preflight=SPEC)
+        goal_files={"score.py": PARSER}, execution_id="execution", timeout_seconds=15, preflight=template)
     workspace.materialize(raw, agent_request=request.to_dict(), agent_response=receipt)
     materialize_evaluation(prepared)
     outer = prepared.execution.process_request
-    payload = {"measurement": None, "goal_evaluation": {"scope": "GOAL", "preflight": SPEC, "acceptance": GOAL}}
+    payload = {"measurement": None, "goal_evaluation": {"scope": "GOAL", "preflight": template, "acceptance": GOAL}}
     audit_parser_process_requests(outer.to_dict(), payload)
+    if mode == "pass":
+        from hypoloom.cuda_preflight import launch_prefix
+        gpu = outer.to_dict()
+        plan = json.loads(gpu["argv"][-1])
+        for part in ("raw_request", "preflight_request"):
+            cmd = plan[part]["argv"]
+            start = cmd.index("--chdir") + 3
+            assert cmd[start] == template["python"]
+            cmd[start:start] = launch_prefix("/runtime/bin/python3")
+        gpu["argv"][-1] = json.dumps(plan)
+        audit_parser_process_requests(gpu, payload)
+        for part in ("raw_request", "preflight_request"):
+            cmd = plan[part]["argv"]
+            cmd[cmd.index("--chdir") + 7] = "pass"
+        gpu["argv"][-1] = json.dumps(plan)
+        with pytest.raises(ValueError, match="CUDA"):
+            audit_parser_process_requests(gpu, payload)
     process = LocalRunner().run(outer)
     assert process.returncode == {"pass": 0, "raw-fail": 70}.get(mode, 74), (raw.log_dir / "stderr.log").read_text()
     obs = process.to_dict()

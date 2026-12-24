@@ -612,10 +612,19 @@ def _stage_instruction(request: AgentRequest) -> str:
                        "work/cases/ out of both raw_artifacts and parser_files. They hold fixed parser examples. "
                        "Declare the live output once. Every example supplies that same relative path under its own root. "
                        "The parser, example files and GOAL entrypoint cannot stand in for that experiment.")
+        if request.command.value == "RESULT_ANALYSIS" and "stage_transition" not in flow:
+            common += (" Use ITERATE only for a concrete change to the implementation or inputs under the same "
+                       "frozen measurement. For a different mechanism, seeds or protocol, return COMPLETE and "
+                       "propose a child after adjudication. Rewording or changing fixtures repeats the parent.")
         if "stage_transition" in flow:
             common += " Follow dynamic_workflow.stage_transition in the expert config. " + flow["instructions"]
         elif "instructions" in flow:
             common += " Read dynamic_workflow in the expert config. " + flow["instructions"]
+        if request.command.value == "EXPERIMENT_DESIGN_IMPLEMENT":
+            common += (" Check imports with the admitted Python before writing the experiment. A GOAL "
+                       "preflight.python venv applies to verification, sample and formal GOAL. Keep python "
+                       "as argv[0] and preserve sys.executable for children. Trace each auxiliary metric "
+                       "to the actual scored components. Label component-only baselines separately.")
         if request.command.value in {"HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT"}:
             common += (" Before freezing a LOCAL measurement, distinguish promotion conditions from diagnostics. "
                        "A primary gain with a missed secondary requirement is valid evidence. Declare a numeric "

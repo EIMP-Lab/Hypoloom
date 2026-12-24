@@ -32,7 +32,7 @@ def paired_measurement(candidate):
 
 def inspection_requirements(ctx, candidate):
     """Project the applicable assertions before the verifier freezes its first plan."""
-    from .verification_probe import ENTRYPOINT_CHECK, RESERVED_PATHS, validate_checks
+    from .verification_probe import ENTRYPOINT_CHECK
     required = set(ctx.get("implementation_requirements", {}))
     if ctx.get("paired_measurement"):
         required.add("paired_control")
@@ -158,6 +158,9 @@ def validate_probe_calls(source, path, *, smoke, dynamic, draft_calls=None, draf
     from .entrypoint_validation import (check_probe_symbols, constant_probe_assertion, direct_probe_statements,
                                         probe_assertions_only, public_input_issue)
     check_probe_symbols(tree, draft_rules, reject)
+    if draft_calls is not None:
+        from .entrypoint_validation import check_probe_bindings
+        check_probe_bindings(tree, helper_name, reject)
     contexts, pending = {}, direct_probe_statements(tree.body) if draft_calls is not None else []
     while pending:
         match pending.pop():
@@ -704,6 +707,12 @@ def _probe_recovery_hints(evidence):
                          "inputs against the contract before editing. Keep independently justified expectations.")
         if any(isinstance(row, dict) and row.get("status") == "NOT_RUN" for row in rows):
             hints.append("Locate all required NOT_RUN checks. Include their actual behavior in any repair.")
+    if "nameerror" in text or "unboundlocalerror" in text:
+        hints.append("Locate the first unbound name. Bind it inside the failing check from the observed fixture. "
+                     "A variable local to another helper or assigned in a later check is unavailable here.")
+    if "importerror" in text and ("requires" in text or "required" in text):
+        hints.append("Check package versions in the designated interpreter. Preserve its venv path and offline "
+                     "settings when launching a child. Never install packages or use the author's interpreter.")
     if "no module named" in text or "modulenotfounderror" in text:
         hints.append("Inspect the submitted package layout and child sys.path against HYPOLOOM_TARGET_ROOT. Preserve the supplied PYTHONPATH.")
     if "filenotfounderror" in text or "no such file or directory" in text:
@@ -852,8 +861,15 @@ def instructions(request):
                    'In coverage.covered use one row per Profile check, e.g. {"condition":"observed call and result","check_ids":["one_id"]}.\n')
     if requirements:
         result += "Use a required assertion per exact requirement ID. Trace the admitted command and check actual outputs. Report gaps.\n"
-    if ctx.get("paired_measurement") or "paired_control" in requirements:
-        result += ("Declare paired_control as a required assertion. Run both admitted scoring paths on matched examples and seeds. "
+    if ctx.get("goal_preflight") and not ctx.get("paired_measurement") and "paired_control" in requirements:
+        result += ("Keep paired_control required. Apply the Profile's GOAL conditions to the real frozen path. "
+                   "Verify the admitted checkpoint, configuration, inputs, audit adapter and outputs on public data. "
+                   "Reconstruct required comparisons independently. Do not invent a LOCAL ablation in a single-arm "
+                   "GOAL evaluator or skip any control the Profile requires.\n")
+    elif ctx.get("paired_measurement") or "paired_control" in requirements:
+        result += ("Trace every reported control and auxiliary label to its actual scoring call, checkpoint and "
+                   "active components. A base-only score cannot stand for the complete model. "
+                   "Declare paired_control as a required assertion. Run both admitted scoring paths on matched examples and seeds. "
                    "Compare each arm to an independent reconstruction of that same arm. Test the intervention separately "
                    "on a discriminating input. It should affect only the candidate. A random untrained copy cannot represent the control.\n")
     if not final_review and request.schema_version >= BEHAVIORAL_VERIFICATION_ACI_SCHEMA_VERSION:
@@ -904,6 +920,9 @@ def instructions(request):
             "Supply clone/equal for arrays or tensors. Inside check(), assert the candidate's actual paired outputs.\n")
     if request.schema_version >= SUBMISSION_VALIDATION_ACI_SCHEMA_VERSION:
         if ctx.get("goal_preflight"):
+            if ctx["goal_preflight"].get("python"):
+                result += ("This probe, the GOAL sample and formal entrypoint share goal_preflight.python. "
+                           "Preserve sys.executable without resolving symlinks in child processes.\n")
             result += ("The Host will exercise the pinned GOAL entrypoint on development data immediately before formal execution. "
                 "Keep this probe focused on independent implementation requirements and candidate-specific checks. "
                 "Record formal_entrypoint as uncovered with that pending Host check unless this probe observed it.\n")
