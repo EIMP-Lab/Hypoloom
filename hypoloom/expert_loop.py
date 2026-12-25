@@ -956,6 +956,10 @@ def pruning_relation(*, loser_chain: str | None, loser_hypothesis_id: str, winne
             "score_refs": list(_unique(score_refs, "pruning score references"))}
 
 
+def verdict_status(outcome):
+    return {"SUCCESS": "verified", "CLEAN_REFUTATION": "refuted"}.get(outcome, "inconclusive")
+
+
 def adjudication_references(batch: Mapping[str, str], terminal_tips: Mapping[str, ComparedTip | None],
                             accepted_reference_ids: Iterable[str] = ()) -> set[str]:
     """The single reference domain for schema, native correction and Host admission."""
@@ -1002,7 +1006,7 @@ def admit_adjudication(value: Mapping[str, Any], *, lineage: ExpertLineage, batc
         if chain not in chains or chain in verdicts or verdict["node_id"] != batch[chain]:
             raise ValueError("verdicts must cite each exact batch hypothesis once")
         tip = terminal_tips[chain]
-        expected = {"SUCCESS": "verified", "CLEAN_REFUTATION": "refuted"}.get(None if tip is None else tip.outcome, "inconclusive")
+        expected = verdict_status(None if tip is None else tip.outcome)
         if verdict["status"] != expected:
             raise ValueError("verdict contradicts accepted outcome; failure is not refutation; "
                 f"chain_id={json.dumps(chain)}; outcome={json.dumps(None if tip is None else tip.outcome)}; "

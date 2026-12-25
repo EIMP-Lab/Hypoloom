@@ -26,6 +26,33 @@ def probe_time_limit(version, execution):
     return min(seconds, limit)
 
 
+def sample_timing(store, run_id, experiment_id):
+    """Expose only a measured sample bottleneck in the last independent probe."""
+    rows = store.inspect("""
+        SELECT terminal_reason, json_extract(observation_json, '$.process_request.timeout_seconds') AS seconds,
+               json_extract(observation_json, '$.check_results.checks') AS checks
+        FROM execution_attempts WHERE run_id=? AND experiment_id=? AND kind='PROCESS' AND state='CLOSED'
+          AND json_extract(observation_json, '$.implementation_probe')=1
+          AND json_extract(observation_json, '$.check_results_error') IS NULL
+        ORDER BY rowid DESC LIMIT 1""", (run_id, experiment_id))
+    if not rows or rows[0]["terminal_reason"] != "TIMED_OUT" or not rows[0]["checks"]:
+        return {}
+    limit = rows[0]["seconds"]
+    checks = json.loads(rows[0]["checks"])
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        return {}
+    elapsed = next((c.get("seconds") for c in checks
+                    if c.get("id") == "formal_entrypoint" and c.get("status") == "PASS"), 0)
+    if (not limit or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= limit / 2):
+        return {}
+    return {"sample_timing": {"probe_timeout_seconds": limit, "sample_seconds": round(elapsed, 2),
+        "not_run": sum(c.get("status") == "NOT_RUN" for c in checks),
+        "suggested_sample_seconds": round(limit / 3, 2),
+        "guidance": "The sample passed but left too little time for independent checks. Time a smaller sample "
+                    "on the same path. Reduce examples and steps only. Preserve the model, controls, required "
+                    "checks and full measurement. Timing alone cannot establish an implementation defect."}}
+
+
 def paired_measurement(candidate):
     return (candidate.get("measurement") or {}).get("comparison") in {"DELTA_FROM_BASELINE", "RELATIVE_DELTA_FROM_BASELINE"}
 
@@ -878,6 +905,7 @@ def instructions(request):
                        "Use probe_required and coverage.uncovered with condition equal to the exact required assertion ID, "
                        "blocking=true and the concrete gap. Omit that ID from covered. Preserve the check declarations.\n")
         result += ("Share one bounded sample across related checks. Budget GPU startup and reload up to max_probe_seconds. "
+                   "The automatic sample and independent checks share the same timeout. Account for both before replay. "
                    "After TIMED_OUT a full probe may increase only timeout_seconds within this bound using a repair slot.\n")
     if ctx.get("probe_actions"):
         result += ("Follow probe_actions. Authors fix entrypoints, verifiers fix setup. After entrypoint failure or repeated "

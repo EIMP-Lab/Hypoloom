@@ -1,5 +1,15 @@
 # Development memory index
 
+- [Alternative screening tests](../../tests/test_dynamic_replanning.py)
+  cover budget boundaries, peer context and timeout attribution.
+  [CPU stage progression](../../tests/runtime/test_stage_progress.py)
+  exercises a refuted screen through a different family and GOAL.
+  [Submission checks](../../tests/test_staged_execution.py) cover pair
+  expansion and loader branches. [Adjudication tests](../../tests/test_measurement_adjudication.py)
+  cover large reference domains. [Native correction](../../tests/runtime/test_native_adjudication_g3.py)
+  and [portable CLI tests](../../tests/test_agent_runtimes.py) exercise
+  the installed clients against local providers.
+
 - [Screening and confirmation recovery](../../tests/runtime/test_stage_progress.py)
   exercises explicit readiness, repeated prelaunch blocks and formal closure.
   [Expert recovery](../../tests/runtime/test_dynamic_workflow.py) checks

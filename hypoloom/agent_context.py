@@ -1219,7 +1219,8 @@ def expert_inputs(host, run_id: str, task: ResearchNodeTask | AuxiliaryTask,
                     ResearchNodeKind.HYPOTHESIS_PROPOSAL, ResearchNodeKind.EXPERIMENT_DESIGN_IMPLEMENT,
                     ResearchNodeKind.EXPERIMENT_EXECUTION, ResearchNodeKind.RESULT_ANALYSIS, ResearchNodeKind.HYPOTHESIS_UPDATE}
                     or task.key.node_kind is ResearchNodeKind.LITERATURE_REVIEW and task.key.cycle > 1):
-                config["dynamic_workflow"] = decision_context(host, contract_document, task)
+                config["dynamic_workflow"] = decision_context(host, contract_document, task,
+                    required_family=bool(component.required_inputs))
             config["inner_loop_limits"] = batch_limits(contract_document, role, schema_version=version)
             if version >= 30:
                 from .execution_budget import research_round_budget

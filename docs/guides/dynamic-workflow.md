@@ -35,9 +35,24 @@ For the final report, use `run_outcome.fact_counts.ExperimentPreregistered` for 
 
 ### Replan before an expert stops
 
-After two consecutive `changes_required` decisions, the Host prompts the expert to replan if every submission in the cycle stopped at verification and budget remains. Isolate the defect using the independent review. Choose `REVISE_NEXT_CYCLE` for a viable repair or a different mechanism. Start a new chain for a different mechanism and explain its relation to the prior hypothesis. Selected results take priority as described below.
+With at least two confirmed defects in the current streak, the Host prompts the expert to replan if every submission in the cycle stopped at verification and budget remains. An inconclusive review leaves the streak intact. Isolate the defect using the independent review. Choose `REVISE_NEXT_CYCLE` for a viable repair or a different mechanism. Start a new chain for a different mechanism and explain its relation to the prior hypothesis. Selected results take priority as described below.
 
 For a direct revision by the same expert on the same component and method family, design can read the blocked parent's source pages within the input limit. The verifier compares revisions and checks the current submission independently. Changing cycles alone cannot resubmit an unchanged blocked implementation. Switching mechanisms preserves the expert's streak. The configured limit still stops submissions.
+
+### Decide whether to try another mechanism
+
+In a shared run with `require_staged_goal`, an independent expert with a single route can receive `review_alternative` after a refuted screening. It also applies when two successive cycles of the same family stop at verification, the current stage is screening, and one or two further confirmed defects would stop the expert. An implementation block leaves the scientific question open.
+
+The Host checks the planning window and requires room for at least three experiments and submissions. Existing stage transitions, required input families and directed rounds take priority. Choose `REVISE_NEXT_CYCLE` to try a different mechanism. Its next synthesis must start at `SCREENING` with a different `method_family_id`. If none is feasible, use `TERMINATE_LINEAGE` with `no_viable_alternative` and explain the limitation. Existing limits and verification requirements still apply.
+
+For a fresh proposal, `peer_screenings` can show up to three other experts' measured LOCAL comparisons from this run. Check the treatment, control, units and seeds. Explain the uncertainty an intentional replication would resolve. These excerpts confer no promotion or evidence credit. Simultaneous proposals may have no completed comparisons to see.
+
+### Check a draft before paying for full training
+
+* The sample and independent checks share the probe timeout. If a passing sample used over half a timed-out probe, `sample_timing` gives the duration, the number of unstarted checks and a suggested target of one third of that timeout. Reduce sample examples and steps. Preserve both arms, model settings and formal coverage.
+* Python draft and submission checks catch specific paths where a bounded list becomes a loader in the full run or a checkpoint comparison sends an unplaced batch to a GPU model. Iterate the loader and place tensor fields on the model device.
+* When the shared parser expands two axes, preserve observed pairs in the writer. Grouping both axes independently by identical reports can create unobserved pairs. Test partially coincident results. These source checks cover specific code patterns. The independent verifier still checks behavior.
+* At adjudication, `verdicts.examples[0]` supplies the current chain, hypothesis, status and evidence rows when available. The expert chooses the ranking and explains it. In the final report, `declared_raw_measurements.distinct_outcomes` counts unique canonical results. The included and omitted counters count files.
 
 ## Run an authorized dev trial
 

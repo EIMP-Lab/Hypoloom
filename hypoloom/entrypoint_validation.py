@@ -399,6 +399,8 @@ def check_design_imports(request, candidate, files, worktree):
     prefix = config.get("execution", {}).get("runtime_prefix")
     if not config.get("dynamic_workflow") or not prefix:
         return
+    from .submission_preflight import check_sources
+    check_sources(request, candidate, files)
     prefixes = [Path(prefix)]
     if candidate.get("evaluation_scope") == "GOAL" and (exe := config.get("goal_preflight", {}).get("python")):
         prefixes.insert(0, Path(exe).parents[1])

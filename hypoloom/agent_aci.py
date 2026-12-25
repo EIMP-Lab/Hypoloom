@@ -1410,6 +1410,9 @@ def validate_postflight(
             terminating = candidate.update_disposition is HypothesisUpdateDisposition.TERMINATE_LINEAGE
             reasons = lineage_termination_reasons(request)
             if terminating and candidate.termination_reason not in reasons:
+                if "no_viable_alternative" in reasons:
+                    raise AgentACIError("invalid_candidate", "Request REVISE_NEXT_CYCLE to screen another "
+                        "mechanism, or use no_viable_alternative and explain the specific limitation.")
                 if "validation_prerequisites_unmet" in reasons:
                     raise AgentACIError("invalid_candidate", "LOCAL confirmation does not start GOAL. Use "
                         "REVISE_NEXT_CYCLE to advance, or validation_prerequisites_unmet with the concrete "
@@ -1752,6 +1755,8 @@ def lineage_termination_reasons(request: AgentRequest) -> list[str]:
             # Only new staged updates carry this instruction. Earlier exchanges
             # keep the reasons permitted by their own immutable request.
             flow = config.get("dynamic_workflow", {})
+            if flow.get("next_action") == "review_alternative" and flow.get("alternative_review"):
+                reasons = ["no_viable_alternative"]
             if (flow.get("next_action") == "review_goal_readiness" and flow.get("require_staged_goal")
                     and flow.get("stage_transition", {}).get("next_stage") == "GOAL"):
                 reasons = ["validation_prerequisites_unmet"]
@@ -1847,8 +1852,15 @@ def _validate_proposals(request, candidate, *, synthesis):
         _validate_hypothesis_owner(request, hypothesis, synthesis=synthesis)
     if synthesis:
         from .stage_progress import request_flow, validate_successor
-        if progress := request_flow(request).get("stage_transition"):
+        flow = request_flow(request)
+        if progress := flow.get("stage_transition"):
             validate_successor(progress, hypotheses)
+        elif flow.get("next_action") == "screen_alternative":
+            previous = flow["alternative_review"]["previous_family"]
+            if any(h.method_family_id == previous or not h.measurement or not h.measurement.evidence
+                   or h.measurement.evidence.stage != "SCREENING" for h in hypotheses):
+                raise AgentACIError("invalid_candidate", "The accepted alternative requires SCREENING of a "
+                                    "different method family. Change the mechanism and its control.")
     return hypotheses
 
 

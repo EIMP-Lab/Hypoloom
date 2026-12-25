@@ -1,4 +1,4 @@
-"""Real CLI corrects a contradictory verdict before closing its one Attempt."""
+"""Real CLI corrects a contradictory verdict or an unknown reference within one Attempt."""
 from copy import deepcopy
 import json
 import sqlite3
@@ -8,6 +8,8 @@ import test_claude_measurement_g3 as measurement_g3
 
 
 class AdjudicationRepairScenario(measurement_g3._DeclaredScenario):
+    invalid_field = "status"
+
     def __init__(self, root, nonce):
         super().__init__(root, nonce)
         self.feedback = []
@@ -17,7 +19,7 @@ class AdjudicationRepairScenario(measurement_g3._DeclaredScenario):
         request = self.current
         if request.command is AgentCommand.ADJUDICATE and self.steps[request.attempt_id] == 2:
             message = json.dumps(document["messages"][-1])
-            for expected in ("SUCCESS", "expected_status", "verified", "actual_status", "refuted"):
+            for expected in self.expected:
                 if expected not in message:
                     self.errors.append("Missing actionable native adjudication feedback: " + message[:1500])
             self.feedback.append(request.attempt_id)
@@ -30,13 +32,30 @@ class AdjudicationRepairScenario(measurement_g3._DeclaredScenario):
             identity, name, output = calls[0]
             assert name == "StructuredOutput"
             output = deepcopy(output)
-            assert output["typed_candidate"]["verdicts"][0]["status"] == "verified"
-            output["typed_candidate"]["verdicts"][0]["status"] = "refuted"
+            row = output["typed_candidate"]["verdicts"][0]
+            assert row["status"] == "verified"
+            if self.invalid_field == "status":
+                self.expected = ("SUCCESS", "expected_status", "verified", "actual_status", "refuted")
+                row["status"] = "refuted"
+            else:
+                batch = json.loads(next(a.content_bytes() for a in request.input_artifacts if a.ref.endswith("--batch-context")))
+                tip = batch["terminal_tips"][row["chain_id"]]
+                self.expected = ("Replace this verdict", tip["outcome_id"])
+                row["evidence"] = ["unknown-evidence"]
             return ((identity, name, output),)
         return calls
 
 
 def test_native_adjudication_corrects_status_without_spending_host_retry(tmp_path, monkeypatch):
+    _exercise_correction(tmp_path, monkeypatch, "candidate_validation")
+
+
+def test_native_adjudication_corrects_evidence_without_spending_host_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(AdjudicationRepairScenario, "invalid_field", "evidence")
+    _exercise_correction(tmp_path, monkeypatch, "output_schema")
+
+
+def _exercise_correction(tmp_path, monkeypatch, validation_stage):
     from hypoloom.profile_v4 import project_profile_v4
     original = measurement_g3._pilot_payload
 
@@ -67,5 +86,5 @@ def test_native_adjudication_corrects_status_without_spending_host_retry(tmp_pat
     correction = observation["diagnostics"]["structured_output_correction"]
     assert correction["accepted"] and correction["status"] == "recovered"
     assert correction["rejected_count"] == 1 and correction["call_count"] == 2
-    assert correction["rounds"][0]["validation_stage"] == "candidate_validation"
+    assert correction["rounds"][0]["validation_stage"] == validation_stage
     (tmp_path / "adjudication-recovery.json").write_text(json.dumps(correction, indent=2))

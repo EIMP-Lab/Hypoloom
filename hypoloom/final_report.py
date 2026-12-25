@@ -16,12 +16,14 @@ def declared_measurement_inputs(facts, resolve_raw, *, max_bytes):
     from .agent_aci import EmbeddedInput
 
     inputs, included, omitted = [], [], []
+    outcomes = {}
     remaining = max_bytes
     for row in facts:
         if row.get("fact_type") != "CanonicalOutcomeAccepted":
             continue
         payload = row.get("payload") or json.loads(row["payload_json"])
         outcome_id, artifact_id = payload["outcome_id"], payload["artifact_id"]
+        outcomes[outcome_id] = payload["outcome"]
         for ordinal, (relative, path) in enumerate(resolve_raw(outcome_id, artifact_id), 1):
             ref = f"{outcome_id}--declared-raw-measurement-{ordinal}"
             entry = {"outcome_id": outcome_id, "artifact_id": artifact_id,
@@ -44,6 +46,7 @@ def declared_measurement_inputs(facts, resolve_raw, *, max_bytes):
             remaining -= len(content)
     return tuple(inputs), {"evidence_scope": "declared_raw_observations_not_new_verdicts",
         "byte_limit": max_bytes, "bytes_included": max_bytes - remaining,
+        "distinct_outcomes": dict(Counter(outcomes.values())),
         "included_by_outcome": dict(Counter(item["canonical_outcome"] for item in included)),
         "omitted_by_outcome": dict(Counter(item["canonical_outcome"] for item in omitted)),
         "included": included, "omitted": omitted}

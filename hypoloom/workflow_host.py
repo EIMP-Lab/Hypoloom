@@ -4084,7 +4084,7 @@ class WorkflowHost:
             raise AgentACIError("resource_estimate_unavailable", "learned estimates require an explicitly configured shared pool")
         candidate, files, source_snapshot = validate_experiment_submission(request, resolved_arguments)
         from .dynamic_workflow import check_submission, local_example_options
-        check_submission(self, request, candidate, source_snapshot["arguments"], predecessor,
+        check_submission(self, request, candidate, source_snapshot["arguments"], predecessor, files=files,
                          iteration_parent=decision.payload.get("iteration_of_experiment_id"))
         if request.schema_version >= ENGINEERING_CHECKS_ACI_SCHEMA_VERSION and candidate.measurement is not None and not measurement_checked:
             document = self._research_contract(request.run_id).document

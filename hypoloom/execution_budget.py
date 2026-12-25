@@ -6,7 +6,7 @@ import json
 from .agent_aci import AgentACIError, AgentRequest
 from .expert_batch import batch_limits
 from .gpu_diagnostics import confirmed_gpu_fault
-from .verification_contract import coverage_feedback
+from .verification_contract import coverage_feedback, sample_timing
 
 
 def device_fault_experiments(attempts):
@@ -104,6 +104,7 @@ def experiment_execution_feedback(host, spec, observation):
             result["execution_budget"] = execution_budget(host, request)
             budget = result["execution_budget"]
             if "workflow" in budget and report.get("verdict") in {"changes_required", "inconclusive"}:
+                result.update(sample_timing(host.store, request.run_id, spec["experiment_id"]))
                 if budget["resource_recheck_required"]:
                     result["next_action"] = "wait_for_resource_recheck"
                 elif not budget["replacement_budget_available"]:

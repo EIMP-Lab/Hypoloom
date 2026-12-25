@@ -119,8 +119,11 @@ def test_followup_order_preserves_interaction_priority_and_equal_order(monkeypat
 
 
 class StageAgent(SharedAcceptanceAgent):
+    replace_screen = False
+
     def measurement(self, request):
-        evidence = (StageEvidence("SCREENING", ("A",), "MEAN") if request.task_context.key.cycle == 1
+        screening = request.task_context.key.cycle <= 1 + int(self.replace_screen)
+        evidence = (StageEvidence("SCREENING", ("A",), "MEAN") if screening
                     else StageEvidence("CONFIRMATION", ("B", "C"), "WORST"))
         if request_flow(request).get("local_negative_unit"):
             evidence = replace(evidence, units=("A",) if evidence.stage == "SCREENING" else ("A", "B"), reduction="WORST")
@@ -162,6 +165,25 @@ class StageAgent(SharedAcceptanceAgent):
                     assert "timing" not in progress
         response = super().invoke(request)
         candidate = copy.deepcopy(response.typed_candidate)
+        if self.replace_screen:
+            if command is AgentCommand.HYPOTHESIS_PROPOSAL and "hypotheses" in candidate and request.task_context.key.cycle > 1:
+                if request.task_context.key.cycle == 2:
+                    assert flow["next_action"] == "screen_alternative"
+                    with pytest.raises(AgentACIError, match="different method family"):
+                        validate_postflight(request, response)
+                for item in candidate["hypotheses"]:
+                    item["candidate"]["method_family_id"] = "alternative"
+                response = with_output_digest(replace(response, typed_candidate=candidate))
+            if command is AgentCommand.HYPOTHESIS_UPDATE and request.task_context.key.cycle == 1:
+                assert flow["next_action"] == "review_alternative"
+                assert flow["alternative_review"]["reason"] == "screening_refuted"
+                with pytest.raises(AgentACIError, match="no_viable_alternative"):
+                    validate_postflight(request, response)
+                stop = dict(candidate, termination_reason="no_viable_alternative",
+                            summary="The authorized data cannot discriminate the two remaining mechanisms.")
+                validate_postflight(request, with_output_digest(replace(response, typed_candidate=stop)))
+                candidate.update(update_disposition="REVISE_NEXT_CYCLE")
+                candidate.pop("termination_reason", None)
         if flow.get("require_staged_goal") and not progress:
             from hypoloom.claude_agent_host import _native_candidate_check
             if command is AgentCommand.HYPOTHESIS_PROPOSAL and "hypotheses" in candidate:
@@ -211,6 +233,8 @@ class StageAgent(SharedAcceptanceAgent):
                 + ("with check('paired_control') as c:\n"
                    " rows=pathlib.Path('timings.csv').read_text().splitlines()\n"
                    " c.true(bool(rows) and all(line.endswith(',10,8') for line in rows))\n" if paired else ""))
+            if self.replace_screen and ctx["experiment_id"].endswith("--experiment"):
+                probe["files"]["verification/probe.py"] = probe["files"]["verification/probe.py"].replace(",10,8", ",10,11")
         if command is AgentCommand.HYPOTHESIS_UPDATE and progress:
             if flow.get("require_staged_goal") and progress["next_stage"] == "GOAL":
                 from hypoloom.claude_agent_host import _output_schema
@@ -262,7 +286,8 @@ class StageAgent(SharedAcceptanceAgent):
                 units = self.measurement(request).evidence.units
                 def rows(amount):
                     return "".join(f"{unit},10,{amount}\n" for unit in units).encode()
-                files["experiment.sh"] = b"printf '%s' '" + rows(8) + b"' > timings.csv\n"
+                value = 11 if self.replace_screen and request.task_context.key.cycle == 1 else 8
+                files["experiment.sh"] = b"printf '%s' '" + rows(value) + b"' > timings.csv\n"
                 files["parse_metrics.py"] = b"""import csv, json
 from pathlib import Path
 obs = {unit: {'value': value, 'baseline': base} for unit, base, value in csv.reader(Path('/raw/timings.csv').open())}
@@ -314,6 +339,39 @@ def _stage_payload(tmp_path, target, experts):
                 id="primary." + role, name=role, owner=role, proposers=[role]))
             controls["experts"]["experts"].append(dict(copy.deepcopy(controls["experts"]["experts"][0]), name=role))
     return payload
+
+
+def test_refuted_screen_gets_a_fresh_family_and_full_staged_path(tmp_path):
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as target:
+        payload = _stage_payload(tmp_path, target, 1)
+        controls = payload["research_contract"]["methodology"]["controls"]["product"]
+        controls["goal"].update(require_staged_goal=True, local_all_of=["A"], local_negative_unit="A")
+        controls["methodology"]["dynamic_workflow"]["required_negative_case"] = "slower"
+        agent = StageAgent()
+        agent.replace_screen = True
+        host = WorkflowHost(tmp_path / "state", local_agent=agent)
+        host.initialize()
+        try:
+            response = host.handle(ControlRequest(1, "replace-screen", 0, "CREATE_RUN", payload))
+            assert response.status == "accepted", response
+            deadline = time.monotonic() + 150
+            while host.store.latest_transition(RUN_ID)["state"] not in {"FAILED", "COMPLETED"}:
+                assert time.monotonic() < deadline
+                host.tick()
+                time.sleep(0.005)
+            assert host.store.latest_transition(RUN_ID)["state"] == "COMPLETED"
+            facts = host.store.list_facts(RUN_ID, "ExperimentPreregistered")
+            specs = [f["payload"] for f in facts]
+            assert [(s.get("measurement") or {}).get("evidence", {}).get("stage",
+                    s["goal_evaluation"]["scope"]) for s in specs] == ["SCREENING", "SCREENING", "CONFIRMATION", "GOAL"]
+            assert specs[0]["method_family_id"] != "alternative"
+            assert all(s["method_family_id"] == "alternative" for s in specs[1:])
+            assert host._workflow_budget(RUN_ID)["formal"] == 4
+            assert host.store.list_facts(RUN_ID, "GoalVerdictRecorded")[0]["payload"]["verdict"] == "GOAL_MET"
+            assert not host.store.list_attempts(state="OPEN")
+            assert_oracle(host)
+        finally:
+            host.close()
 
 
 def test_isolate_failed_request_then_close_with_peer_evidence(tmp_path, monkeypatch):

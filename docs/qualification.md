@@ -1,5 +1,32 @@
 # Qualification: G0–G5
 
+## Screening decisions and verification feedback (2026-12-25)
+
+A CPU Host run recorded a refuted screening, accepted an explicit revision
+to a different family, and completed a new screening, confirmation and
+shared evaluation. All four formal experiments closed. The goal verdict
+and Oracle passed with no open attempts. Separate tests kept existing
+confirmation and shared evaluation repairs on the selected route.
+
+The installed Claude Code, Codex and Antigravity clients each corrected an
+unknown adjudication reference against a loopback provider in one Host
+attempt. No external model was used. Read-only validation of 28 retained
+requests kept 19 accepted decisions valid. Injecting an invalid reference
+into the other nine produced the exact correction for the affected chain.
+These cases test delivery and validation. They cannot predict model choices.
+
+Read-only inspection of 38 submitted packages identified four writers
+that lost pair identity, one formal loader index and one raw GPU batch
+handoff. A timed-out probe had spent 211.43 of 216 seconds in its passing
+sample with eight checks unstarted. The timing suggestion leaves the
+admitted timeout unchanged.
+
+The focused suites passed 1,347 distinct cases, including 192 portable
+G2 checks and a CPU PyTorch rerun. Three retained Oracle reports matched
+the respective frozen runtimes across 990 closed attempts with no process
+residue. This focused development check excludes full G1, live GPU,
+subscription research and paid qualification.
+
 ## Recovery after prelaunch verification blocks (2026-12-24)
 
 Two CPU Host runs each completed screening, confirmation and GOAL with

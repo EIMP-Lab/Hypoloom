@@ -63,8 +63,10 @@ Both describe time left at the decision. Neither contributes elapsed runtime.
 Generate statistics tables with ordinary JSON/Python code from the supplied
 process_attempts_by_status, process_attempts_by_returncode,
 process_attempts_by_evidence_scope, processes_completed and
-processes_cancelled_before_spawn. Avoid duplicating totals in prose. Use
-included_by_outcome and omitted_by_outcome to locate raw-input gaps; omissions
+processes_cancelled_before_spawn. Avoid duplicating totals in prose.
+Count canonical results with declared_raw_measurements.distinct_outcomes.
+The included_by_outcome and omitted_by_outcome counters count files. One
+outcome can have several files. Use them to locate raw-input gaps. Omissions
 belonging to failed/cancelled work are not evidence that completed trials lost
 data. A field absent/null in this request is unavailable here, not proven absent
 from the full diagnostics. Do not infer missing input from a sentinel value.

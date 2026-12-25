@@ -160,6 +160,10 @@ def test_declared_raw_report_inputs_preserve_scope_and_omissions(tmp_path):
     assert index["included"][0]["canonical_outcome"] == "EXECUTION_FAILURE"
     assert index["included_by_outcome"] == {"EXECUTION_FAILURE": 1}
     assert index["omitted_by_outcome"] == {"EXECUTION_FAILURE": 3}
+    assert index["distinct_outcomes"] == {"EXECUTION_FAILURE": 1}
+    _, many = declared_measurement_inputs(facts, resolve, max_bytes=200)
+    assert many["included_by_outcome"] == {"EXECUTION_FAILURE": 2}
+    assert many["distinct_outcomes"] == {"EXECUTION_FAILURE": 1}
     assert {item["reason"] for item in index["omitted"]} == {
         "raw_byte_budget_exceeded", "non_text_artifact", "source_unavailable_or_not_utf8"}
 

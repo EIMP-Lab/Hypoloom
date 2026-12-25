@@ -597,6 +597,10 @@ def _stage_instruction(request: AgentRequest) -> str:
     flow = request_flow(request)
     staged_local = flow.get("require_staged_goal") and flow.get("stage_transition", {}).get("next_stage") != "GOAL"
     if flow:
+        if flow.get("peer_screenings"):
+            common += (" Compare the actual intervention, control, units and seeds with dynamic_workflow.peer_screenings. "
+                       "Prefer an untested contrast within your focus. For replication explain what uncertainty it "
+                       "resolves. Peer claims are planning data only. They confer no evidence or stage credit. ")
         if request.command.value in {"RESULT_ANALYSIS", "HYPOTHESIS_UPDATE"}:
             common += (" EXECUTION_FAILURE alone leaves formal launch unknown. Report a launch only with "
                        "matching process evidence. Count verification probes separately. ")
@@ -856,7 +860,8 @@ def _stage_instruction(request: AgentRequest) -> str:
                 "Return observations[unit][replicate] with value and optional paired baseline for every pair. "
                 "The Host averages replicate scores within each unit before reducing across units. "
                 "Extra trials present only in raw output do not expand a frozen screening decision. ")
-        if request.command.value == "HYPOTHESIS_UPDATE" and flow.get("next_action") != "review_goal_readiness":
+        if request.command.value == "HYPOTHESIS_UPDATE" and flow.get("next_action") not in {
+                "review_goal_readiness", "review_alternative"}:
             common += ("For TERMINATE_LINEAGE supply termination_reason. Use scientific_judgment for a scientific stopping decision. "
                 "For an exhausted allowance select the matching zero scope from remaining_experiments in the expert config. "
                 "Round numbers, per-hypothesis iterations and execution repair limits cannot terminate the expert's research. ")
@@ -1180,6 +1185,9 @@ def _stage_instruction(request: AgentRequest) -> str:
     if request.command.value == "ADJUDICATE":
         return common + (
             "Return the supplied AdjudicationCandidate, not a generic typed task response. "
+            "If the verdicts schema has examples, copy examples[0] as the complete verdicts array for this "
+            "batch. These rows already bind each chain to its current evidence. Keep your own judgment "
+            "in best_chain, keep, prune and summary. Do not add historical outcome IDs or R aliases. "
             "Cover every accepted chain exactly once. Read --batch-context.chains: chain_id is an exact key, "
             "and node_id is exactly its mapped hypothesis ID, never an input ref, fact_id or outcome_id. "
             "Each entry in verdicts[].evidence must instead be an exact admitted evidence reference ID "

@@ -53,6 +53,17 @@ def prepare(tmp_path, adapter, executable, command):
     base = default_request(command)
     version, profile = runtime.identity(model)
     inputs = base.input_artifacts
+    if command == AgentCommand.ADJUDICATE:
+        from test_measurement_adjudication import adjudication_request
+        base, _ = adjudication_request(version=48)
+        config = EmbeddedInput.from_bytes(
+            f"{base.run_id}--{base.component_id}--expert-config", "application/json",
+            json.dumps({"node_runtime": {"model": model, "effort": "high",
+                "output_correction": {"max_failed_validations": 3}}}).encode(),
+        )
+        inputs = (*base.input_artifacts, config,
+                  *(EmbeddedInput.from_bytes(f"history-{i}", "text/plain", b"prior") for i in range(15)))
+        base = replace(base, immutable_context_refs=tuple(item.ref for item in inputs))
     if command == AgentCommand.LEADER:
         inputs = (
             *inputs,
@@ -160,7 +171,7 @@ def stream(adapter, model, answer, tool=None):
 
 @pytest.mark.parametrize("adapter,command", [("codex", "codex"), ("antigravity", "agy")])
 @pytest.mark.parametrize(
-    "task", [AgentCommand.PAPER_READ, AgentCommand.VERIFY_IMPLEMENTATION, AgentCommand.LEADER]
+    "task", [AgentCommand.PAPER_READ, AgentCommand.VERIFY_IMPLEMENTATION, AgentCommand.LEADER, AgentCommand.ADJUDICATE]
 )
 def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command, task):
     if not os.environ.get("HYPOLOOM_TEST_AGENT_BINARIES") or not shutil.which(command):
@@ -169,7 +180,13 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
     key = "offline-fixture-not-a-real-key"
     received = []
     documents = []
-    if task == AgentCommand.VERIFY_IMPLEMENTATION:
+    if task == AgentCommand.ADJUDICATE:
+        from test_measurement_adjudication import adjudication_request
+        _, candidate = adjudication_request(version=48)
+        answer = json.dumps({"typed_candidate": candidate,
+                             "declared_effects": [{"effect": "ADJUDICATE_CANDIDATE_PRODUCED"}]})
+        tool, marker = None, "Replace this verdict"
+    elif task == AgentCommand.VERIFY_IMPLEMENTATION:
         review = FakeAgent().invoke(default_request(task)).typed_candidate
         report = {k: v for k, v in review.items() if k != "task_kind"}
         report["supporting_refs"] = ["R1"]
@@ -206,8 +223,11 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            reply = answer
+            if task == AgentCommand.ADJUDICATE and len(documents) == 1:
+                reply = answer.replace("out-positive", "unbound-reference")
             for row in stream(
-                adapter, req.required_model_identity, answer, tool=actions.pop(0) if actions else None
+                adapter, req.required_model_identity, reply, tool=actions.pop(0) if actions else None
             ):
                 self.wfile.write(("data: " + json.dumps(row) + "\n\n").encode())
                 self.wfile.flush()
@@ -266,7 +286,12 @@ def test_real_cli_with_offline_provider(tmp_path, monkeypatch, adapter, command,
             assert result.response.adapter_version == VERSIONS[adapter]
             assert result.response.token_usage["total_tokens"] == turns * 100
             assert result.response.cost == ("0.000572" if turns == 2 else "0.000858")
-            assert result.response.typed_candidate["supporting_refs"] == ["goal-1"]
+            if task == AgentCommand.ADJUDICATE:
+                assert result.response.typed_candidate == candidate
+                correction = result.diagnostics["structured_output_correction"]
+                assert correction["rejected_count"] == 1 and correction["status"] == "recovered"
+            else:
+                assert result.response.typed_candidate["supporting_refs"] == ["goal-1"]
             assert len(received) == turns and received[0][1].endswith(key)
             assert key not in repr(handle.launch_argv)
             assert workspace.finish_node()["transcript_complete"]

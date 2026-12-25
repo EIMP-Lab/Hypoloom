@@ -10,6 +10,7 @@ from hypoloom.dynamic_workflow import _scientific_inputs, check_submission
 from hypoloom.entrypoint_validation import check_design_imports
 from hypoloom.report_measurements import stage_register
 from hypoloom.stage_progress import _stage_repair, validate_successor
+from hypoloom.submission_preflight import check_sources
 from hypoloom.verification_contract import validate_probe_calls
 
 
@@ -116,6 +117,79 @@ def test_confirmation_repair_requires_the_retained_parent_family_and_frozen_meas
     rows[0]["stage"] = "blocked"
     specs["blocked"]["measurement"]["evidence"]["replicates"] = ["s1"]
     assert not _stage_repair(host, history, retained)
+
+
+def test_bound_goal_pair_check_requires_both_writer_and_parser(tmp_path):
+    parser = b"""def read(groups, seen):
+    for group in groups:
+        for a in group["samples"]:
+            for b in group["trials"]:
+                if (a, b) in seen:
+                    return False
+                seen.add((a, b))
+"""
+    writer = b"""def emit(items):
+    for sample, trial, report in items:
+        key = json.dumps(report, sort_keys=True)
+        g = groups[key]
+        if sample not in g["samples"]: g["samples"].append(sample)
+        if trial not in g["trials"]: g["trials"].append(trial)
+"""
+    def request(source):
+        ref = "r--shared-acceptance"
+        binding = {"acceptance": {"parser_files": ["evaluate.py"]},
+                   "files": [WorkspaceArtifact.from_bytes("evaluate.py", source).to_dict()]}
+        item = EmbeddedInput.from_bytes(ref, "application/json", json.dumps(binding).encode())
+        config = {"dynamic_workflow": {"require_staged_goal": True}, "execution": {"runtime_prefix": str(tmp_path)}}
+        settings = EmbeddedInput.from_bytes("r--c--expert-config", "application/json", json.dumps(config).encode())
+        return NS(run_id="r", component_id="c", immutable_context_refs=(ref, settings.ref),
+                  input_artifacts=(item, settings))
+    candidate = {"execution_argv": ["python", "/input/main.py", "/input/adapter.py"],
+                 "evaluation_scope": "GOAL"}
+    files = {"main.py": b"import adapter", "adapter.py": writer}
+    with pytest.raises(ValueError, match="adapter.py:2.*Cartesian"):
+        check_design_imports(request(parser), candidate, files, tmp_path)
+    document = {"methodology": {"controls": {"product": {"methodology": {"dynamic_workflow": {"max_submissions": 4}}}}}}
+    host = NS(_research_contract=lambda _: NS(document=document))
+    with pytest.raises(AgentACIError, match="adapter.py:2.*Cartesian") as err:
+        check_submission(host, request(parser), NS(measurement=None, **candidate), {"candidate": candidate},
+                         "old-experiment", files=files)
+    assert err.value.code == "invalid_command"
+    check_sources(request(parser), candidate, {"adapter.py": writer.replace(
+        b"key = json.dumps", b"key = sample, json.dumps")})
+    check_sources(request(parser.replace(b"trials", b"other")), candidate, files)
+    check_sources(request(parser.replace(b"return False", b"continue")), candidate, files)
+    check_sources(request(parser), candidate, {"unused.py": writer})
+
+
+def test_loader_paths_distinguish_bounded_list_and_gpu_checkpoint_inputs():
+    script = b"""def small(loader, smoke):
+    if not smoke:
+        return loader
+    return [sample()]
+def run(session, smoke):
+    batches = small(session.val_loader, smoke)
+    with torch.no_grad():
+        live = model.eval()(batches[0])
+"""
+    candidate = {"execution_argv": ["python", "/input/train.py"], "evaluation_scope": "LOCAL",
+                 "resource_preference": "GPU_REQUIRED"}
+    with pytest.raises(ValueError, match="formal DataLoader"):
+        check_sources(None, candidate, {"train.py": script})
+    fixed = script.replace(b"batches[0]", b"next(iter(batches))")
+    check_sources(None, candidate, {"train.py": fixed})
+    guarded = script.replace(b"    with torch.no_grad():\n        live",
+                             b"    if smoke:\n        with torch.no_grad():\n            live")
+    check_sources(None, candidate, {"train.py": guarded})
+    direct = script.replace(b"batches[0]", b"batch").replace(
+        b"with torch", b"batch = batches[0] if isinstance(batches, list) else next(iter(batches))\n    with torch")
+    with pytest.raises(ValueError, match="model device"):
+        check_sources(None, candidate, {"train.py": direct})
+    check_sources(None, dict(candidate, resource_preference="CPU"), {"train.py": direct})
+    check_sources(None, candidate, {"train.py": direct.replace(
+        b"with torch", b"batch = move_to_device(batch, device)\n    with torch")})
+    check_sources(None, candidate, {"train.py": direct.replace(
+        b"live = model", b"batch = move_to_device(batch, device)\n        live = model")})
 
 
 def test_probe_reads_require_a_binding_before_the_next_assertion():

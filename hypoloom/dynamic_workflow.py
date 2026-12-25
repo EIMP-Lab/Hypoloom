@@ -313,15 +313,50 @@ def recent_results(store, run_id, role, component_id, *, cycle=None):
         ORDER BY o.rowid DESC LIMIT 3""", (run_id, role, component_id, cycle, cycle))]
 
 
+def peer_screenings(store, run_id, role):
+    """Describe recently tested comparisons for planning, without copying scores or implementations."""
+    rows = store.inspect("""
+        SELECT p.experiment_id, json_extract(h.payload_json, '$.proposer_role') AS expert,
+               substr(json_extract(h.payload_json, '$.claim'), 1, 200) AS claim_excerpt,
+               json_extract(p.payload_json, '$.measurement.metric.name') AS metric,
+               json_extract(p.payload_json, '$.measurement.comparison') AS comparison,
+               json_extract(p.payload_json, '$.measurement.evidence') AS plan
+        FROM research_facts o JOIN research_facts p ON p.run_id=o.run_id
+          AND p.experiment_id=o.experiment_id AND p.fact_type='ExperimentPreregistered'
+        JOIN research_facts h ON h.run_id=p.run_id AND h.hypothesis_id=p.hypothesis_id
+          AND h.fact_type='HypothesisProposed'
+        WHERE o.run_id=? AND o.fact_type='CanonicalOutcomeAccepted'
+          AND json_extract(o.payload_json, '$.outcome') IN ('SUCCESS','CLEAN_REFUTATION')
+          AND json_extract(p.payload_json, '$.goal_evaluation.scope')='LOCAL'
+          AND json_extract(p.payload_json, '$.measurement.evidence.stage')='SCREENING'
+          AND json_extract(h.payload_json, '$.proposer_role')<>?
+        ORDER BY o.rowid DESC LIMIT 3""", (run_id, role))
+    result = []
+    for row in rows:
+        item = dict(row)
+        plan = json.loads(item.pop("plan"))
+        for field in ("units", "replicates"):
+            values = plan.get(field) or []
+            item[field] = values[:6]
+            if len(values) > 6:
+                item[field + "_omitted"] = len(values) - 6
+        result.append(item)
+    return result
+
+
 def role_context(view, role):
-    return {**{k: v for k, v in view.items() if k != "roles"},
-            "expert": view["roles"].get(role), "remaining": allowances(view, role)}
+    expert = view["roles"].get(role)
+    result = {**{k: v for k, v in view.items() if k != "roles"},
+              "expert": expert, "remaining": allowances(view, role)}
+    if expert and expert["stopped"]:
+        result["stop_reason"] = "max_consecutive_blocks"
+    return result
 
 
 def repair_context(host, key, *, cycle=None):
     """Summarize one expert cycle only when every submission stopped at verification."""
     from .expert_loop import ResearchNodeKey, ResearchNodeKind, ResearchNodeTask
-    from .verification_contract import coverage_feedback
+    from .verification_contract import coverage_feedback, sample_timing
 
     previous = key.cycle - 1 if cycle is None else cycle
     rows = host.store.inspect("""
@@ -351,7 +386,8 @@ def repair_context(host, key, *, cycle=None):
             "method_family_id": row["family"],
             "report_ref": review["report_ref"], "verdict": report["verdict"],
             "fixture_only": bool(review.get("probe_actions", {}).get("fixture_only")),
-            "summary": report["summary"][:480], **coverage_feedback(report)}
+            "summary": report["summary"][:480], **coverage_feedback(report),
+            **sample_timing(host.store, key.run_id, row["workflow_id"])}
         if len(latest) == 3:
             break
     result = {"cycle": previous, "latest_reviews": list(latest.values())}
@@ -372,9 +408,16 @@ def _repair_plan(host, key, result, repair):
     remaining = budget["max_consecutive_blocks"] - streak
     kind = key.node_kind.value
     reviews = repair["latest_reviews"]
-    repeated = streak >= 2 and any(r["verdict"] == "changes_required" for r in reviews)
+    # An inconclusive review neither adds to nor clears earlier confirmed defects.
+    repeated = streak >= 2
     if kind == "HYPOTHESIS_UPDATE" and not repeated:
         return
+    child = None
+    if kind in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"} and key.chain is not None:
+        history = host._batch_history(key.run_id, key.component_id, key.expert_slot)
+        child = history.hypothesis(key.cycle, key.chain)["payload"]
+        if not any(r["method_family_id"] == child["method_family_id"] for r in reviews):
+            return
     result["blocked_cycle" if kind == "HYPOTHESIS_UPDATE" else "previous_cycle"] = repair
     result.update(next_action="resolve_verification_gap_before_expanding",
         instructions="Use the independent review. Isolate the smallest failing path. Run the actual sample "
@@ -392,19 +435,87 @@ def _repair_plan(host, key, result, repair):
             result["instructions"] += (
                 " Use REVISE_NEXT_CYCLE if a viable implementation or alternative mechanism remains. "
                 "To stop, explain why neither path is viable and cite the independent findings.")
-    if kind in {"EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"} and key.chain is not None:
-        history = host._batch_history(key.run_id, key.component_id, key.expert_slot)
-        child = history.hypothesis(key.cycle, key.chain)["payload"]
+    if child:
         for review in reviews:
-            if (review["verdict"] == "changes_required" and review["hypothesis_id"] == child["parent_hypothesis_id"]
+            if ((repeated or review["verdict"] == "changes_required")
+                    and review["hypothesis_id"] == child["parent_hypothesis_id"]
                     and review["method_family_id"] == child["method_family_id"]):
                 result["repair_source"] = {k: review[k] for k in ("experiment_id", "hypothesis_id")}
                 result["instructions"] += (" Refer to the blocked parent's submitted source when available. "
-                    "It contains no accepted scores. Fix the identified path and submit a changed implementation.")
+                    "It contains no accepted scores. For changes_required submit a changed implementation. "
+                    "For inconclusive isolate the missing evidence first. Preserve a correct implementation "
+                    "when only the verifier fixture failed.")
                 break
 
 
-def decision_context(host, document, task):
+def _review_alternative(host, key, result):
+    """Ask for a decision before closing a single failed screening route."""
+    run, role, component = key.run_id, key.expert_slot, key.component_id
+    budget = result["budget"]
+    # A fresh staged route needs room for screening, confirmation and GOAL.
+    if min(budget["remaining"].values()) < 3 or not host._can_expand_batch(run, role):
+        return
+    batch = host._batch_history(run, component, role).latest
+    if not batch or batch.cycle != key.cycle or not batch.selection or len(batch.members) != 1:
+        return
+    measured = [r for r in result.get("recent_measurements", ()) if r["cycle"] == key.cycle]
+    if measured and all(r["stage"] == "SCREENING" and r["outcome"] == "CLEAN_REFUTATION" for r in measured):
+        family = measured[0]["family"]
+        reason = "screening_refuted"
+    elif (not measured and "blocked_cycle" in result and key.cycle > 1
+            and 0 < result.get("blocks_until_stop", 0) <= 2):
+        current = result["blocked_cycle"]["latest_reviews"][0]
+        family = current["method_family_id"]
+        spec = host.store.find_fact(run, "ExperimentPreregistered", current["experiment_id"])
+        measurement = spec["payload"].get("measurement") if spec else None
+        if ((measurement or {}).get("evidence") or {}).get("stage") != "SCREENING":
+            return
+        previous = repair_context(host, key)
+        if not previous or not any(r["method_family_id"] == family for r in previous["latest_reviews"]):
+            return
+        reason = "repeated_prelaunch_blocks"
+    else:
+        return
+    if (not family or new_cycle_too_late(host, run, component, role, key.cycle)
+            or host.interaction.directed_round(run, role, component, key.cycle)
+            or host.interaction.directed_round(run, role, component, key.cycle + 1)):
+        return
+    result["alternative_review"] = {"reason": reason, "previous_family": family, "cycle": key.cycle}
+    result.update(next_action="review_alternative", instructions=(
+        "Close this route and assess a different mechanism within your assigned research focus. "
+        "A prelaunch block leaves the science unresolved. A negative screening applies only to that comparison. "
+        "Identify an untested alternative and its smallest feasible controlled screening. If viable, request "
+        "REVISE_NEXT_CYCLE for that different method family. Otherwise use TERMINATE_LINEAGE with "
+        "no_viable_alternative and explain why the alternatives cannot be tested. "
+        "Keep the existing evidence, verification streak, budgets and held-out restrictions."))
+
+
+def _alternative_proposal(host, key, result):
+    """Only an accepted, explicit revision can transfer this decision to synthesis."""
+    from .agent_aci import AgentRequest
+    from .expert_loop import ResearchNodeKey, ResearchNodeKind, ResearchNodeTask
+    from .stage_progress import request_flow
+    if key.cycle <= 1 or host.interaction.directed_round(
+            key.run_id, key.expert_slot, key.component_id, key.cycle):
+        return
+    task = ResearchNodeTask(key=ResearchNodeKey(run_id=key.run_id, component_id=key.component_id,
+        expert_slot=key.expert_slot, cycle=key.cycle-1, node_kind=ResearchNodeKind.HYPOTHESIS_UPDATE))
+    prior = host._expert_success(task)
+    if not prior:
+        return
+    obs = json.loads(prior["observation_json"])
+    if obs["response"]["typed_candidate"].get("update_disposition") != "REVISE_NEXT_CYCLE":
+        return
+    review = request_flow(AgentRequest.from_dict(obs["request"])).get("alternative_review")
+    if review:
+        result.update(next_action="screen_alternative", alternative_review=review, instructions=(
+            "The preceding update requested a different mechanism. Propose a fresh SCREENING under a different "
+            "method_family_id from alternative_review.previous_family. Explain the changed mechanism and the "
+            "relation to an admitted parent. Keep the assigned focus. Do not relabel the prior implementation, "
+            "reuse held-out outcomes for selection or skip the independent review."))
+
+
+def decision_context(host, document, task, *, required_family=False):
     key = task.key
     role = key.expert_slot
     config = settings(document)
@@ -420,9 +531,9 @@ def decision_context(host, document, task):
                 "verification stop separately from formal slots used or a scientific refutation.")
     elif current and current["verification_streak"]:
         result["next_action"] = "resolve_verification_gap_before_expanding"
+    goal = document["methodology"]["controls"]["product"].get("goal", {})
     if key.node_kind.value in {"HYPOTHESIS_PROPOSAL", "EXPERIMENT_DESIGN_IMPLEMENT", "EXPERIMENT_EXECUTION"}:
         from .verification_probe import required_public_calls
-        goal = document["methodology"]["controls"]["product"].get("goal", {})
         if units := goal.get("local_all_of"):
             result["local_all_of"] = units
         if goal.get("require_staged_goal"):
@@ -452,6 +563,7 @@ def decision_context(host, document, task):
                 "in execution_argv only. The captured script has no execute permission. "
                 "Build sample and formal models through the same factory with the same effective depth, width, "
                 "loss and optimizer. Reduce examples and steps for smoke. Check inherited settings after a model change. "
+                "Time the sample and aim for at most a third of the probe timeout to leave room for independent checks. "
                 "Emit the same raw fields in sample and formal output. "
                 "Initialize every formal arm from a clean state. Never warm up a scored model with the smoke optimizer."}
             if requirements:
@@ -496,6 +608,16 @@ def decision_context(host, document, task):
             and not host.interaction.directed_round(key.run_id, role, key.component_id, key.cycle)):
         if repair := repair_context(host, key):
             _repair_plan(host, key, result, repair)
+    if (goal.get("require_staged_goal") and not required_family and "stage_transition" not in result
+            and all(view["remaining"].values()) and host.shared_acceptance.enabled(key.run_id)):
+        if key.node_kind.value == "HYPOTHESIS_UPDATE":
+            _review_alternative(host, key, result)
+        elif key.node_kind.value in {"LITERATURE_REVIEW", "HYPOTHESIS_PROPOSAL"}:
+            _alternative_proposal(host, key, result)
+        if (key.node_kind.value == "HYPOTHESIS_PROPOSAL"
+                and not host.interaction.directed_round(key.run_id, role, key.component_id, key.cycle)
+                and (peers := peer_screenings(host.store, key.run_id, role))):
+            result["peer_screenings"] = peers
     return result
 
 
@@ -615,13 +737,19 @@ def _scientific_inputs(arguments):
     return fields, {k: v for k, v in raw.items() if not example(k)}, b"".join(sections)
 
 
-def check_submission(host, request, candidate, arguments, predecessor, *, iteration_parent=None):
+def check_submission(host, request, candidate, arguments, predecessor, *, iteration_parent=None, files=None):
     from .agent_aci import AgentACIError, check_staged_metric_name
     config = settings(host._research_contract(request.run_id).document)
     if config is None: return
     if candidate.evaluation_scope == "LOCAL" and candidate.measurement:
         check_staged_metric_name(request, candidate.measurement.metric.name)
     _check_python_path(candidate, arguments)
+    if files:
+        from .submission_preflight import check_sources
+        try:
+            check_sources(request, arguments["candidate"], files)
+        except ValueError as exc:
+            raise AgentACIError("invalid_command", str(exc)) from exc
     smoke = arguments.get("entrypoint_smoke")
     check_local_help(request, candidate.evaluation_scope, candidate.execution_argv, smoke)
     checks = config.get("runtime_checks")

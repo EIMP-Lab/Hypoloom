@@ -1,5 +1,24 @@
 # Current Hypoloom development state
 
+- December 25, [screening recovery](../guides/dynamic-workflow.md).
+  One negative screen closed a single route with capacity for another.
+  A later inconclusive review masked four confirmed blocks on another
+  route. Count from the Host's existing streak. Ask for an explicit
+  alternative or stop at update, then validate a revised family and
+  SCREENING at synthesis using that accepted request. Transaction identity
+  cannot distinguish a new mechanism. Keep directed work, required
+  inputs, stage repairs and hard limits authoritative. Retire this special
+  case if independent screening selection moves out of hypothesis update.
+
+  A draft grouped two axes independently and its bound parser expanded
+  nonexistent pairs. A sample list also masked formal loader and device
+  errors. Git and ordinary framework fixtures cannot inspect the generated
+  program a future agent submits. Match only the observed writer/parser
+  and loader patterns in existing editable checks. Keep matching narrowly
+  tested and remove it if representative preflight executes those paths.
+  Derive peer comparisons, slow sample feedback, verdict examples and
+  distinct report counts from existing records. No new evidence store.
+
 - December 24, [confirmation recovery](../guides/dynamic-workflow.md).
   A prelaunch confirmation block sent a selected screening back through the
   same two seeds. A later successful confirmation closed the only remaining

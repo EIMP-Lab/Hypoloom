@@ -2885,6 +2885,18 @@ def _output_schema(
                 "summary": {"type": "string", "minLength": 1}},
             "required": ["schema_version", "verdicts", "keep", "prune", "best_chain", "summary"],
         }
+        from .agent_aci import EXPLICIT_MEASUREMENT_ACI_SCHEMA_VERSION
+        if (chains and request.schema_version >= EXPLICIT_MEASUREMENT_ACI_SCHEMA_VERSION
+                and set(context.get("terminal_tips", {})) == set(chains)):
+            from .expert_loop import verdict_status
+            # Provide the mandatory factual part only. Selection and interpretation
+            # remain with the expert, and postflight validates the submitted rows.
+            rows = []
+            for chain, node in sorted(chains.items()):
+                tip = context["terminal_tips"][chain]
+                rows.append(dict(chain_id=chain, node_id=node, status=verdict_status(tip and tip["outcome"]),
+                                 evidence=[tip["outcome_id"]] if tip else []))
+            candidate["properties"]["verdicts"]["examples"] = [rows]
     elif request.command.value == "DEBATE" and request.schema_version >= MULTICHAIN_ACI_SCHEMA_VERSION:
         from .agent_aci import debate_reference_ids
         try:
@@ -3032,6 +3044,9 @@ def _output_schema(
             if request.schema_version >= RESEARCH_PROGRESS_ACI_SCHEMA_VERSION:
                 reasons = lineage_termination_reasons(request)
                 candidate_properties["termination_reason"] = {"enum": reasons, "description": (
+                    "Use no_viable_alternative only if no different screening mechanism is feasible. "
+                    "Explain the limitation in summary. Otherwise request REVISE_NEXT_CYCLE without termination_reason."
+                    if "no_viable_alternative" in reasons else
                     "Only on TERMINATE_LINEAGE. Identify the failed validation criterion. To pursue GOAL or "
                     "additional confirmation use REVISE_NEXT_CYCLE without termination_reason."
                     if "validation_prerequisites_unmet" in reasons else
@@ -3792,7 +3807,9 @@ def _instruction(
             "Generate statistical tables programmatically from process_attempts_by_status, "
             "process_attempts_by_returncode, process_attempts_by_evidence_scope, processes_completed and "
             "processes_cancelled_before_spawn; do not recount or retype totals in narrative prose. "
-            "Use declared_raw_measurements.included_by_outcome and omitted_by_outcome to attribute source gaps. "
+            "Use declared_raw_measurements.included_by_outcome and omitted_by_outcome for file counts only. "
+            "Use declared_raw_measurements.distinct_outcomes for canonical counts. Several files may belong "
+            "to one outcome. Never count them as separate results. "
             "Missing report inputs do not establish absent experimental data; a numeric sentinel alone "
             "does not establish missing data or a measured scientific refutation. Preserve the recorded "
             "outcome and explicitly qualify unverified parser-error interpretations. "

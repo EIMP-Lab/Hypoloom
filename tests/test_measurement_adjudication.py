@@ -168,6 +168,28 @@ def test_adjudication_schema_and_native_stop_share_terminal_reference_domain(tmp
         server.close()
 
 
+def test_large_adjudication_domain_offers_exact_evidence_even_for_reordered_chains():
+    from hypoloom.claude_agent_host import _native_candidate_check, _output_schema
+    from hypoloom.native_output import decode_output
+    request, candidate = adjudication_request()
+    extra = tuple(EmbeddedInput.from_bytes(f"history-{i}", "text/plain", b"prior") for i in range(60))
+    request = replace(request, input_artifacts=(*request.input_artifacts, *extra),
+                      immutable_context_refs=(*request.immutable_context_refs, *(item.ref for item in extra)))
+    schema = _output_schema(request, tool_workspace=True)
+    example = schema["properties"]["typed_candidate"]["properties"]["verdicts"]["examples"][0]
+    assert example == candidate["verdicts"]
+    candidate["verdicts"].reverse()
+    candidate["verdicts"][0]["evidence"] = ["unknown-payload"]
+    raw = {"typed_candidate": candidate, "declared_effects": [{"effect": "ADJUDICATE_CANDIDATE_PRODUCED"}]}
+    with pytest.raises(ValueError, match="enum constraint") as err:
+        decode_output(json.dumps(raw), schema)
+    assert '["out-zero"]' in err.value.correction_hint
+    assert "unknown-payload" not in err.value.correction_hint
+    assert "out-positive" not in err.value.correction_hint
+    candidate["verdicts"][0]["evidence"] = ["out-zero"]
+    _native_candidate_check(request, None)(decode_output(json.dumps(raw), schema))
+
+
 def test_postflight_rejects_semantic_mismatch_even_without_native_stop():
     from hypoloom.agent_aci import validate_postflight, with_output_digest
     from hypoloom.fake_agent import FakeAgent

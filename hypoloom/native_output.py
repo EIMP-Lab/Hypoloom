@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import socketserver
@@ -138,6 +139,18 @@ def _decode_output(text: str, validator) -> dict[str, Any]:
             if len(error.validator_value) <= 12:
                 hint = (" Allowed values: " + json.dumps(error.validator_value, ensure_ascii=True)[:384]
                         + f". Received {type(error.instance).__name__}.")
+        if error.validator == "enum" and re.fullmatch(r"/typed_candidate/verdicts/[0-9]+/evidence/[0-9]+", path):
+            # The admissible domain often has dozens of items. Show the exact
+            # current tip for this chain, independent of the submitted row order.
+            schema = validator.schema.get("properties", {}).get("typed_candidate", {})
+            examples = schema.get("properties", {}).get("verdicts", {}).get("examples")
+            if examples:
+                verdict = output["typed_candidate"]["verdicts"][error.absolute_path[2]]
+                for row in examples[0]:
+                    if row["chain_id"] == verdict.get("chain_id") and row["node_id"] == verdict.get("node_id"):
+                        hint = (" Replace this verdict's entire evidence array with "
+                                + json.dumps(row["evidence"]) + ". Copy verdicts.examples[0] for other chains.")
+                        break
         if error.validator == "enum" and "supporting_refs" in error.absolute_path:
             allowed = error.validator_value
             if isinstance(allowed, list) and all(isinstance(value, str) for value in allowed):
